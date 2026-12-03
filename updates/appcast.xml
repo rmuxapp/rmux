@@ -3,32 +3,31 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.26</title>
-            <pubDate>Wed, 25 Nov 2026 17:04:42 +0000</pubDate>
+            <title>0.1.27</title>
+            <pubDate>Thu, 03 Dec 2026 02:11:53 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.26</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.26</sparkle:version>
-            <sparkle:shortVersionString>0.1.26</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.27</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.27</sparkle:version>
+            <sparkle:shortVersionString>0.1.27</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.26
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.27
 
-Clearer text hover feedback and better-spaced context menus.
+Terminal tabs that use the full width of the pane, with a cleaner rounded style.
 
-- Show the I-beam cursor over visible terminal text, including wide characters, while blank cells and terminal padding retain the arrow. Actionable links keep the hand pointer; terminal selection gestures are unchanged.
-- Show the I-beam cursor in editable text fields.
-- Give workspace and terminal-tab context menus more room around their headings, consistent row line heights, and straight section dividers separated from rounded selection backgrounds.
-- Adjust menu scrolling limits to accommodate the taller headers in small windows. Shared browser-demo menus receive the same spacing improvements.
+- Share the tab strip width equally between a pane's tabs instead of capping each tab at 220 px, so long titles such as paths and host names stay readable. When tabs would drop below 120 px each, the strip scrolls. ([#18](https://github.com/rmuxapp/rmux/issues/18))
+- Draw tabs as rounded, inset pills with small gaps between them. The active tab gets an accent-tinted fill and outline instead of an underline; an active tab in an unfocused pane uses a neutral fill. Custom tab colors keep their own fill and border.
+- The browser demo uses the same tab presentation.
 
 ## Downloads
 
 Signed and notarized macOS Apple Silicon DMG and ZIP, Linux x86-64 tarball, and Windows x86-64 ZIP. macOS updates use Sparkle. All release builds run on GitHub.
 
-Validation: desktop check and debug build passed; both context menus were visually checked in an isolated native preview. Native Windows runtime validation remains deferred.
+Validation: desktop check and debug build passed; the tab strip was visually checked in the shared browser demo. Native Windows runtime validation remains deferred.
 
 [User guide](https://github.com/rmuxapp/rmux/blob/main/docs/user-guide.md) · [Website](https://rmux.app)
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.26/rmux-0.1.26-macos-arm64.zip" length="9041851" type="application/octet-stream" sparkle:edSignature="CySsqq0xU17fUD+7op8n/PKz00z1Ff2Umd9uToHVzOJt1gpYizXsZczkmccVxsUmcaUqDT1v2z/RuojeElLfAg=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.27/rmux-0.1.27-macos-arm64.zip" length="9041983" type="application/octet-stream" sparkle:edSignature="CKRSC6Ki++ZTcqiuDi2UmP/UQcOKYP5nQ/5NnBjOkbM0wm98I87sGKh3TRPQfwP52V0upmaIOjetGT0EW/o0BQ=="/>
         </item>
     </channel>
 </rss>
