@@ -24,17 +24,24 @@ pub(crate) fn close_button(id: impl Into<ElementId>) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(crate::icons::icon("close"))
 }
-pub(crate) fn tab(id: impl Into<ElementId>, active: bool, focused: bool, color: Option<u32>, count: usize) -> Stateful<Div> {
-    div().id(id).h_full().w(relative(1. / count.clamp(1, 3) as f32)).max_w(px(220.)).min_w_0()
-        .flex().items_center().flex_shrink_0().px_2().gap_1()
-        .text_size(px(12.)).border_b_2().border_color(gpui::transparent_black())
+/// Tabs share the strip width equally and scroll once each would drop below
+/// `TAB_MIN_WIDTH`, so long titles such as paths stay readable.
+pub(crate) const TAB_MIN_WIDTH: f32 = 120.;
+pub(crate) fn tab(id: impl Into<ElementId>, active: bool, focused: bool, color: Option<u32>) -> Stateful<Div> {
+    div().id(id).h(px(24.)).flex_1().min_w(px(TAB_MIN_WIDTH))
+        .flex().items_center().px_2().gap_1().rounded_md()
+        .text_size(px(12.)).border_1().border_color(gpui::transparent_black())
         .cursor_pointer().text_color(crate::chrome_style::muted())
         .hover(move |style| style.bg(color.map(|color| crate::chrome_style::custom_fill(color, active, true)).unwrap_or_else(crate::chrome_style::hover)))
-        .when(active, |tab| tab.bg(if focused {crate::chrome_style::hover()} else {crate::chrome_style::elevated()})
+        .when(active, |tab| tab.bg(if focused {crate::chrome_style::selected_hover()} else {crate::chrome_style::hover()})
             .text_color(if focused {crate::chrome_style::foreground()} else {crate::chrome_style::muted()})
-            .border_color(if focused {crate::chrome_style::accent()} else {crate::chrome_style::border()}))
+            .border_color(if focused {crate::chrome_style::selected_border()} else {crate::chrome_style::border()}))
         .when_some(color, |tab, color| tab.bg(crate::chrome_style::custom_fill(color, active, false))
             .when(active, |tab| tab.border_color(crate::chrome_style::custom_border(color))))
+}
+/// Inset row that holds the rounded tabs with a small gap between them.
+pub(crate) fn tab_row(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).flex().flex_1().h_full().min_w_0().items_center().gap_1().px_1()
 }
 
 pub(crate) fn rename_editor(input: Entity<crate::text_field::TextField>, cx: &App) -> Div {
@@ -69,7 +76,7 @@ pub(crate) fn rename_editor(input: Entity<crate::text_field::TextField>, cx: &Ap
 }
 
 pub(crate) fn title_frame(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).flex_1().min_w_0().max_w(px(220.)).truncate()
+    div().id(id).flex_1().min_w_0().truncate()
 }
 // Browser preview uses plain titles; native tabs compose their own title content.
 #[cfg(target_family = "wasm")]

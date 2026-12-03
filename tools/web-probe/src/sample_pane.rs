@@ -254,7 +254,7 @@ impl Render for SamplePane {
             .map(|root| crate::tab_actions::bind(root, cx))
             .on_action(cx.listener(|this, _: &crate::ShowTabPicker, window, cx| this.show_picker(window, cx)))
             .child(tab_presentation::strip()
-                .child(div().id("sample-tabs").flex().flex_1().h_full().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll)
+                .child(tab_presentation::tab_row("sample-tabs").overflow_x_scroll().track_scroll(&self.tab_scroll)
                     .can_drop(move |item, _, _| item.downcast_ref::<crate::drag_item::DragItem>().is_some_and(|item| item.scope == scope && (item.container == container || accepts_incoming)))
                     .on_drop(cx.listener(|this, item, window, cx| this.drop_tab(item, None, window, cx)))
                     .children(self.terminals.iter().enumerate().map(|(index, terminal)| {
@@ -262,7 +262,7 @@ impl Render for SamplePane {
                         let container = cx.entity_id();
                         let title: SharedString = terminal.read(cx).custom_title.clone()
                             .unwrap_or_else(|| self.labels[&target].clone()).into();
-                        tab_presentation::tab(("sample-tab",terminal.entity_id()),index==self.terminals.active_index(),focused,None,self.terminals.len())
+                        tab_presentation::tab(("sample-tab",terminal.entity_id()),index==self.terminals.active_index(),focused,None)
                             .when(self.rename.is_none(), |tab| tab
                                 .on_drag(crate::drag_item::DragItem { scope, container, item: target, label: title.clone() }, |item, _, _, cx| cx.new(|_| item.clone()))
                                 .can_drop(move |item, _, _| item.downcast_ref::<crate::drag_item::DragItem>().is_some_and(|item| item.scope == scope && (item.container == container || accepts_incoming) && item.item != target))
