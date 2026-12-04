@@ -1379,7 +1379,7 @@ impl Render for PaneView {
                                             })
                                             .child({
                                                 let fallback = display_title.clone();
-                                                crate::tab_presentation::title_frame(("tab-title", target)).child(display_title)
+                                                crate::tab_presentation::title_frame(("tab-title", target)).child(crate::tab_presentation::tail_text(display_title))
                                                     .tooltip(move |_, cx| {
                                                         let detail = hint_pane.upgrade().and_then(|pane| {
                                                             let pane = pane.read(cx);

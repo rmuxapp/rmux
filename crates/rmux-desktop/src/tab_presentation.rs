@@ -78,10 +78,109 @@ pub(crate) fn rename_editor(input: Entity<crate::text_field::TextField>, cx: &Ap
 pub(crate) fn title_frame(id: impl Into<ElementId>) -> Stateful<Div> {
     div().id(id).flex_1().min_w_0().truncate()
 }
+
+/// Single-line tab title that keeps its end visible. Titles are usually paths
+/// or `user@host:path`, where the distinguishing part is at the end, so an
+/// overflowing title drops leading text behind `…` instead of trailing text.
+/// The browser preview's gpui has native start truncation; the desktop gpui
+/// does not, so native builds measure and elide in [`TailText`].
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct TailText(SharedString);
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn tail_text(text: impl Into<SharedString>) -> TailText { TailText(text.into()) }
+#[cfg(target_family = "wasm")]
+pub(crate) fn tail_text(text: impl Into<SharedString>) -> Div { div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(text.into()) }
+#[cfg(not(target_family = "wasm"))]
+const LEADING_ELLIPSIS: &str = "…";
+
+/// Byte offset where the visible tail of `text` starts, or `None` when the
+/// whole text fits. `width_from(i)` is the rendered width of `text[i..]`, which
+/// never grows as `i` increases, so the cut point is found by binary search.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn tail_start(text: &str, available: f32, ellipsis: f32, width_from: impl Fn(usize) -> f32) -> Option<usize> {
+    if width_from(0) <= available { return None; }
+    let budget = available - ellipsis;
+    let boundaries: Vec<usize> = text.char_indices().map(|(index, _)| index).skip(1).chain([text.len()]).collect();
+    let first_fit = boundaries.partition_point(|&index| width_from(index) > budget);
+    Some(boundaries.get(first_fit).copied().unwrap_or(text.len()))
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl IntoElement for TailText {
+    type Element = Self;
+    fn into_element(self) -> Self { self }
+}
+#[cfg(not(target_family = "wasm"))]
+impl Element for TailText {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<ShapedLine>;
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = window.line_height().into();
+        (window.request_layout(style, [], cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Option<ShapedLine> {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let shape = |text: SharedString, window: &mut Window| {
+            let run = style.to_run(text.len());
+            window.text_system().shape_line(text, font_size, &[run], None)
+        };
+        let full = shape(self.0.clone(), window);
+        let available = f32::from(bounds.size.width);
+        let total = f32::from(full.width);
+        let ellipsis = f32::from(shape(LEADING_ELLIPSIS.into(), window).width);
+        match tail_start(&self.0, available, ellipsis, |index| total - f32::from(full.x_for_index(index))) {
+            None => Some(full),
+            Some(start) => Some(shape(format!("{LEADING_ELLIPSIS}{}", &self.0[start..]).into(), window)),
+        }
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), line: &mut Option<ShapedLine>, window: &mut Window, cx: &mut App) {
+        let Some(line) = line.take() else { return };
+        let line_height = window.line_height();
+        let origin = point(bounds.origin.x, bounds.origin.y + (bounds.size.height - line_height) / 2.);
+        let _ = line.paint(origin, line_height, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::tail_start;
+    // Monospace stand-in: every character is 1 unit wide.
+    fn width(text: &str) -> impl Fn(usize) -> f32 + '_ { move |index| text[index..].chars().count() as f32 }
+
+    #[test]
+    fn short_titles_are_untouched() {
+        assert_eq!(tail_start("~/src", 10., 1., width("~/src")), None);
+        assert_eq!(tail_start("exactly10!", 10., 1., width("exactly10!")), None);
+    }
+    #[test]
+    fn long_paths_keep_their_end() {
+        let text = "rob@mac:~/Workarea/rmux-issue-19";
+        let start = tail_start(text, 12., 1., width(text)).unwrap();
+        assert_eq!(&text[start..], "ux-issue-19");
+        assert!(text[start..].chars().count() as f32 + 1. <= 12.);
+    }
+    #[test]
+    fn cuts_on_character_boundaries() {
+        let text = "~/プロジェクト/ログ";
+        let start = tail_start(text, 4., 1., width(text)).unwrap();
+        assert!(text.is_char_boundary(start));
+        assert_eq!(&text[start..], "/ログ");
+    }
+    #[test]
+    fn no_room_shows_only_the_ellipsis() {
+        let text = "/a/very/long/path";
+        assert_eq!(tail_start(text, 0.5, 1., width(text)), Some(text.len()));
+    }
+}
 // Browser preview uses plain titles; native tabs compose their own title content.
 #[cfg(target_family = "wasm")]
 pub(crate) fn title(id: impl Into<ElementId>, title: SharedString, hint: SharedString) -> Stateful<Div> {
     title_frame(id)
         .tooltip(move |_, cx| cx.new(|_| crate::control_hint::ControlHint(hint.clone())).into())
-        .child(title)
+        .child(tail_text(title))
 }
