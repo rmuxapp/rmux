@@ -3,31 +3,30 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.27</title>
-            <pubDate>Thu, 03 Dec 2026 02:11:53 +0000</pubDate>
+            <title>0.1.28</title>
+            <pubDate>Fri, 04 Dec 2026 18:08:02 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.27</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.27</sparkle:version>
-            <sparkle:shortVersionString>0.1.27</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.28</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.28</sparkle:version>
+            <sparkle:shortVersionString>0.1.28</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.27
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.28
 
-Terminal tabs that use the full width of the pane, with a cleaner rounded style.
+Terminal tab titles that keep the part of a path you need.
 
-- Share the tab strip width equally between a pane's tabs instead of capping each tab at 220 px, so long titles such as paths and host names stay readable. When tabs would drop below 120 px each, the strip scrolls. ([#18](https://github.com/rmuxapp/rmux/issues/18))
-- Draw tabs as rounded, inset pills with small gaps between them. The active tab gets an accent-tinted fill and outline instead of an underline; an active tab in an unfocused pane uses a neutral fill. Custom tab colors keep their own fill and border.
-- The browser demo uses the same tab presentation.
+- When a tab title is too long for its tab, rmux now trims the start and shows the end, for example `…/services/billing-api` instead of `user@mac:~/src/clients/acm…`. Tabs open in different directories of the same project are now easy to tell apart. Short titles are unchanged, and the full title is still shown in the tab tooltip. ([#19](https://github.com/rmuxapp/rmux/issues/19))
+- The browser demo trims tab titles the same way.
 
 ## Downloads
 
 Signed and notarized macOS Apple Silicon DMG and ZIP, Linux x86-64 tarball, and Windows x86-64 ZIP. macOS updates use Sparkle. All release builds run on GitHub.
 
-Validation: desktop check and debug build passed; the tab strip was visually checked in the shared browser demo. Native Windows runtime validation remains deferred.
+Validation: desktop check, debug build, browser demo build and focused truncation tests passed; tab titles were visually checked in the shared browser demo. Native Windows runtime validation remains deferred.
 
 [User guide](https://github.com/rmuxapp/rmux/blob/main/docs/user-guide.md) · [Website](https://rmux.app)
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.27/rmux-0.1.27-macos-arm64.zip" length="9041983" type="application/octet-stream" sparkle:edSignature="CKRSC6Ki++ZTcqiuDi2UmP/UQcOKYP5nQ/5NnBjOkbM0wm98I87sGKh3TRPQfwP52V0upmaIOjetGT0EW/o0BQ=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.28/rmux-0.1.28-macos-arm64.zip" length="9044622" type="application/octet-stream" sparkle:edSignature="yDeghdwEwFp/dk/jM5uur3fqw4eP+nbwGwtUj4DatQ38dWq+je6VvezLMGlxLCqZ3u4pMh4JtWuxZ8uMuDSLBg=="/>
         </item>
     </channel>
 </rss>
