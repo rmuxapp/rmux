@@ -285,8 +285,14 @@ active tab left/right. Tabs retain their processes and scrollback while hidden.
 Drag a tab onto another tab to move it to that position within the pane. Drag a
 workspace row onto another row to reorder within its window. Drop a tab onto a
 tab in another pane of the same workspace to move it there. The existing session
-is retained and becomes active; an empty source pane collapses. Moving between
-workspaces or native windows is not implemented yet.
+is retained and becomes active; an empty source pane collapses.
+
+Drag a tab over a pane's terminal area to split with it. The highlighted half
+shows where it will land: drop near the left, right, top or bottom edge to split
+that pane in that direction and move the tab into the new side, or drop in the
+middle of another pane to add the tab to it. No new shell starts. Splitting a
+tab's own pane needs at least one other tab to stay behind. To move a tab to
+another workspace, drop it on that workspace in the sidebar.
 Shell-provided OSC 0/2 titles replace the default tab labels when available.
 New tabs and splits inherit the focused shell's directory when it reports a local
 OSC 7 file URI. Without a usable report they use the normal shell startup directory.

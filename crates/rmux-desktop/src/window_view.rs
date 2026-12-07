@@ -4988,7 +4988,7 @@ impl Render for WorkspaceWindow {
                                         .when(compact, |row| row.py(px(1.)).px_2())
                                         .when(group.is_some() && header.is_none(), |row| row.ml(px(20.)))
                                         .when(self.rename.is_none(), |row| row
-                                            .on_drag(drag_item::DragItem { scope: container, container, item: target, label: entry.name.clone().into() }, |item, _, _, cx| cx.new(|_| item.clone()))
+                                            .on_drag(drag_item::DragItem { scope: container, container, item: target, label: entry.name.clone().into() }, |item, _, _, cx| drag_item::begin(item, false, cx))
                                             .can_drop(move |item, _, cx| item.downcast_ref::<drag_item::DragItem>().is_some_and(|item| drop_owner.upgrade().is_some_and(|owner| {
                                                 let owner = owner.read(cx);
                                                 if item.container == container { owner.workspace_state.can_drop_workspace(item.item, target, |entry| (entry.workspace.entity_id(), entry.pinned)) }

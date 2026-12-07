@@ -2865,6 +2865,13 @@ impl Workspace {
                 workspace.move_tab(target, event, window, cx);
             },
         );
+        let tab_split = cx.subscribe_in(
+            view,
+            window,
+            |workspace, target, event: &pane_view::SplitWithTab, window, cx| {
+                workspace.split_with_tab(target, event, window, cx);
+            },
+        );
         let empty = cx.subscribe_in(
             view,
             window,
@@ -2873,7 +2880,7 @@ impl Workspace {
             },
         );
         self.pane_subscriptions
-            .insert(view.entity_id(), vec![metadata, movement, empty]);
+            .insert(view.entity_id(), vec![metadata, movement, tab_split, empty]);
     }
     fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.split_drag = None;
@@ -2979,6 +2986,36 @@ impl Workspace {
         self.split_drag = None;
         self.pane_state.zoomed = None;
         target.read(cx).focus(window, cx);
+        cx.notify();
+    }
+    /// Drag-and-drop counterpart of `break_tab`: split `target` and move a
+    /// tab from any pane of this workspace into the new side. No PTY is created.
+    fn split_with_tab(&mut self, target: &Entity<PaneView>, event: &pane_view::SplitWithTab, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.global::<Shutdowns>().quitting || !self.panes.contains(target) { return; }
+        let Some(source) = self.panes.iter().find(|pane| pane.entity_id() == event.source).cloned() else { return; };
+        if !drag_item::can_split_with_tab(&source == target, source.read(cx).terminals.len()) { return; }
+        if !self.tab_transfer_ready(&source, Some(target), cx) { return; }
+        let Some((id, tab)) = source.read(cx).tab_transfer(event.terminal) else { return; };
+        let Some(tree) = &self.pane_state.layout else { return; };
+        if !tree.can_split(target) {
+            self.error = Some(format!("Cannot split this pane: maximum nesting is {}", layout::MAX_SPLIT_DEPTH));
+            cx.notify();
+            return;
+        }
+        let workspace = cx.entity_id();
+        let pane = cx.new(|cx| PaneView::from_transfer(tab, workspace, cx));
+        // Detach the tab only after the tree accepts its destination.
+        let Some(inserted) = self.pane_state.insert(Some(target), pane.clone(), event.axis, event.before) else { return; };
+        self.error = None;
+        source.update(cx, |source, cx| source.take_tab(id, cx));
+        self.panes.insert(inserted, pane.clone());
+        self.observe_pane(&pane, window, cx);
+        if source.read(cx).terminals.is_empty() {
+            self.remove_pane(&source, cx);
+        }
+        self.split_drag = None;
+        self.pane_state.zoomed = None;
+        pane.read(cx).focus(window, cx);
         cx.notify();
     }
     fn swap_pane_next(&mut self, window: &Window, cx: &mut Context<Self>) {

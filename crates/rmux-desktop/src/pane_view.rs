@@ -177,6 +177,7 @@ pub(super) struct PaneView {
     rename: Option<Entity<text_field::TextField>>,
     editing_tab_color: bool,
     close_prompt: Option<EntityId>,
+    tab_drop_hint: Option<drag_item::TabDropZone>,
 }
 impl Drop for PaneView {
     fn drop(&mut self) {
@@ -194,6 +195,15 @@ pub(super) struct MoveTab {
     pub target_tab: Option<EntityId>,
 }
 impl EventEmitter<MoveTab> for PaneView {}
+/// A tab dropped on an edge of this pane: split this pane and move the tab
+/// into the new side. The emitting pane is the split target.
+pub(super) struct SplitWithTab {
+    pub source: EntityId,
+    pub terminal: EntityId,
+    pub axis: SplitAxis,
+    pub before: bool,
+}
+impl EventEmitter<SplitWithTab> for PaneView {}
 pub(super) struct TabTransfer {
     pub terminal: Entity<TerminalView>,
     label: String,
@@ -812,6 +822,7 @@ impl PaneView {
             error: None,
             rename: None,
             editing_tab_color: false,
+            tab_drop_hint: None,
             close_prompt: None,
         }
     }
@@ -870,6 +881,7 @@ impl PaneView {
             error: None,
             rename: None,
             editing_tab_color: false,
+            tab_drop_hint: None,
             close_prompt: None,
         }
     }
@@ -1063,6 +1075,45 @@ impl PaneView {
         self.select(to, window, cx);
     }
 
+    /// Edge zones split this pane with the dragged tab; the center moves the
+    /// tab into another pane. The pane tracks the pointer during the drag and
+    /// tints the area the tab will occupy.
+    fn tab_drop_zones(&self, source: EntityId, cx: &mut Context<Self>) -> AnyElement {
+        let scope = self.workspace;
+        let pane = cx.entity_id();
+        let edges = drag_item::can_split_with_tab(source == pane, self.terminals.len());
+        // Same-pane drags keep the tab bar for reordering; the body offers only splits.
+        let center = source != pane;
+        div().id("tab-drop-zones").absolute().inset_0()
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<drag_item::DragItem>, _, cx| {
+                let bounds = event.bounds;
+                let offset = event.event.position - bounds.origin;
+                let zone = (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then(|| drag_item::TabDropZone::at(
+                    offset.x / bounds.size.width, offset.y / bounds.size.height, edges, center)).flatten();
+                if this.tab_drop_hint != zone { this.tab_drop_hint = zone; cx.notify(); }
+            }))
+            .can_drop(move |item, _, _| item.downcast_ref::<drag_item::DragItem>()
+                .is_some_and(|item| item.scope == scope && item.container == source && (edges || center)))
+            .on_drop(cx.listener(|this, item: &drag_item::DragItem, window, cx| {
+                let Some(zone) = this.tab_drop_hint.take() else { return; };
+                if item.scope != this.workspace { return; }
+                let (axis, before) = match zone {
+                    drag_item::TabDropZone::Center => { this.drop_tab(item, None, window, cx); return; }
+                    drag_item::TabDropZone::Left => (SplitAxis::Columns, true),
+                    drag_item::TabDropZone::Right => (SplitAxis::Columns, false),
+                    drag_item::TabDropZone::Top => (SplitAxis::Rows, true),
+                    drag_item::TabDropZone::Bottom => (SplitAxis::Rows, false),
+                };
+                cx.emit(SplitWithTab { source: item.container, terminal: item.item, axis, before });
+            }))
+            .when_some(self.tab_drop_hint, |root, zone| {
+                let (left, top, width, height) = zone.preview();
+                root.child(div().absolute().left(relative(left)).top(relative(top)).w(relative(width)).h(relative(height))
+                    .border_2().rounded_sm().border_color(crate::chrome_style::accent())
+                    .bg(Rgba { a: 0.18, ..crate::chrome_style::accent() }))
+            })
+            .into_any_element()
+    }
     pub fn take_tab(&mut self, id: EntityId, cx: &mut Context<Self>) -> Option<TabTransfer> {
         let index = self
             .terminals
@@ -1278,6 +1329,8 @@ impl crate::tab_actions::TabCommandHost for PaneView {
 }
 impl Render for PaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab_drag = drag_item::active_tab_drag(self.workspace, cx);
+        if tab_drag.is_none() { self.tab_drop_hint = None; }
         let control_focus = self.terminals.active().map(|terminal| terminal.read(cx).focus.clone());
         // Hidden tabs keep their engines, but need not retain shaped glyph rows.
         // Do not notify: releasing a cache cannot change visible output.
@@ -1310,7 +1363,7 @@ impl Render for PaneView {
                                         let hint_pane = cx.entity().downgrade();
                                         let display_title = label.clone();
                                         crate::tab_presentation::tab(("tab", terminal.entity_id()), index == self.terminals.active_index(), focused, terminal.read(cx).tab_color)
-                                            .on_drag(drag_item::DragItem { scope, container, item: target, label }, |item, _, _, cx| cx.new(|_| item.clone()))
+                                            .on_drag(drag_item::DragItem { scope, container, item: target, label }, |item, _, _, cx| drag_item::begin(item, true, cx))
                                             .can_drop(move |item, _, _| item.downcast_ref::<drag_item::DragItem>().is_some_and(|item| item.scope == scope && item.item != target))
                                             .drag_over(move |style, item: &drag_item::DragItem, _, _| {
                                                 if item.scope == scope && item.item != target {
@@ -1478,9 +1531,11 @@ impl Render for PaneView {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
+                    .relative()
                     .when_some(self.terminals.active(), |body, terminal| {
                         body.child(terminal.clone())
-                    }),
+                    })
+                    .when_some(tab_drag, |body, source| body.child(self.tab_drop_zones(source, cx))),
             )
             .when_some(self.rename.as_ref(), |root, input| {
                 if self.editing_tab_color {
