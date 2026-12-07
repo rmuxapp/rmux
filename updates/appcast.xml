@@ -3,30 +3,30 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.28</title>
-            <pubDate>Fri, 04 Dec 2026 18:08:02 +0000</pubDate>
+            <title>0.1.29</title>
+            <pubDate>Mon, 07 Dec 2026 04:26:45 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.28</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.28</sparkle:version>
-            <sparkle:shortVersionString>0.1.28</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.29</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.29</sparkle:version>
+            <sparkle:shortVersionString>0.1.29</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.28
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.29
 
-Terminal tab titles that keep the part of a path you need.
+Drag a tab onto a pane to split it.
 
-- When a tab title is too long for its tab, rmux now trims the start and shows the end, for example `…/services/billing-api` instead of `user@mac:~/src/clients/acm…`. Tabs open in different directories of the same project are now easy to tell apart. Short titles are unchanged, and the full title is still shown in the tab tooltip. ([#19](https://github.com/rmuxapp/rmux/issues/19))
-- The browser demo trims tab titles the same way.
+- Drag a tab over a pane's terminal area to split with it. A highlight shows where the tab will land: drop near the left, right, top or bottom edge to split that pane in that direction and move the tab into the new side, or drop in the middle of another pane to add the tab to it. The tab keeps its running shell and scrollback; no new shell starts. A pane's only tab cannot split its own pane. ([#20](https://github.com/rmuxapp/rmux/issues/20))
+- Moving a tab to another workspace still works by dropping it on that workspace in the sidebar.
 
 ## Downloads
 
 Signed and notarized macOS Apple Silicon DMG and ZIP, Linux x86-64 tarball, and Windows x86-64 ZIP. macOS updates use Sparkle. All release builds run on GitHub.
 
-Validation: desktop check, debug build, browser demo build and focused truncation tests passed; tab titles were visually checked in the shared browser demo. Native Windows runtime validation remains deferred.
+Validation: desktop tests, debug build and focused drop-zone tests passed; drag-to-split and its highlight were checked in an isolated native macOS build. Native Windows runtime validation remains deferred.
 
 [User guide](https://github.com/rmuxapp/rmux/blob/main/docs/user-guide.md) · [Website](https://rmux.app)
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.28/rmux-0.1.28-macos-arm64.zip" length="9044622" type="application/octet-stream" sparkle:edSignature="yDeghdwEwFp/dk/jM5uur3fqw4eP+nbwGwtUj4DatQ38dWq+je6VvezLMGlxLCqZ3u4pMh4JtWuxZ8uMuDSLBg=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.29/rmux-0.1.29-macos-arm64.zip" length="9052610" type="application/octet-stream" sparkle:edSignature="Ag+/1lWATq2ABzrqyKUwZ3cUDaaqaUTTS2V2BA2LobHepo6q/LFkVKo8ILoVyZjx10Z60Nv67y0OErkW7K4VDQ=="/>
         </item>
     </channel>
 </rss>
