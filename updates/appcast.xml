@@ -3,30 +3,33 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.29</title>
-            <pubDate>Mon, 07 Dec 2026 04:26:45 +0000</pubDate>
+            <title>0.1.30</title>
+            <pubDate>Tue, 08 Dec 2026 04:43:52 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.29</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.29</sparkle:version>
-            <sparkle:shortVersionString>0.1.29</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.30</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.30</sparkle:version>
+            <sparkle:shortVersionString>0.1.30</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.29
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.30
 
-Drag a tab onto a pane to split it.
+Outer workspace tabs that contain split terminal panes, without nested tab bars inside splits.
 
-- Drag a tab over a pane's terminal area to split with it. A highlight shows where the tab will land: drop near the left, right, top or bottom edge to split that pane in that direction and move the tab into the new side, or drop in the middle of another pane to add the tab to it. The tab keeps its running shell and scrollback; no new shell starts. A pane's only tab cannot split its own pane. ([#20](https://github.com/rmuxapp/rmux/issues/20))
-- Moving a tab to another workspace still works by dropping it on that workspace in the sidebar.
+- Each workspace now has a single outer tab bar at the top (**Cmd+T**); each tab holds a split layout of individual terminals (**Cmd+D** / **Cmd+Shift+D**) rather than nesting tab strips inside split panes. Single-terminal tabs hide per-pane chrome, while tabs with two or more splits show a slim per-split header bar with status badges, double-click zoom, terminal actions, close, and drag handle. (**Cmd+W** closes the focused split terminal, or the tab when one terminal remains.) ([#21](https://github.com/rmuxapp/rmux/issues/21))
+- Drag an outer tab along the workspace tab bar to reorder it, onto the outer edge of another tab's terminal to merge it as a split, or onto a sidebar workspace. Drag a split pane's slim header onto another split's edge to re-split, onto its center to swap, into the workspace tab bar to break it into a new tab (**Move Split to New Tab**), or onto a sidebar workspace.
+- Added **Split Right** and **Split Below** to the macOS **File** menu, the tab right-click menu, and the terminal right-click menu.
+- Saved layouts and recovery sessions now use `version: 2`; existing `version: 1` layout and session files convert automatically when opened or restored.
+- The browser demo uses the same outer-tab and split-pane model.
 
 ## Downloads
 
 Signed and notarized macOS Apple Silicon DMG and ZIP, Linux x86-64 tarball, and Windows x86-64 ZIP. macOS updates use Sparkle. All release builds run on GitHub.
 
-Validation: desktop tests, debug build and focused drop-zone tests passed; drag-to-split and its highlight were checked in an isolated native macOS build. Native Windows runtime validation remains deferred.
+Validation: workspace unit tests, debug build, Linux ARM64 cross-check, WASM browser demo check, and live RPC, session-restore, focus-history, and Unix-socket smoke checks passed. Native Windows runtime validation remains deferred.
 
 [User guide](https://github.com/rmuxapp/rmux/blob/main/docs/user-guide.md) · [Website](https://rmux.app)
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.29/rmux-0.1.29-macos-arm64.zip" length="9052610" type="application/octet-stream" sparkle:edSignature="Ag+/1lWATq2ABzrqyKUwZ3cUDaaqaUTTS2V2BA2LobHepo6q/LFkVKo8ILoVyZjx10Z60Nv67y0OErkW7K4VDQ=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.30/rmux-0.1.30-macos-arm64.zip" length="9127987" type="application/octet-stream" sparkle:edSignature="Jwldgve/4TjNRfCeX4l93c5VqqNBuXIXuL16llyC7/RAuq9hLyG0EZOiUkQOY+snEZaQJnRmzn6wqBXXo1dXCw=="/>
         </item>
     </channel>
 </rss>
