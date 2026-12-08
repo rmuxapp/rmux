@@ -33,9 +33,9 @@ impl BrowserHost {
         let source = self.workspace_state.entries[from].1.clone();
         let destination = self.workspace_state.entries.iter().find(|entry| entry.1.entity_id() == target).unwrap().1.clone();
         // Validation and ownership transfer happen without an event-loop yield.
-        let Some(transfer) = source.update(cx, |workspace, cx| workspace.take_workspace_tab(item, cx)) else { return; };
+        let Some( transfer) = source.update(cx, |workspace, cx| workspace.take_workspace_tab(item, cx)) else { return; };
         destination.update(cx, |workspace, cx| workspace.receive_workspace_tab(transfer, window, cx));
-        if source.read(cx).samples.is_empty() {
+        if source.read(cx).tabs.is_empty() {
             self.workspace_state.close(from, |entry| (entry.1.entity_id(), entry.2));
         }
         if let Some(index) = self.workspace_state.entries.iter().position(|entry| entry.1.entity_id() == target) {
@@ -209,9 +209,11 @@ impl BrowserHost {
         self.menu_blur = None;
         self.rename = None;
         self.workspace_state.entries[self.workspace_state.active].1.update(cx, |workspace,cx| {
-            workspace.split_drag = None;
-            for pane in workspace.samples.values() {
-                pane.update(cx, |pane,cx| pane.release_render_caches(cx));
+            for tab in &workspace.tabs {
+                tab.update(cx, |tab,cx| {
+                    tab.split_drag = None;
+                    tab.release_render_caches(cx);
+                });
             }
         });
         self.workspace_state.select(index, |(_, entity, _, _)| entity.entity_id(),
@@ -384,15 +386,15 @@ impl Render for BrowserHost {
                         let drop_owner = cx.weak_entity();
                         sidebar_presentation::row(("workspace",target),selected,header.map_or(metadata.color, |group| group.color))
                             .when(self.rename.is_none(), |row| row
-                                .on_drag(crate::drag_item::DragItem { scope: container, container, item: target, label: header.map_or_else(|| name.clone(), |group| group.name.clone()).into() }, |item, _, _, cx| cx.new(|_| item.clone()))
+                                .on_drag(crate::drag_item::DragItem { kind: crate::drag_item::DragKind::Workspace, scope: container, container, item: target, label: header.map_or_else(|| name.clone(), |group| group.name.clone()).into() }, |item, _, _, cx| crate::drag_item::begin(item, cx))
                                 .can_drop(move |item, _, cx| item.downcast_ref::<crate::drag_item::DragItem>().is_some_and(|item| drop_owner.upgrade().is_some_and(|owner| {
                                     let owner = owner.read(cx);
-                                    if item.container == container { owner.workspace_state.can_drop_workspace(item.item, target, |entry| (entry.1.entity_id(), entry.2)) }
+                                    if item.kind == crate::drag_item::DragKind::Workspace && item.container == container { owner.workspace_state.can_drop_workspace(item.item, target, |entry| (entry.1.entity_id(), entry.2)) }
                                     else { owner.accepts_tab_drop(item, target, cx) }
                                 })))
                                 .drag_over(|style, _: &crate::drag_item::DragItem, _, _| style.bg(rgb(0x435a7b)))
                                 .on_drop(cx.listener(move |this, item: &crate::drag_item::DragItem, window, cx| {
-                                    if item.container != cx.entity_id() { this.drop_workspace_tab(item, target, window, cx); return; }
+                                    if item.kind != crate::drag_item::DragKind::Workspace || item.container != cx.entity_id() { this.drop_workspace_tab(item, target, window, cx); return; }
                                     if let Ok(Some(index)) = this.workspace_state.drop_workspace(item.item, target, |entry| (entry.1.entity_id(), entry.2)) {
                                         this.select(index, window, cx);
                                     }

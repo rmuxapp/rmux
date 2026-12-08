@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "sidebar": true,
   "sidebar_width": 200,
   "active_workspace": 0,
@@ -7,51 +7,41 @@
     {
       "name": "Services",
       "description": "Independent terminals for an API, a worker and logs.",
-      "active_pane": 0,
-      "layout": {
-        "kind": "split",
-        "axis": "Columns",
-        "weights": [
-          1,
-          1,
-          1
-        ],
-        "children": [
-          {
-            "kind": "pane",
-            "active_tab": 0,
-            "tabs": [
+      "active_tab": 0,
+      "tabs": [
+        {
+          "active_pane": 0,
+          "layout": {
+            "kind": "split",
+            "axis": "Columns",
+            "weights": [
+              1,
+              1,
+              1
+            ],
+            "children": [
               {
+                "kind": "pane",
                 "label": "API",
                 "custom_title": "API",
                 "directory": null
-              }
-            ]
-          },
-          {
-            "kind": "pane",
-            "active_tab": 0,
-            "tabs": [
+              },
               {
+                "kind": "pane",
                 "label": "Worker",
                 "custom_title": "Worker",
                 "directory": null
-              }
-            ]
-          },
-          {
-            "kind": "pane",
-            "active_tab": 0,
-            "tabs": [
+              },
               {
+                "kind": "pane",
                 "label": "Logs",
                 "custom_title": "Logs",
                 "directory": null
               }
             ]
           }
-        ]
-      }
+        }
+      ]
     }
   ]
 }

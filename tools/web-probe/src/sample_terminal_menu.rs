@@ -8,7 +8,7 @@ struct TerminalMenu {
     scroll: ScrollHandle,
     typeahead: crate::menu_navigation::Typeahead,
 }
-const MENU_LABELS: &[&str] = &["Copy", "Copy with Line Breaks", "Paste", "Select All", "Find…", "Clear Scrollback"];
+const MENU_LABELS: &[&str] = &["Copy", "Copy with Line Breaks", "Paste", "Select All", "Find…", "Split Right", "Split Below", "Clear Scrollback"];
 fn menu_action(index: usize) -> Box<dyn Action> {
     match index {
         0 => Box::new(crate::CopySelection),
@@ -16,6 +16,8 @@ fn menu_action(index: usize) -> Box<dyn Action> {
         2 => Box::new(crate::Paste),
         3 => Box::new(crate::EditorSelectAll),
         4 => Box::new(crate::Find),
+        5 => Box::new(crate::Split),
+        6 => Box::new(crate::SplitBelow),
         _ => Box::new(crate::ClearScrollback),
     }
 }
@@ -44,9 +46,9 @@ impl TerminalSample {
         cx.notify();
     }
 
-    fn menu_enabled(&self) -> [bool; 6] {
+    fn menu_enabled(&self) -> [bool; 8] {
         let selected = self.frame.selections.iter().any(Option::is_some);
-        [selected, selected, self.clipboard_read.is_none(), true, true, true]
+        [selected, selected, self.clipboard_read.is_none(), true, true, true, true, true]
     }
     fn dismiss_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.menu.as_ref().is_some_and(|menu| menu.focus.is_focused(window));
@@ -55,7 +57,7 @@ impl TerminalSample {
         if focused { self.focus(window, cx); }
         cx.notify();
     }
-    fn show_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.selecting = false;
         self.selection_pointer = None;
         self.selection_scroll = None;
@@ -118,7 +120,7 @@ impl TerminalSample {
                 .child(div().id("sample-terminal-menu-scroll").max_h((window.viewport_size().height - px(26.)).max(px(1.)))
                     .overflow_y_scroll().track_scroll(&menu.scroll)
                     .children(MENU_LABELS.iter().enumerate().map(|(index, label)| {
-                        crate::tab_presentation::menu_row(index, matches!(index, 3 | 5))
+                        crate::tab_presentation::menu_row(index, matches!(index, 3 | 5 | 7))
                             .when(enabled[index], |row| row.cursor_pointer()
                                 .when(index == menu.selected, |row| row.bg(crate::chrome_style::selected()))
                                 .on_mouse_move(cx.listener(move |this, _, _, cx| {

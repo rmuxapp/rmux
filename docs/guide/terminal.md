@@ -176,8 +176,8 @@ alone, and does not replace an oversized draft that cannot be searched.
 
 ## Terminal context menu
 
-Right-click terminal content for Copy, Paste, Find, selection, directory actions
-and Clear Scrollback. Use Shift-right-click when a terminal app handles mouse
+Right-click terminal content for Copy, Paste, Find, Split Right, Split Below,
+selection, directory actions and Clear Scrollback. Use Shift-right-click when a terminal app handles mouse
 input. The palette’s **Terminal Actions** command opens the same menu; custom
 shortcuts can bind `terminal_menu`. Arrow keys navigate, Enter activates, and
 Escape returns focus to the terminal. Terminal, tab, workspace and group context menus show the current shortcut

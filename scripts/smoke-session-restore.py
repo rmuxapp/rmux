@@ -236,10 +236,11 @@ def main(automatic=False, preset=False):
                     assert len(call("surface.list")["surfaces"]) == 8
                 if automatic:
                     def saved_tabs(node):
-                        if node["kind"] == "pane": return node["tabs"]
+                        if node["kind"] == "pane": return [node]
                         return [tab for child in node["children"] for tab in saved_tabs(child)]
                     def session_tabs(saved):
-                        return [tab for win in saved["windows"] for workspace in win["workspaces"] for tab in saved_tabs(workspace["layout"])]
+                        return [tab for win in saved["windows"] for workspace in win["workspaces"]
+                                for outer_tab in workspace["tabs"] for tab in saved_tabs(outer_tab["layout"])]
                     call("workspace.rename", {"workspace_id": named["First 世界"]["id"], "name": "Checkpoint 世界"})
                     deadline = time.monotonic() + 4
                     while True:
@@ -247,9 +248,10 @@ def main(automatic=False, preset=False):
                         if "Checkpoint 世界" in {item["workspaces"][0]["name"] for item in checkpoint["windows"]}: break
                         assert time.monotonic() < deadline, "change-triggered checkpoint not written"
                         time.sleep(0.02)
+                    assert checkpoint["version"] == 2
                     assert all(tab["directory"] == directory for tab in session_tabs(checkpoint)), "explicit startup directories lost without OSC reports"
                     assert next(win for win in checkpoint["windows"] if win["workspaces"][0]["name"] == "Checkpoint 世界")["groups"] == [expected_group], "group state lost during capture"
-                    assert next(win["workspaces"][0] for win in checkpoint["windows"] if win["workspaces"][0]["name"] == "Second")["zoomed_pane"] == 1
+                    assert next(win["workspaces"][0] for win in checkpoint["windows"] if win["workspaces"][0]["name"] == "Second")["tabs"][0]["zoomed_pane"] == 1
                     call("surface.send_text", {"surface_id": surfaces[0]["id"], "text": "report\n"})
                     def wait_branch(expected):
                         deadline = time.monotonic() + 3

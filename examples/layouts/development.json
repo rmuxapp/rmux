@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "sidebar": true,
   "sidebar_width": 200,
   "active_workspace": 0,
@@ -7,50 +7,40 @@
     {
       "name": "Development",
       "description": "Editor on the left; run commands and inspect output on the right.",
-      "active_pane": 0,
-      "layout": {
-        "kind": "split",
-        "axis": "Columns",
-        "weights": [
-          3,
-          2
-        ],
-        "children": [
-          {
-            "kind": "pane",
-            "active_tab": 0,
-            "tabs": [
-              {
-                "label": "Editor",
-                "custom_title": "Editor",
-                "directory": null
-              }
-            ]
-          },
-          {
+      "active_tab": 0,
+      "tabs": [
+        {
+          "active_pane": 0,
+          "layout": {
             "kind": "split",
-            "axis": "Rows",
+            "axis": "Columns",
             "weights": [
-              2,
-              1
+              3,
+              2
             ],
             "children": [
               {
                 "kind": "pane",
-                "active_tab": 0,
-                "tabs": [
+                "label": "Editor",
+                "custom_title": "Editor",
+                "directory": null
+              },
+              {
+                "kind": "split",
+                "axis": "Rows",
+                "weights": [
+                  2,
+                  1
+                ],
+                "children": [
                   {
+                    "kind": "pane",
                     "label": "Run",
                     "custom_title": "Run",
                     "directory": null
-                  }
-                ]
-              },
-              {
-                "kind": "pane",
-                "active_tab": 0,
-                "tabs": [
+                  },
                   {
+                    "kind": "pane",
                     "label": "Output",
                     "custom_title": "Output",
                     "directory": null
@@ -59,8 +49,8 @@
               }
             ]
           }
-        ]
-      }
+        }
+      ]
     }
   ]
 }

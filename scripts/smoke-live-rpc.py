@@ -19,17 +19,20 @@ def run(binary, live_shell=False):
     with tempfile.TemporaryDirectory(prefix="rmux-rpc-smoke-") as directory:
         config = Path(directory) / "config.json"
         config.write_text("{}")
-        def pane(*labels):
-            return {"kind": "pane", "active_tab": 0,
-                    "tabs": [{"label": label, "directory": directory} for label in labels]}
+        def leaf(label):
+            return {"kind": "pane", "label": label, "directory": directory}
+        def outer_tab(layout, active_pane=0):
+            return {"active_pane": active_pane, "layout": layout}
         layout = Path(directory) / "layout.json"
         layout.write_text(json.dumps({
-            "version": 1, "sidebar": True, "active_workspace": 0,
+            "version": 2, "sidebar": True, "active_workspace": 0,
             "workspaces": [
-                {"name": "RPC split", "active_pane": 0,
-                 "layout": {"kind": "split", "axis": "Columns", "weights": [2, 1],
-                            "children": [pane("first", "second"), pane("third")]}},
-                {"name": "RPC other", "active_pane": 0, "layout": pane("fourth")},
+                {"name": "RPC split", "active_tab": 0, "tabs": [
+                    outer_tab({"kind": "split", "axis": "Columns", "weights": [2, 1],
+                               "children": [leaf("first"), leaf("third")]}),
+                    outer_tab(leaf("second")),
+                ]},
+                {"name": "RPC other", "active_tab": 0, "tabs": [outer_tab(leaf("fourth"))]},
             ],
         }))
         env = {key: value for key, value in os.environ.items() if not key.startswith("RMUX_")}
@@ -95,7 +98,7 @@ def run(binary, live_shell=False):
                 workspaces = send("workspace.list")["result"]["workspaces"]
                 panes = send("pane.list")["result"]["panes"]
                 surfaces = send("surface.list")["result"]["surfaces"]
-                assert (len(windows), len(workspaces), len(panes), len(surfaces)) == (1, 2, 3, 4)
+                assert (len(windows), len(workspaces), len(panes), len(surfaces)) == (1, 2, 4, 4)
                 window, workspace, pane, surface = windows[0], workspaces[0], panes[0], surfaces[0]
                 assert workspace["window_id"] == window["id"]
                 assert pane["workspace_id"] == surface["workspace_id"] == workspace["id"]
@@ -119,7 +122,7 @@ def run(binary, live_shell=False):
                     current = send("surface.list")["result"]["surfaces"]
                     assert {item["id"] for item in current} == original_ids
                     assert next(item for item in current if item["id"] == target["id"])["selected"]
-                    assert not any(item["selected"] for item in current if item["pane_id"] == target["pane_id"] and item["id"] != target["id"])
+                    assert not any(item["selected"] for item in current if item["workspace_id"] == target["workspace_id"] and item["tab_index"] != target["tab_index"])
                     selected = [item["id"] for item in send("workspace.list")["result"]["workspaces"] if item["selected"]]
                     assert selected == [target["workspace_id"]]
                 checks.append("switch inactive tab, sibling pane and other workspace without replacing identities")
@@ -127,7 +130,7 @@ def run(binary, live_shell=False):
                 assert send("pane.zoom.set", {"pane_id": "missing", "zoomed": True})["error"]["code"] == -32004
                 for _ in range(2):
                     assert send("pane.zoom.set", {"pane_id": pane["id"], "zoomed": True})["result"]["zoomed"]
-                sibling = next(item for item in panes if item["workspace_id"] == workspace["id"] and item["id"] != pane["id"])
+                sibling = next(item for item in panes if item["workspace_id"] == workspace["id"] and item["tab_index"] == pane["tab_index"] and item["id"] != pane["id"])
                 assert not send("pane.zoom.set", {"pane_id": sibling["id"], "zoomed": False})["result"]["zoomed"]
                 def current_workspace():
                     return next(item for item in send("workspace.list")["result"]["workspaces"] if item["id"] == workspace["id"])
@@ -207,9 +210,9 @@ def run(binary, live_shell=False):
                     assert send("window.list")["result"] == before_input
                     assert [(item["id"], item["selected"]) for item in send("surface.list")["result"]["surfaces"]] == [(item["id"], item["selected"]) for item in all_surfaces]
                     checks.append("UTF-8 input reaches each PTY without changing workspace/tab selection")
-                # Choose a multi-tab source so this round trip retains the
-                # original layout for the workspace-transfer assertions below.
-                candidate = next(item for item in all_surfaces if sum(other["pane_id"] == item["pane_id"] for other in all_surfaces) > 1)
+                # Choose an extra outer tab in the split workspace so this round trip
+                # retains Tab 0's split layout for the workspace-transfer assertions below.
+                candidate = next(item for item in all_surfaces if item["workspace_id"] == workspace["id"] and item["tab_index"] == 1)
                 tab_move = {"surface_id": candidate["id"], "workspace_id": remote["workspace_id"]}
                 assert send("surface.move_to_workspace", {**tab_move, "workspace_id": "missing"})["error"]["code"] == -32004
                 assert send("surface.move_to_workspace", {**tab_move, "surface_id": "missing"})["error"]["code"] == -32004
@@ -223,6 +226,7 @@ def run(binary, live_shell=False):
                 tab_return = {"surface_id": candidate["id"], "workspace_id": candidate["workspace_id"]}
                 assert send("surface.move_to_workspace", tab_return)["result"] == tab_return
                 assert {item["id"]: item["process_id"] for item in send("surface.list")["result"]["surfaces"]} == original_processes
+                assert send("surface.focus", {"surface_id": surface["id"]})["result"]["selected"]
                 checks.append("cross-window tab round trip retains identities/PIDs, selects destination and rejects stale IDs")
                 move = {"workspace_id": workspace["id"], "window_id": created["id"]}
                 assert send("workspace.move_to_window", {"workspace_id": workspace["id"], "window_id": "missing"})["error"]["code"] == -32004
@@ -346,7 +350,7 @@ def run(binary, live_shell=False):
                     assert merged["zoomed_pane_id"] is None
                     retained = send("surface.list")["result"]["surfaces"]
                     def tab_positions(items):
-                        return {item["id"]: (item["pane_id"], item["index"], item["selected"]) for item in items}
+                        return {item["id"]: (item["pane_id"], item["selected"]) for item in items}
                     assert tab_positions(retained) == tab_positions(terminals)
                     messages_after = [item for item in send("notification.list")["result"]["notifications"]
                                       if item["surface_id"] == hidden["id"]]

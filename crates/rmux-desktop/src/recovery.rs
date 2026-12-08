@@ -117,7 +117,7 @@ pub(super) fn install(lease: Option<Arc<Lease>>, cx: &mut App) {
         }
     }).detach();
     observe::<Workspace>(cx);
-    observe::<PaneView>(cx);
+    observe::<TabView>(cx);
     cx.spawn(async move |cx| {
         let mut reported_error = None;
         while receiver.recv().await.is_ok() {
@@ -163,7 +163,7 @@ mod tests {
         let lease = Lease::acquire(path.clone())?;
         assert!(!path.exists(), "acquiring recovery must not create a fake checkpoint");
         let mut writer = Writer::default();
-        writer.save(&lease.path, 1, snapshot::SessionSnapshot { version: 1, active_window: None, windows: vec![] })?;
+        writer.save(&lease.path, 1, snapshot::SessionSnapshot { version: snapshot::VERSION, active_window: None, windows: vec![] })?;
         assert!(path.is_file());
         assert!(Lease::acquire(path).is_err());
         let obstruction = directory.path().join("file");
@@ -192,7 +192,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("session.json");
         let mut writer = Writer::default();
-        let newer = snapshot::SessionSnapshot { version: 1, active_window: None, windows: vec![] };
+        let newer = snapshot::SessionSnapshot { version: snapshot::VERSION, active_window: None, windows: vec![] };
         writer.save(&path, 2, newer)?;
         let bytes = std::fs::read(&path)?;
         // A stale job is rejected before serialization, even if its data would
@@ -210,7 +210,7 @@ mod tests {
         let obstruction = directory.path().join("blocked");
         std::fs::write(&obstruction, b"keep")?;
         let path = obstruction.join("session.json");
-        let snapshot = || snapshot::SessionSnapshot { version: 1, active_window: None, windows: vec![] };
+        let snapshot = || snapshot::SessionSnapshot { version: snapshot::VERSION, active_window: None, windows: vec![] };
         let mut writer = Writer::default();
         assert!(writer.save(&path, 1, snapshot()).is_err());
         assert!(writer.previous.is_none());

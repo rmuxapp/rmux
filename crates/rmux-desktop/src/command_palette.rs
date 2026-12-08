@@ -640,11 +640,7 @@ impl CommandPalette {
         command!(BreakTabBelow);
         command!(BreakTabLeft);
         command!(BreakTabAbove);
-        command!(JoinPaneNext);
-        command!(JoinPaneLeft);
-        command!(JoinPaneRight);
-        command!(JoinPaneUp);
-        command!(JoinPaneDown);
+        command!(MovePaneToNewTab);
         command!(MoveTabNextWorkspace);
         command!(DetachTab);
         command!(DetachWorkspace);

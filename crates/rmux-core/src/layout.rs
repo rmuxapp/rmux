@@ -88,7 +88,7 @@ pub fn focus_neighbor(rects: &[[f32; 4]], current: usize, direction: Direction) 
 
 /// Layout owns pane references, never terminal processes. Moving a leaf preserves
 /// the same session; removing a branch collapses it around its surviving panes.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PaneTree<T> {
     Pane(T),
     Split {
@@ -247,6 +247,74 @@ impl<T: Clone + PartialEq> PaneTree<T> {
             }
         }
         depth(self, target, 0).is_some_and(|depth| depth < MAX_SPLIT_DEPTH)
+    }
+
+    /// Return all leaves in depth-first traversal order.
+    pub fn panes(&self) -> Vec<T> {
+        fn collect<T: Clone>(tree: &PaneTree<T>, out: &mut Vec<T>) {
+            match tree {
+                PaneTree::Pane(pane) => out.push(pane.clone()),
+                PaneTree::Split { children, .. } => {
+                    for child in children {
+                        collect(child, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.pane_count());
+        collect(self, &mut out);
+        out
+    }
+
+    /// Check whether replacing `target` with a split containing `target` and `subtree`
+    /// keeps the resulting tree within `MAX_SPLIT_DEPTH` and free of duplicate leaves.
+    pub fn can_split_with_subtree(&self, target: &T, subtree: &Self) -> bool {
+        fn target_depth<T: PartialEq>(tree: &PaneTree<T>, target: &T, level: usize) -> Option<usize> {
+            match tree {
+                PaneTree::Pane(pane) => (pane == target).then_some(level),
+                PaneTree::Split { children, .. } => children.iter().find_map(|child| target_depth(child, target, level + 1)),
+            }
+        }
+        fn max_height<T>(tree: &PaneTree<T>) -> usize {
+            match tree {
+                PaneTree::Pane(_) => 0,
+                PaneTree::Split { children, .. } => 1 + children.iter().map(max_height).max().unwrap_or(0),
+            }
+        }
+        let Some(level) = target_depth(self, target, 0) else { return false; };
+        if level + 1 + max_height(subtree) > MAX_SPLIT_DEPTH {
+            return false;
+        }
+        !subtree.panes().iter().any(|pane| self.pane_index(pane).is_some())
+    }
+
+    pub fn split_subtree_positioned(&mut self, target: &T, subtree: Self, axis: Axis, before: bool) -> bool {
+        if !self.can_split_with_subtree(target, &subtree) {
+            return false;
+        }
+        fn insert_subtree<T: Clone + PartialEq>(tree: &mut PaneTree<T>, target: &T, subtree: Option<PaneTree<T>>, axis: Axis, before: bool) -> bool {
+            match tree {
+                PaneTree::Pane(pane) if pane == target => {
+                    let subtree = subtree.expect("single target matched");
+                    let existing = PaneTree::Pane(pane.clone());
+                    *tree = PaneTree::Split {
+                        axis,
+                        children: if before { vec![subtree, existing] } else { vec![existing, subtree] },
+                        weights: vec![1., 1.],
+                    };
+                    true
+                }
+                PaneTree::Split { children, .. } => {
+                    if let Some(child) = children.iter_mut().find(|child| child.pane_index(target).is_some()) {
+                        insert_subtree(child, target, subtree, axis, before)
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }
+        insert_subtree(self, target, Some(subtree), axis, before)
     }
 
     #[cfg(test)]
@@ -600,5 +668,22 @@ mod tests {
                 weights: vec![1., 3.],
             }
         );
+    }
+
+    #[test]
+    fn subtree_split_preserves_traversal_order_and_rejects_duplicates_or_overflow() {
+        let mut tree = PaneTree::Split {
+            axis: Axis::Columns,
+            children: vec![PaneTree::Pane(1), PaneTree::Pane(2)],
+            weights: vec![1., 1.],
+        };
+        let incoming = PaneTree::Split {
+            axis: Axis::Rows,
+            children: vec![PaneTree::Pane(3), PaneTree::Pane(4)],
+            weights: vec![1., 1.],
+        };
+        assert!(!tree.can_split_with_subtree(&2, &PaneTree::Pane(1)));
+        assert!(tree.split_subtree_positioned(&2, incoming, Axis::Rows, true));
+        assert_eq!(tree.panes(), vec![1, 3, 4, 2]);
     }
 }

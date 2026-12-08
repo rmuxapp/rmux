@@ -12,17 +12,18 @@ pub(super) struct Menu {
     link_error: Option<terminal_link::LinkError>,
     typeahead: menu_navigation::Typeahead,
 }
-const LABELS: &[&str] = &["Copy", "Copy with Line Breaks", "Paste", "Select All", "Find…", "Copy Working Directory", "Reveal Working Directory", "Clear Scrollback", "Copy Link Address", "Open Link",
+const LABELS: &[&str] = &["Copy", "Copy with Line Breaks", "Paste", "Select All", "Find…", "Split Right", "Split Below", "Copy Working Directory", "Reveal Working Directory", "Clear Scrollback", "Copy Link Address", "Open Link",
     #[cfg(all(target_os = "macos", feature = "browser"))]
     "Open Link in rmux Browser",
 ];
 
 impl TerminalView {
-    fn menu_enabled(&self) -> [bool; LABELS.len()] {
+    fn menu_enabled(&self, cx: &App) -> [bool; LABELS.len()] {
         let selection = self.frame.selections.iter().any(Option::is_some);
         let link = self.terminal_menu.as_ref().and_then(|menu| menu.link.as_deref());
         let local = self.session.remote_destination().is_none();
-        [selection, selection, !self.session.paste_pending(), true, true, local || self.remote_directory_label.is_some(), local, true, link.is_some(), link.is_some_and(openable_uri) || self.terminal_menu.as_ref().is_some_and(|menu| menu.file.is_some()),
+        let can_split = !cx.global::<Shutdowns>().quitting;
+        [selection, selection, !self.session.paste_pending(), true, true, can_split, can_split, local || self.remote_directory_label.is_some(), local, true, link.is_some(), link.is_some_and(openable_uri) || self.terminal_menu.as_ref().is_some_and(|menu| menu.file.is_some()),
             #[cfg(all(target_os = "macos", feature = "browser"))]
             link.is_some_and(browser_window::can_open_link),
         ]
@@ -48,7 +49,7 @@ impl TerminalView {
                 cx.notify();
             }
         }));
-        let selected = self.menu_enabled().iter().position(|enabled| *enabled).unwrap_or(0);
+        let selected = self.menu_enabled(cx).iter().position(|enabled| *enabled).unwrap_or(0);
         focus.focus(window);
         let scroll = ScrollHandle::new();
         scroll.scroll_to_item(selected);
@@ -63,7 +64,7 @@ impl TerminalView {
         cx.notify();
     }
     fn activate_terminal_menu(&mut self, item: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_menu.is_none() || !self.menu_enabled().get(item).copied().unwrap_or(false) { return; }
+        if self.terminal_menu.is_none() || !self.menu_enabled(cx).get(item).copied().unwrap_or(false) { return; }
         // Freeze the clicked target, rather than looking up potentially changed output.
         let link = self.terminal_menu.as_ref().and_then(|menu| menu.link.clone());
         let file = self.terminal_menu.as_ref().and_then(|menu| menu.file.clone());
@@ -74,17 +75,19 @@ impl TerminalView {
             2 => self.paste(&Paste, window, cx),
             3 => self.select_all(&EditorSelectAll, window, cx),
             4 => self.open_find(&Find, window, cx),
-            5 => self.lookup_working_directory(true, cx),
-            6 => self.lookup_working_directory(false, cx),
-            7 => self.clear_scrollback(&ClearScrollback, window, cx),
-            8 => { if let Some(link) = link { clipboard::write(ClipboardItem::new_string(link), cx); } },
-            9 => {
+            5 => { self.focus.focus(window); window.dispatch_action(Box::new(Split), cx); },
+            6 => { self.focus.focus(window); window.dispatch_action(Box::new(SplitBelow), cx); },
+            7 => self.lookup_working_directory(true, cx),
+            8 => self.lookup_working_directory(false, cx),
+            9 => self.clear_scrollback(&ClearScrollback, window, cx),
+            10 => { if let Some(link) = link { clipboard::write(ClipboardItem::new_string(link), cx); } },
+            11 => {
                 if let Some(file) = file {
                     window.dispatch_action(Box::new(EditLocalFile { path: file.path, line: file.line, column: file.column }), cx);
                 } else if let Some(link) = link.filter(|link| openable_uri(link)) { cx.open_url(&link); }
             },
             #[cfg(all(target_os = "macos", feature = "browser"))]
-            10 => {
+            12 => {
                 if let Some(link) = link {
                     if let Err(error) = browser_window::open_link(&link, cx) {
                         self.error = Some(error.to_string()); cx.notify();
@@ -95,8 +98,8 @@ impl TerminalView {
         }
     }
     pub(super) fn terminal_menu_element(&self, menu: Menu, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let enabled = self.menu_enabled();
-        let actions: [Box<dyn Action>; 8] = [Box::new(CopySelection), Box::new(CopySelectionWithLineBreaks), Box::new(Paste), Box::new(EditorSelectAll), Box::new(Find), Box::new(CopyWorkingDirectory), Box::new(RevealWorkingDirectory), Box::new(ClearScrollback)];
+        let enabled = self.menu_enabled(cx);
+        let actions: [Box<dyn Action>; 10] = [Box::new(CopySelection), Box::new(CopySelectionWithLineBreaks), Box::new(Paste), Box::new(EditorSelectAll), Box::new(Find), Box::new(Split), Box::new(SplitBelow), Box::new(CopyWorkingDirectory), Box::new(RevealWorkingDirectory), Box::new(ClearScrollback)];
         let mut hints: Vec<_> = actions.iter().map(|action| shortcuts::hint(action.as_ref(), &self.focus, window)).collect();
         hints.resize(LABELS.len(), None);
         let destination = menu.file.as_ref().map(|file| file.label()).or_else(|| menu.link.clone());
@@ -112,7 +115,7 @@ impl TerminalView {
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    let enabled = this.menu_enabled();
+                    let enabled = this.menu_enabled(cx);
                     let Some(menu) = this.terminal_menu.as_mut() else { return; };
                     let modifiers = event.keystroke.modifiers;
                     let typed = if !modifiers.control && !modifiers.alt && !modifiers.platform && !modifiers.function {
@@ -137,10 +140,10 @@ impl TerminalView {
                     .max_h((window.viewport_size().height - px(26. + header_height)).max(px(1.)))
                     .overflow_y_scroll().track_scroll(&menu.scroll)
                     .children(LABELS.iter().enumerate().map(|(index, label)| {
-                    let destination = (index == 9).then(|| menu.link_error.map(|error| error.message().to_owned())
+                    let destination = (index == 11).then(|| menu.link_error.map(|error| error.message().to_owned())
                         .or_else(|| menu.file.as_ref().map(|file| file.label())).or_else(|| menu.link.clone())).flatten();
                     div().id(("terminal-menu-item", index)).mx_1().px_3().py_2().rounded_sm().text_size(px(13.)).flex().items_center().gap_3()
-                        .when(matches!(index, 3 | 5 | 7 | 8), |row| row.mt_1().border_t_1().border_color(crate::chrome_style::border()))
+                        .when(matches!(index, 3 | 5 | 7 | 9 | 10), |row| row.mt_1().border_t_1().border_color(crate::chrome_style::border()))
                         .when(enabled[index], |row| row.cursor_pointer()
                             .when(index == menu.selected, |row| row.bg(crate::chrome_style::selected()))
                             .on_mouse_move(cx.listener(move |this, _, _, cx| {

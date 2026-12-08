@@ -45,32 +45,40 @@ done
     app = project("workspace-app", "feature/workspace-layout")
     review = project("review-ready", "review/terminal-navigation")
     docs = project("documentation", "main")
-    def pane(directory, labels):
-        return {"kind": "pane", "active_tab": 0,
-                "tabs": [{"label": label, "directory": directory} for label in labels]}
-    def workspace(name, description, layout, pinned=False):
+    def leaf(directory, label):
+        return {"kind": "pane", "label": label, "directory": directory}
+    def outer_tab(layout, custom_title=None):
+        tab = {"active_pane": 0, "layout": layout}
+        if custom_title:
+            tab["custom_title"] = custom_title
+        return tab
+    def workspace(name, description, tabs, pinned=False):
         return {"name": name, "description": description, "pinned": pinned,
-                "active_pane": 0, "layout": layout}
-    main = {"kind": "split", "axis": "Columns", "weights": [2, 1], "children": [
-        pane(app, ["Editor", "Tests", "Long terminal title that should truncate cleanly"]),
-        {"kind": "split", "axis": "Rows", "weights": [1, 1], "children": [pane(app, ["Build output"]), pane(app, ["Server logs"])]}]}
+                "active_tab": 0, "tabs": tabs}
+    main_tabs = [
+        outer_tab({"kind": "split", "axis": "Columns", "weights": [2, 1], "children": [
+            leaf(app, "Editor"),
+            {"kind": "split", "axis": "Rows", "weights": [1, 1], "children": [
+                leaf(app, "Build output"), leaf(app, "Server logs")]}]}),
+        outer_tab(leaf(app, "Tests")),
+        outer_tab(leaf(app, "Long terminal title that should truncate cleanly")),
+    ]
     if args.scene == "overflow":
-        main = pane(app, [f"Terminal {i:02} — long context title" for i in range(1, 13)])
-    layout = {"version": 1, "sidebar": True, "sidebar_width": 280,
+        main_tabs = [outer_tab(leaf(app, f"Terminal {i:02} — long context title")) for i in range(1, 13)]
+    layout = {"version": 2, "sidebar": True, "sidebar_width": 280,
               "active_workspace": 0,
               "geometry": {"x": 80, "y": 80, "width": 1280 if args.scene != "compact" else 800,
                            "height": 800 if args.scene != "compact" else 540},
-              "workspaces": [workspace("Workspace layout", "Nested panes and terminal tabs", main, True),
-                             workspace("Review ready", "Unread message and branch context", pane(review, ["Review"])),
-                             workspace("Documentation", "A quieter workspace", pane(docs, ["Notes"]))],
+              "workspaces": [workspace("Workspace layout", "Outer tabs with split terminal panes", main_tabs, True),
+                             workspace("Review ready", "Unread message and branch context", [outer_tab(leaf(review, "Review"))]),
+                             workspace("Documentation", "A quieter workspace", [outer_tab(leaf(docs, "Notes"))])],
               "groups": [{"id": 1, "name": "Product", "members": [0, 1], "collapsed": False,
                           "pinned": True, "generated_anchor": False}]}
     if args.colors:
         layout["groups"][0]["color"] = 0x7aa2f7
         layout["workspaces"][1]["color"] = 0x9ece6a
         layout["workspaces"][2]["color"] = 0xe0af68
-        tabs = main["tabs"] if main["kind"] == "pane" else main["children"][0]["tabs"]
-        for tab, color in zip(tabs, [0x7aa2f7, 0xf7768e, 0x9ece6a]):
+        for tab, color in zip(main_tabs, [0x7aa2f7, 0xf7768e, 0x9ece6a]):
             tab["color"] = color
     saved = root / "layout.json"
     saved.write_text(json.dumps(layout))

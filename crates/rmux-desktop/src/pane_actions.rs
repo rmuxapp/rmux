@@ -1,7 +1,7 @@
 //! Shared event routing for pane commands; hosts supply session/platform work.
 use gpui::{prelude::*, *};
 use rmux_core::commands::CommandId;
-use crate::{Split, SplitBelow, SplitLeft, SplitAbove, TogglePaneZoom, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, JoinPaneNext, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove, JoinPaneLeft, JoinPaneRight, JoinPaneUp, JoinPaneDown, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, FocusLeft, FocusRight, FocusUp, FocusDown, NextPane, PreviousPane, SelectPaneNumber};
+use crate::{Split, SplitBelow, SplitLeft, SplitAbove, TogglePaneZoom, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, MovePaneToNewTab, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, FocusLeft, FocusRight, FocusUp, FocusDown, NextPane, PreviousPane, SelectPaneNumber};
 
 pub(crate) trait PaneCommandHost: Sized + 'static {
     fn select_pane_command(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>);
@@ -28,4 +28,4 @@ macro_rules! pane_commands {
         }
     };
 }
-pane_commands! {Split, SplitBelow, SplitLeft, SplitAbove, TogglePaneZoom, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, JoinPaneNext, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove, JoinPaneLeft, JoinPaneRight, JoinPaneUp, JoinPaneDown, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, FocusLeft, FocusRight, FocusUp, FocusDown }
+pane_commands! {Split, SplitBelow, SplitLeft, SplitAbove, TogglePaneZoom, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, MovePaneToNewTab, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, FocusLeft, FocusRight, FocusUp, FocusDown }

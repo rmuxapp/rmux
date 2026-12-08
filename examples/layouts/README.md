@@ -1,7 +1,10 @@
 # Reusable terminal layouts
 
-These version-1 layouts open fresh shells. Pane names describe their intended
-use; they do not start programs or replay terminal commands.
+These version-2 layouts open fresh shells (legacy version-1 layouts are also
+accepted and converted automatically on load). Each workspace contains an array
+of outer `tabs`, and each tab contains a `layout` tree whose `pane` leaves are
+individual terminals; pane labels describe their intended use and do not start
+programs or replay terminal commands.
 
 | File | Arrangement | Suggested use |
 | --- | --- | --- |

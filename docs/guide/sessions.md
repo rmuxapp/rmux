@@ -77,14 +77,15 @@ or `preset`; preset shortcuts resolve the current configuration at invocation.
 
 ## Startup restoration and crash recovery
 
-Use `rmux --session PATH` to restore a version-1 multi-window recovery file with
+Use `rmux --session PATH` to restore a version-2 multi-window recovery file (legacy
+version-1 session and layout files are automatically converted on load) with
 fresh shells. It preserves window order and the selected window; an empty session
 opens one default window. `--check-session PATH` validates structure without
 launching shells or checking directories. Session files allow at most 16 windows,
-256 total tabs and 8 MiB. `--rpc-stdio-live` works with session restore.
+256 total terminals and 8 MiB. `--rpc-stdio-live` works with session restore.
 Process/output history is not resumed.
 Saved layouts and sessions also include window position, size and display mode.
-Pane zoom is saved per workspace; restoring it retains the underlying split tree
+Pane zoom is saved per workspace tab; restoring it retains the underlying split tree
 and proportions, and focuses the visible pane. Older files default to unzoomed.
 
 Older files use default placement. If displays change, restore clamps the window

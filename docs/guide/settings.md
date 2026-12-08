@@ -391,10 +391,10 @@ other platforms. Pending chords use the same notation. Configuration still uses
 GPUI strings such as `cmd-shift-p`; displayed labels are not configuration syntax.
 
 Clipboard and lifecycle action names are `copy`, `paste`, `select_all`,
-`clear_scrollback`, `close_tab`, `close_workspace`, `close_window`, and `quit`.
+`clear_scrollback`, `close_pane` (alias `close_tab`), `close_workspace`, `close_window`, and `quit`.
 These invoke the same handlers as the menus, including close confirmations and
-clipboard behavior. A `close_tab` binding closes the active tab, removing an empty
-pane/workspace as usual. For example:
+clipboard behavior. A `close_pane` / `close_tab` binding closes the focused split terminal, removing an empty
+tab/workspace as usual. For example:
 
 ```json
 {"keybindings":[
@@ -430,7 +430,8 @@ with shadowed bindings omitted. Ordinary menu hints keep one preferred binding.
 Numbered navigation is also configurable: `select_tab_1`…`select_tab_9`,
 `select_pane_1`…`select_pane_9`, and `select_workspace_1`…`select_workspace_9`.
 For example, `{"key":"ctrl-k 3","action":"select_tab_3"}` selects the third
-tab in the focused pane. These dispatch the existing numbered commands and keep
+outer tab in the current workspace, while `{"key":"ctrl-k alt-3","action":"select_pane_3"}`
+focuses the third split pane in the active tab. These dispatch the existing numbered commands and keep
 their ordering and missing-target behavior; zero, leading zeros and numbers
 above nine are rejected.
 

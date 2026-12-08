@@ -40,7 +40,7 @@ mod tab_actions;
 mod terminal_actions;
 #[path = "../../../crates/rmux-desktop/src/palette_view.rs"]
 mod palette_view;
-use rmux_core::{palette_match, commands::CommandId, layout::{PaneTree, Axis}};
+use rmux_core::{palette_match, commands::CommandId, layout::Axis};
 #[path = "../../../crates/rmux-desktop/src/split_presentation.rs"]
 mod split_presentation;
 // Keep supported commands in the same default order as the native palette.
@@ -88,11 +88,7 @@ const COMMANDS: &[CommandId] = &[
     CommandId::BreakTabBelow,
     CommandId::BreakTabLeft,
     CommandId::BreakTabAbove,
-    CommandId::JoinPaneNext,
-    CommandId::JoinPaneLeft,
-    CommandId::JoinPaneRight,
-    CommandId::JoinPaneUp,
-    CommandId::JoinPaneDown,
+    CommandId::MovePaneToNewTab,
     CommandId::ToggleSidebar,
     CommandId::RenameWorkspace,
     CommandId::EditWorkspaceIcon,
@@ -139,7 +135,7 @@ enum PaletteRequest { Open, SelectWorkspace(EntityId) }
 impl EventEmitter<PaletteRequest> for InputProbe {}
 
 
-actions!(rmux, [MoveToLineStart, MoveToLineEnd, DeleteToLineStart, IncreaseFontSize, DecreaseFontSize, ResetFontSize, ShowWorkspaceMenu, EditWorkspaceIcon, EditGroupIcon, EditWorkspaceColor, EditGroupColor, EditWorkspaceDescription, CloseWorkspaceGroup, ToggleWorkspacePin, RenameWorkspaceGroup, RenameWorkspace, ShowTerminalMenu, CopySelectionWithLineBreaks, ClearScrollback, ShowTabPicker, ShowTabMenu, Find, FindOlder, FindNewer, CloseWorkspace, UngroupWorkspaces, EditorUndo, EditorRedo, Paste, CopySelection, EditorCut, EditorSelectAll, CommandPalette, NextPane, PreviousPane, NewTab, RenameTab, CloseOtherTabs, CloseTabsToRight, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, ClosePane, NewWorkspaceGroup, GroupCurrentWorkspace, GroupSelectedWorkspaces, ToggleGroupPin, RemoveWorkspaceFromGroup, SetGroupAnchor, MoveWorkspaceUp, MoveWorkspaceDown, NewWorkspace, ToggleSidebar, NextWorkspace, PreviousWorkspace, LastWorkspace, FocusLeft, FocusRight, FocusUp, FocusDown, Split, SplitBelow, TogglePaneZoom, SplitLeft, SplitAbove, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, JoinPaneNext, JoinPaneLeft, JoinPaneRight, JoinPaneUp, JoinPaneDown, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove]);
+actions!(rmux, [MoveToLineStart, MoveToLineEnd, DeleteToLineStart, IncreaseFontSize, DecreaseFontSize, ResetFontSize, ShowWorkspaceMenu, EditWorkspaceIcon, EditGroupIcon, EditWorkspaceColor, EditGroupColor, EditWorkspaceDescription, CloseWorkspaceGroup, ToggleWorkspacePin, RenameWorkspaceGroup, RenameWorkspace, ShowTerminalMenu, CopySelectionWithLineBreaks, ClearScrollback, ShowTabPicker, ShowTabMenu, Find, FindOlder, FindNewer, CloseWorkspace, UngroupWorkspaces, EditorUndo, EditorRedo, Paste, CopySelection, EditorCut, EditorSelectAll, CommandPalette, NextPane, PreviousPane, NewTab, RenameTab, CloseOtherTabs, CloseTabsToRight, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, ClosePane, NewWorkspaceGroup, GroupCurrentWorkspace, GroupSelectedWorkspaces, ToggleGroupPin, RemoveWorkspaceFromGroup, SetGroupAnchor, MoveWorkspaceUp, MoveWorkspaceDown, NewWorkspace, ToggleSidebar, NextWorkspace, PreviousWorkspace, LastWorkspace, FocusLeft, FocusRight, FocusUp, FocusDown, Split, SplitBelow, TogglePaneZoom, SplitLeft, SplitAbove, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, MovePaneToNewTab, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove]);
 #[derive(Clone, Debug, Default, PartialEq, Action)]
 #[action(namespace = rmux, no_json)]
 struct SelectWorkspaceNumber { number: usize }
@@ -157,6 +153,9 @@ mod clipboard {
         cx.write_to_clipboard(item);
     }
 }
+include!("sample_tab_menu.rs");
+include!("sample_tab_picker.rs");
+
 struct InputProbe {
     name: String,
     project_directory: String,
@@ -169,205 +168,570 @@ struct InputProbe {
     selected: usize,
     scroll: ListState,
     feedback: Option<String>,
-    pane_state: rmux_core::pane_commands::State<usize, usize>,
-    focused: usize,
-    rendered_zoom: Option<usize>,
-    next_pane: usize,
-    split_drag: Option<split_interaction::SplitDrag>,
     palette_open: bool,
     shortcuts_only: bool,
     palette_origin: Option<FocusHandle>,
     result_hints: Vec<Option<String>>,
-    samples: std::collections::HashMap<usize, Entity<sample_pane::SamplePane>>,
+    tabs: rmux_core::tabs::Tabs<Entity<sample_pane::SamplePane>>,
+    tab_scroll: ScrollHandle,
+    menu: Option<SampleTabMenu>,
+    menu_blur: Option<Subscription>,
+    picker: Option<SampleTabPicker>,
+    picker_blur: Option<Subscription>,
+    rename: Option<Entity<text_field::TextField>>,
+    next_terminal: usize,
 }
 impl InputProbe {
-    fn accepts_workspace_tab(&self, cx: &App) -> bool {
-        self.samples.is_empty() || self.samples.get(&self.focused).is_some_and(|pane| pane.read(cx).insertion_index(None).is_some())
+    fn accepts_workspace_tab(&self, _cx: &App) -> bool {
+        self.rename.is_none() && self.tabs.len() < 16
     }
     fn owns_dragged_tab(&self, item: &drag_item::DragItem, cx: &App) -> bool {
-        self.samples.values().any(|pane| pane.entity_id() == item.container && pane.read(cx).contains_transferable_tab(item.item))
-    }
-    fn take_workspace_tab(&mut self, item: &drag_item::DragItem, cx: &mut Context<Self>) -> Option<sample_pane::TabTransfer> {
-        let (&id, pane) = self.samples.iter().find(|(_, pane)| pane.entity_id() == item.container)?;
-        let pane = pane.clone();
-        let transfer = pane.update(cx, |pane, cx| pane.take_tab(item.item, cx))?;
-        if pane.read(cx).tab_count() == 0 {
-            let next = self.pane_state.layout.as_ref().and_then(|tree|
-                rmux_core::pane_commands::focus_after_close(tree, &id, Some(&self.focused)));
-            self.pane_state.remove(&id);
-            self.samples.remove(&id);
-            if let Some(next) = next { self.focused = next; self.pane_state.focus_changed(next); }
+        if self.rename.is_some() {
+            return false;
         }
-        self.split_drag = None;
-        cx.notify();
-        Some(transfer)
-    }
-    fn receive_workspace_tab(&mut self, transfer: sample_pane::TabTransfer, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pane) = self.samples.get(&self.focused) {
-            pane.update(cx, |pane, cx| pane.append_tabs(transfer, window, cx));
-        } else {
-            let id = self.next_pane;
-            self.next_pane += 1;
-            let pane = cx.new(|_| sample_pane::SamplePane::from_transfer(transfer));
-            self.register_pane(id, pane, window, cx);
-            self.pane_state.layout = Some(PaneTree::Pane(id));
-            self.focused = id;
+        match item.kind {
+            drag_item::DragKind::Tab => self.tabs.iter().any(|tab| tab.entity_id() == item.item),
+            drag_item::DragKind::Pane => self.tabs.iter().any(|tab| {
+                tab.entity_id() == item.container
+                    && tab.read(cx).contains_transferable_pane(item.item)
+            }),
+            drag_item::DragKind::Workspace => false,
         }
+    }
+    fn take_workspace_tab(
+        &mut self,
+        item: &drag_item::DragItem,
+        cx: &mut Context<Self>,
+    ) -> Option<sample_pane::WorkspaceDropTransfer> {
+        if self.rename.is_some() {
+            return None;
+        }
+        self.menu = None;
+        self.menu_blur = None;
+        self.picker = None;
+        self.picker_blur = None;
+        match item.kind {
+            drag_item::DragKind::Tab => {
+                let index = self.tabs.iter().position(|tab| tab.entity_id() == item.item)?;
+                let tab = self.tabs.remove(index);
+                tab.update(cx, |tab, cx| {
+                    tab.split_drag = None;
+                    tab.release_render_caches(cx);
+                });
+                self.tab_scroll.scroll_to_item(self.tabs.active_index());
+                cx.notify();
+                Some(sample_pane::WorkspaceDropTransfer::Tab(tab))
+            }
+            drag_item::DragKind::Pane => {
+                let index = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.entity_id() == item.container)?;
+                let tab = self.tabs[index].clone();
+                if tab.read(cx).pane_count() <= 1 {
+                    let tab = self.tabs.remove(index);
+                    tab.update(cx, |tab, cx| {
+                        tab.split_drag = None;
+                        tab.release_render_caches(cx);
+                    });
+                    self.tab_scroll.scroll_to_item(self.tabs.active_index());
+                    cx.notify();
+                    Some(sample_pane::WorkspaceDropTransfer::Tab(tab))
+                } else {
+                    let transfer = tab.update(cx, |tab, cx| tab.take_pane(item.item, cx))?;
+                    cx.notify();
+                    Some(sample_pane::WorkspaceDropTransfer::Pane(transfer))
+                }
+            }
+            drag_item::DragKind::Workspace => None,
+        }
+    }
+    fn receive_workspace_tab(
+        &mut self,
+        transfer: sample_pane::WorkspaceDropTransfer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = match transfer {
+            sample_pane::WorkspaceDropTransfer::Tab(tab) => tab,
+            sample_pane::WorkspaceDropTransfer::Pane(pane) => {
+                let next_number = self.next_terminal;
+                self.next_terminal += 1;
+                cx.new(|cx| {
+                    sample_pane::SamplePane::from_terminal(
+                        pane.terminal,
+                        pane.label,
+                        next_number,
+                        cx,
+                    )
+                })
+            }
+        };
+        self.register_tab(&tab, window, cx);
+        self.tabs.push(tab);
+        let index = self.tabs.len() - 1;
+        self.select_tab(index, window, cx);
         self.close_palette(window, cx);
     }
     fn new(name: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-            let input = cx.new(|cx| text_field::TextField::new("", cx));
-            input.update(cx, |input, cx| {
-                input.placeholder = Some("Type a command or workspace name…");
-                input.focus.focus(window, cx);
-            });
-            cx.subscribe_in(&input, window, |this: &mut InputProbe, _, event: &text_field::EditEvent, window, cx| {
+        let input = cx.new(|cx| text_field::TextField::new("", cx));
+        input.update(cx, |input, cx| {
+            input.placeholder = Some("Type a command or workspace name…");
+            input.focus.focus(window, cx);
+        });
+        cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut InputProbe, _, event: &text_field::EditEvent, window, cx| {
                 match event {
-                    text_field::EditEvent::Changed(query) => { this.filter_shortcuts(query); this.scroll.reset(this.search.matches.len()); this.selected = 0; this.feedback = None; },
+                    text_field::EditEvent::Changed(query) => {
+                        this.filter_shortcuts(query);
+                        this.scroll.reset(this.search.matches.len());
+                        this.selected = 0;
+                        this.feedback = None;
+                    }
                     text_field::EditEvent::Submitted { .. } => this.choose(window, cx),
                     text_field::EditEvent::Cancelled => this.dismiss_palette(window, cx),
                 }
                 cx.notify();
-            }).detach();
-            let samples = std::collections::HashMap::new();
-            let mut host = InputProbe { project_directory: rmux_core::sample_session::SampleSession::project_directory(&name), name, empty_focus: cx.focus_handle(), palette_origin: None, result_hints: Vec::new(), split_drag: None, scroll: ListState::new(COMMANDS.len(), ListAlignment::Top, px(96.)), workspace_results: Vec::new(), group_results: Vec::new(), group_context: (false, 0), samples, input, search: palette_match::RankedSearch::new(COMMANDS.iter().map(|title| title.title().to_lowercase()).collect()), selected: 0, feedback: None, pane_state: rmux_core::pane_commands::State { layout: Some(PaneTree::Pane(0)), ..Default::default() }, focused: 0, rendered_zoom: None, next_pane: 1, shortcuts_only: false, palette_open: false };
-            host.add_pane(0, window, cx);
-            host
-
+            },
+        )
+        .detach();
+        let mut host = InputProbe {
+            project_directory: rmux_core::sample_session::SampleSession::project_directory(&name),
+            name,
+            empty_focus: cx.focus_handle(),
+            palette_origin: None,
+            result_hints: Vec::new(),
+            scroll: ListState::new(COMMANDS.len(), ListAlignment::Top, px(96.)),
+            workspace_results: Vec::new(),
+            group_results: Vec::new(),
+            group_context: (false, 0),
+            input,
+            search: palette_match::RankedSearch::new(
+                COMMANDS
+                    .iter()
+                    .map(|title| title.title().to_lowercase())
+                    .collect(),
+            ),
+            selected: 0,
+            feedback: None,
+            shortcuts_only: false,
+            palette_open: false,
+            tabs: rmux_core::tabs::Tabs::new(Vec::new(), 0),
+            tab_scroll: ScrollHandle::new(),
+            menu: None,
+            menu_blur: None,
+            picker: None,
+            picker_blur: None,
+            rename: None,
+            next_terminal: 1,
+        };
+        host.add_tab(window, cx);
+        host
     }
 
     fn context_directory(&self, cx: &App) -> String {
-        self.samples.get(&self.focused).and_then(|pane| pane.read(cx).active_directory(cx))
+        self.tabs
+            .active()
+            .and_then(|tab| tab.read(cx).active_directory(cx))
             .unwrap_or_else(|| self.project_directory.clone())
     }
-    fn add_pane(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let font_size = self.samples.get(&self.focused).map_or(14., |pane| pane.read(cx).active_font_size(cx));
+
+    fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() >= 16 {
+            self.feedback = Some("Demo limit: 16 tabs per workspace".into());
+            cx.notify();
+            return;
+        }
+        let font_size = self
+            .tabs
+            .active()
+            .map_or(14., |tab| tab.read(cx).active_font_size(cx));
         let directory = self.context_directory(cx);
-        let pane = cx.new(|cx| sample_pane::SamplePane::new(font_size, directory, window,cx));
-        self.register_pane(id, pane, window, cx);
+        let number = self.next_terminal;
+        self.next_terminal += 1;
+        let label = format!("Terminal {number}");
+        let next_number = self.next_terminal;
+        let tab = cx.new(|cx| {
+            sample_pane::SamplePane::new(font_size, directory, label, next_number, window, cx)
+        });
+        self.register_tab(&tab, window, cx);
+        self.tabs.push(tab);
+        self.select_tab(self.tabs.len() - 1, window, cx);
     }
-    fn register_pane(&mut self, id: usize, pane: Entity<sample_pane::SamplePane>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+
+    fn register_tab(
+        &mut self,
+        tab: &Entity<sample_pane::SamplePane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.observe(tab, |_, _, cx| cx.notify()).detach();
         let scope = cx.entity_id();
-        pane.update(cx, |pane, _| pane.scope = Some(scope));
-        cx.subscribe_in(&pane, window, move |this, destination, event: &sample_pane::TabDrop, window, cx| {
-            let Some((&source_id, source)) = this.samples.iter().find(|(_, pane)| pane.entity_id() == event.source) else { return; };
-            if source_id == id || this.samples.get(&id).map(Entity::entity_id) != Some(destination.entity_id()) { return; }
-            let source = source.clone();
-            let Some(index) = destination.read(cx).insertion_index(event.target) else { return; };
-            // Validate both owners before mutation, then transfer without yielding.
-            let Some(transfer) = source.update(cx, |pane, cx| pane.take_tab(event.terminal, cx)) else { return; };
-            destination.update(cx, |pane, cx| pane.insert_tab(transfer, index, window, cx));
-            if source.read(cx).tab_count() == 0 {
-                this.pane_state.remove(&source_id);
-                this.samples.remove(&source_id);
-            }
-            this.split_drag = None;
-            this.focused = id;
-            this.pane_state.focus_changed(id);
-            cx.notify();
-        }).detach();
-        cx.subscribe_in(&pane, window, move |this, _, _: &sample_pane::PaneEmpty, window, cx| {
-            this.split_drag = None;
-            let next = this.pane_state.layout.as_ref().and_then(|tree|
-                rmux_core::pane_commands::focus_after_close(tree, &id, Some(&this.focused)));
-            this.pane_state.remove(&id);
-            this.samples.remove(&id);
-            if this.pane_state.layout.is_none() { this.empty_focus.focus(window,cx); }
-            if let Some(next) = next.filter(|next| *next != this.focused) {
-                this.focused = next;
-                this.samples[&next].update(cx, |pane, cx| pane.focus(window, cx));
-            }
-            cx.notify();
-        }).detach();
-        self.samples.insert(id, pane);
+        tab.update(cx, |tab, _| tab.scope = Some(scope));
+        cx.subscribe_in(
+            tab,
+            window,
+            |this, source, _: &sample_pane::TabEmpty, window, cx| {
+                if let Some(index) = this
+                    .tabs
+                    .iter()
+                    .position(|t| t.entity_id() == source.entity_id())
+                {
+                    this.remove_tab_at(index, window, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            tab,
+            window,
+            |this, source, event: &sample_pane::BreakPaneToNewTab, window, cx| {
+                this.break_pane_to_new_tab(source.entity_id(), event.terminal, None, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            tab,
+            window,
+            |this, source, event: &sample_pane::BreakOuterTab, window, cx| {
+                this.break_outer_tab(source.entity_id(), event.axis, event.before, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            tab,
+            window,
+            |this, destination, event: &sample_pane::MergeTabIntoPane, window, cx| {
+                this.merge_tab_into_pane(
+                    event.source_tab,
+                    destination.entity_id(),
+                    Some(event.target_pane),
+                    event.axis,
+                    event.before,
+                    window,
+                    cx,
+                );
+            },
+        )
+        .detach();
     }
+
+    fn remove_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let closing_editor = index == self.tabs.active_index() && self.rename.is_some();
+        let editor_focused = closing_editor
+            && self
+                .rename
+                .as_ref()
+                .is_some_and(|input| input.read(cx).focus.is_focused(window));
+        let replace_focus = self.tabs[index].read(cx).is_focused(window, cx) || editor_focused;
+        if closing_editor {
+            self.rename = None;
+        }
+        self.picker = None;
+        self.picker_blur = None;
+        self.menu = None;
+        self.menu_blur = None;
+        let _ = self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.empty_focus.focus(window, cx);
+        } else {
+            self.tab_scroll.scroll_to_item(self.tabs.active_index());
+            if replace_focus {
+                self.focus_terminal(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_tab_at(index, window, cx);
+    }
+
+    fn close_tabs(
+        &mut self,
+        scope: rmux_core::tabs::CloseScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((keep, targets)) = self.tabs.close_targets(scope, Entity::entity_id, |_| false)
+        else {
+            return;
+        };
+        let current: Vec<_> = self.tabs.iter().map(Entity::entity_id).collect();
+        for index in rmux_core::tabs::close_indices(&current, keep, &targets) {
+            self.close_tab(index, window, cx);
+        }
+    }
+
+    fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.active_index() != index {
+            let prev = self.tabs.active_index();
+            if let Some(tab) = self.tabs.get(prev).cloned() {
+                tab.update(cx, |tab, cx| {
+                    tab.split_drag = None;
+                    tab.release_render_caches(cx);
+                });
+            }
+        }
+        self.rename = None;
+        self.picker = None;
+        self.picker_blur = None;
+        self.tabs.select(index);
+        self.tab_scroll.scroll_to_item(index);
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    fn cycle_tab(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.tabs.cycle_target(direction) {
+            self.select_tab(next, window, cx);
+        }
+    }
+
+    fn reorder_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some((_, next)) = self.tabs.move_active(delta) {
+            self.tab_scroll.scroll_to_item(next);
+            cx.notify();
+        }
+    }
+
+    fn rename_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.rename {
+            input.read(cx).focus.clone().focus(window, cx);
+            return;
+        }
+        let Some(tab) = self.tabs.active().cloned() else {
+            return;
+        };
+        let id = tab.entity_id();
+        let name = tab.read(cx).custom_title.clone().unwrap_or_default();
+        let input = cx.new(|cx| text_field::TextField::new(&name, cx));
+        cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &text_field::EditEvent, window, cx| {
+                match event {
+                    text_field::EditEvent::Submitted { text, .. } => {
+                        if rmux_core::tabs::custom_title_length(text)
+                            > rmux_core::tabs::CUSTOM_TITLE_LIMIT
+                        {
+                            return;
+                        }
+                        if let Some(tab) = this.tabs.iter().find(|tab| tab.entity_id() == id) {
+                            tab.update(cx, |tab, cx| {
+                                tab.custom_title = rmux_core::tabs::custom_title(text);
+                                cx.notify();
+                            });
+                        }
+                    }
+                    text_field::EditEvent::Cancelled => {}
+                    text_field::EditEvent::Changed(_) => {
+                        cx.notify();
+                        return;
+                    }
+                }
+                this.rename = None;
+                this.tab_scroll.scroll_to_item(this.tabs.active_index());
+                this.focus_terminal(window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        input.read(cx).focus.clone().focus(window, cx);
+        self.rename = Some(input);
+        cx.notify();
+    }
+
+    fn break_pane_to_new_tab(
+        &mut self,
+        source_tab_id: EntityId,
+        terminal_id: EntityId,
+        insert_before: Option<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.len() >= 16 {
+            self.feedback = Some("Demo limit: 16 tabs per workspace".into());
+            cx.notify();
+            return;
+        }
+        let Some(source_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.entity_id() == source_tab_id)
+        else {
+            return;
+        };
+        let source_tab = self.tabs[source_index].clone();
+        if source_tab.read(cx).pane_count() < 2 {
+            return;
+        }
+        let Some(transfer) = source_tab.update(cx, |tab, cx| tab.take_pane(terminal_id, cx))
+        else {
+            return;
+        };
+        let next_number = self.next_terminal;
+        self.next_terminal += 1;
+        let new_tab = cx.new(|cx| {
+            sample_pane::SamplePane::from_terminal(
+                transfer.terminal,
+                transfer.label,
+                next_number,
+                cx,
+            )
+        });
+        self.register_tab(&new_tab, window, cx);
+        let insert_at = insert_before
+            .and_then(|target| self.tabs.iter().position(|t| t.entity_id() == target))
+            .unwrap_or_else(|| (source_index + 1).min(self.tabs.len()));
+        self.tabs.insert(insert_at, new_tab);
+        self.select_tab(insert_at, window, cx);
+    }
+
+    fn break_outer_tab(
+        &mut self,
+        source_tab_id: EntityId,
+        axis: Axis,
+        before: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.len() < 2 {
+            self.feedback = Some("Open another tab first to merge tabs into a split.".into());
+            cx.notify();
+            return;
+        }
+        let Some(source_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.entity_id() == source_tab_id)
+        else {
+            return;
+        };
+        let dest_index = if before && source_index > 0 {
+            source_index - 1
+        } else if !before && source_index + 1 < self.tabs.len() {
+            source_index + 1
+        } else if source_index > 0 {
+            source_index - 1
+        } else {
+            1
+        };
+        let dest_id = self.tabs[dest_index].entity_id();
+        self.merge_tab_into_pane(source_tab_id, dest_id, None, axis, before, window, cx);
+    }
+
+    fn merge_tab_into_pane(
+        &mut self,
+        source_tab_id: EntityId,
+        dest_tab_id: EntityId,
+        target_pane: Option<EntityId>,
+        axis: Axis,
+        before: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if source_tab_id == dest_tab_id {
+            return;
+        }
+        let Some(source_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.entity_id() == source_tab_id)
+        else {
+            return;
+        };
+        let Some(dest_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.entity_id() == dest_tab_id)
+        else {
+            return;
+        };
+        let source_tab = self.tabs[source_index].clone();
+        let dest_tab = self.tabs[dest_index].clone();
+        if !dest_tab.read(cx).can_merge_tab(source_tab.read(cx), target_pane) {
+            self.feedback = Some("Cannot merge tab at this split depth or limit.".into());
+            cx.notify();
+            return;
+        }
+        let Some(extracted) = source_tab.update(cx, |src, cx| src.extract_for_merge(cx)) else {
+            return;
+        };
+        dest_tab.update(cx, |dest, cx| {
+            dest.absorb_merged_tab(extracted, target_pane, axis, before, window, cx);
+        });
+        let _ = self.tabs.remove(source_index);
+        if let Some(new_dest) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.entity_id() == dest_tab_id)
+        {
+            self.select_tab(new_dest, window, cx);
+        }
+    }
+
+    fn drop_on_tab_strip(
+        &mut self,
+        item: &drag_item::DragItem,
+        target: Option<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if item.scope != cx.entity_id() || self.rename.is_some() {
+            return;
+        }
+        match item.kind {
+            drag_item::DragKind::Tab => {
+                if Some(item.item) == target {
+                    return;
+                }
+                let Some(from) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.entity_id() == item.item)
+                else {
+                    return;
+                };
+                let target_index = match target {
+                    Some(target) => {
+                        let Some(index) = self.tabs.iter().position(|tab| tab.entity_id() == target)
+                        else {
+                            return;
+                        };
+                        index
+                    }
+                    None => self.tabs.len(),
+                };
+                let to = rmux_core::tabs::drop_index(from, target_index);
+                let tab = self.tabs.remove(from);
+                self.tabs.insert(to, tab);
+                self.select_tab(to, window, cx);
+            }
+            drag_item::DragKind::Pane => {
+                self.break_pane_to_new_tab(item.container, item.item, target, window, cx);
+            }
+            drag_item::DragKind::Workspace => {}
+        }
+    }
+
     fn start_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.next_pane;
-        self.next_pane += 1;
-        self.add_pane(id, window, cx);
-        self.pane_state.layout = Some(PaneTree::Pane(id));
-        self.focused = id;
+        self.add_tab(window, cx);
         self.close_palette(window, cx);
     }
 
-    fn break_tab(&mut self, axis: Axis, before: bool, was_dragging: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if was_dragging {
-            self.feedback = Some("Finish resizing before moving tabs.".into());
-            cx.notify(); return;
-        }
-        let Some(source) = self.samples.get(&self.focused).cloned() else { return; };
-        if source.read(cx).tab_count() < 2 { return; }
-        if self.samples.len() >= 16 {
-            self.feedback = Some("Demo limit: 16 panes".into());
-            cx.notify(); return;
-        }
-        let id = self.next_pane;
-        let previous_zoom = self.pane_state.zoomed;
-        if self.pane_state.insert( Some(&self.focused), id, axis, before).is_none() {
-            self.feedback = Some("Cannot add another split at this nesting depth.".into());
-            cx.notify(); return;
-        }
-        // The destination is accepted before releasing the source's ownership.
-        // No terminal is spawned and no event-loop yield occurs during transfer.
-        let Some(transfer) = source.update(cx, |pane, cx| pane.take_active_for_split(cx)) else {
-            self.pane_state.remove(&id);
-            self.pane_state.zoomed = previous_zoom;
-            return;
-        };
-        let pane = cx.new(|_| sample_pane::SamplePane::from_transfer(transfer));
-        self.register_pane(id, pane, window, cx);
-        self.focused = id;
-        self.next_pane += 1;
-        self.pane_state.zoomed = None;
-        cx.notify();
-    }
-
-    fn join_pane(&mut self, direction: Option<rmux_core::layout::Direction>, was_dragging: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tree) = &self.pane_state.layout else { return; };
-        let target = match rmux_core::pane_commands::join_target(tree, &self.focused, direction,
-            rmux_core::pane_commands::JoinState { zoomed: self.pane_state.zoomed.is_some(), resizing: was_dragging, splitting: false }) {
-            Ok(Some(target)) => target,
-            Ok(None) => return,
-            Err(message) => { self.feedback = Some(message.into()); cx.notify(); return; }
-        };
-        let source = self.samples[&self.focused].clone();
-        let destination = self.samples[&target].clone();
-        if source.read(cx).tab_count() + destination.read(cx).tab_count() > 16 {
-            self.feedback = Some("Joining would exceed the demo limit of 16 tabs per pane.".into());
-            cx.notify(); return;
-        }
-        // No event-loop yield between validation and ownership transfer. Keep
-        // terminal entities/labels alive and focus the source's active tab once.
-        let tabs = source.update(cx, |pane, cx| pane.take_all_tabs(cx));
-        destination.update(cx, |pane, cx| pane.append_tabs(tabs, window, cx));
-        self.pane_state.remove(&self.focused);
-        self.samples.remove(&self.focused);
-        self.focused = target;
-        self.pane_state.focus_changed(target);
-        cx.notify();
-    }
-
-    fn cycle_pane(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(next) = self.pane_state.layout.as_ref().and_then(|tree|
-            rmux_core::pane_commands::cycle(tree, Some(&self.focused), direction)) {
-            self.focused = next;
-            self.pane_state.focus_changed(next);
-            self.samples[&next].update(cx, |sample, cx| sample.focus(window, cx));
-            cx.notify();
-        }
-    }
-
-    fn focus_direction(&mut self, direction: rmux_core::layout::Direction, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(next) = self.pane_state.layout.as_ref().and_then(|tree| tree.neighbor(&self.focused, direction)) {
-            self.focused = next;
-            self.pane_state.focus_changed(next);
-            self.samples[&next].update(cx, |pane, cx| pane.focus(window, cx));
-            cx.notify();
-        }
-    }
     fn dismiss_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.palette_open { return; }
+        if !self.palette_open {
+            return;
+        }
         self.palette_open = false;
         if let Some(origin) = self.palette_origin.take() {
             origin.focus(window, cx);
@@ -385,8 +749,11 @@ impl InputProbe {
         cx.notify();
     }
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pane) = self.samples.get(&self.focused) { pane.update(cx, |sample, cx| sample.focus(window, cx)); }
-        else { self.empty_focus.focus(window,cx); }
+        if let Some(tab) = self.tabs.active().cloned() {
+            tab.update(cx, |tab, cx| tab.focus(window, cx));
+        } else {
+            self.empty_focus.focus(window, cx);
+        }
     }
     fn set_workspace_results(&mut self, workspaces: Vec<(EntityId, String, String)>, groups: Vec<(u64, String)>, group_context: (bool, usize), window: &Window, cx: &mut Context<Self>) {
         self.workspace_results = workspaces;
@@ -511,95 +878,96 @@ impl InputProbe {
             cx.notify();
             return;
         }
-        if let Some(action) = pane_actions::action(command).or_else(|| workspace_actions::action(command)).or_else(|| find_presentation::action(command)) {
+        if matches!(
+            command,
+            CommandId::NewTab
+                | CommandId::Split
+                | CommandId::SplitBelow
+                | CommandId::SplitLeft
+                | CommandId::SplitAbove
+        ) && self.tabs.is_empty()
+        {
+            self.start_terminal(window, cx);
+            return;
+        }
+        if let Some(action) = pane_actions::action(command)
+            .or_else(|| workspace_actions::action(command))
+            .or_else(|| find_presentation::action(command))
+        {
             self.close_palette(window, cx);
             window.dispatch_action(action, cx);
-        } else { self.execute(command, window, cx); }
+        } else {
+            self.execute(command, window, cx);
+        }
     }
     fn execute(&mut self, command: CommandId, window: &mut Window, cx: &mut Context<Self>) {
-        let was_dragging = self.split_drag.is_some();
-        self.split_drag = None;
         self.feedback = None;
-        if let Some(action) = tab_actions::action(command).or_else(|| terminal_actions::action(command)) {
+        if let Some(action) =
+            tab_actions::action(command).or_else(|| terminal_actions::action(command))
+        {
             // Restore terminal focus before dispatching, just like the native
             // palette. Actions then use the same handlers as keyboard input.
             self.close_palette(window, cx);
-            if command == CommandId::NewTab && self.pane_state.layout.is_none() {
+            if command == CommandId::NewTab && self.tabs.is_empty() {
                 self.start_terminal(window, cx);
             } else {
                 window.dispatch_action(action, cx);
             }
             return;
         }
-        match command {
-            CommandId::ShowTabPicker => { self.close_palette(window, cx); window.dispatch_action(Box::new(ShowTabPicker), cx); return; }
-            CommandId::ShowTerminalMenu => { self.close_palette(window, cx); window.dispatch_action(Box::new(ShowTerminalMenu), cx); return; }
-            command @ (CommandId::BreakTabRight | CommandId::BreakTabBelow | CommandId::BreakTabLeft | CommandId::BreakTabAbove) => {
-                let axis = if matches!(command, CommandId::BreakTabRight | CommandId::BreakTabLeft) { Axis::Columns } else { Axis::Rows };
-                let before = matches!(command, CommandId::BreakTabLeft | CommandId::BreakTabAbove);
-                self.break_tab(axis, before, was_dragging, window, cx);
+        if let Some(action) = pane_actions::action(command) {
+            self.close_palette(window, cx);
+            if self.tabs.is_empty() {
+                if matches!(
+                    command,
+                    CommandId::Split
+                        | CommandId::SplitBelow
+                        | CommandId::SplitLeft
+                        | CommandId::SplitAbove
+                ) {
+                    self.start_terminal(window, cx);
+                }
+            } else {
+                window.dispatch_action(action, cx);
             }
-            command @ (CommandId::JoinPaneNext | CommandId::JoinPaneLeft | CommandId::JoinPaneRight | CommandId::JoinPaneUp | CommandId::JoinPaneDown) => {
-                use rmux_core::layout::Direction;
-                let direction = match command {
-                    CommandId::JoinPaneLeft => Some(Direction::Left),
-                    CommandId::JoinPaneRight => Some(Direction::Right),
-                    CommandId::JoinPaneUp => Some(Direction::Up),
-                    CommandId::JoinPaneDown => Some(Direction::Down),
-                    _ => None,
-                };
-                self.join_pane(direction, was_dragging, window, cx);
+            return;
+        }
+        match command {
+            CommandId::ShowTabPicker => {
+                self.close_palette(window, cx);
+                self.show_picker(window, cx);
+                return;
+            }
+            CommandId::ShowTerminalMenu => {
+                self.close_palette(window, cx);
+                window.dispatch_action(Box::new(ShowTerminalMenu), cx);
+                return;
             }
             CommandId::ScrollToTop | CommandId::ScrollToBottom => {
-                let scroll = if command == CommandId::ScrollToTop { rmux_core::scroll::Scroll::Top } else { rmux_core::scroll::Scroll::Bottom };
-                if let Some(pane) = self.samples.get(&self.focused) { pane.update(cx, |pane,cx| pane.scroll(scroll,cx)); }
-            }
-            CommandId::Split | CommandId::SplitBelow | CommandId::SplitLeft | CommandId::SplitAbove => {
-                if self.samples.len() >= 16 { self.feedback = Some("Demo limit: 16 panes".into()); cx.notify(); return; }
-                let axis = if matches!(command, CommandId::Split | CommandId::SplitLeft) { Axis::Columns } else { Axis::Rows };
-                let before = matches!(command, CommandId::SplitLeft | CommandId::SplitAbove);
-                if self.pane_state.layout.is_none() { self.start_terminal(window, cx); return; }
-                if self.pane_state.insert( Some(&self.focused), self.next_pane, axis, before).is_some() {
-                    self.add_pane(self.next_pane, window, cx);
-                    self.focused = self.next_pane; self.next_pane += 1; self.pane_state.zoomed = None;
+                let scroll = if command == CommandId::ScrollToTop {
+                    rmux_core::scroll::Scroll::Top
+                } else {
+                    rmux_core::scroll::Scroll::Bottom
+                };
+                if let Some(tab) = self.tabs.active().cloned() {
+                    tab.update(cx, |tab, cx| tab.scroll(scroll, window, cx));
                 }
             }
-            command @ (CommandId::FocusLeft | CommandId::FocusRight | CommandId::FocusUp | CommandId::FocusDown) => {
-                use rmux_core::layout::Direction;
-                let direction = match command {
-                    CommandId::FocusLeft => Direction::Left, CommandId::FocusRight => Direction::Right,
-                    CommandId::FocusUp => Direction::Up, _ => Direction::Down,
-                };
-                self.focus_direction(direction, window, cx);
-            }
-            command @ (CommandId::SwapPaneNext | CommandId::SwapPaneLeft | CommandId::SwapPaneRight | CommandId::SwapPaneUp | CommandId::SwapPaneDown) => {
-                use rmux_core::layout::Direction;
-                let direction = match command {
-                    CommandId::SwapPaneLeft => Some(Direction::Left),
-                    CommandId::SwapPaneRight => Some(Direction::Right),
-                    CommandId::SwapPaneUp => Some(Direction::Up),
-                    CommandId::SwapPaneDown => Some(Direction::Down),
-                    _ => None,
-                };
-                self.pane_state.swap_direction(&self.focused, direction);
-            }
-            CommandId::EqualizePanes => {
-                self.pane_state.equalize();
-            }
-            command @ (CommandId::ResizePaneLeft | CommandId::ResizePaneRight | CommandId::ResizePaneUp | CommandId::ResizePaneDown) => {
-                use rmux_core::layout::Direction;
-                let direction = match command {
-                    CommandId::ResizePaneLeft => Direction::Left,
-                    CommandId::ResizePaneRight => Direction::Right,
-                    CommandId::ResizePaneUp => Direction::Up,
-                    _ => Direction::Down,
-                };
-                self.pane_state.resize(&self.focused, direction);
-            }
-            CommandId::TogglePaneZoom => self.pane_state.toggle_zoom(
-                self.samples.contains_key(&self.focused).then_some(self.focused)),
-            command @ (CommandId::ToggleSidebar | CommandId::CloseWorkspace | CommandId::NewWorkspace | CommandId::NewWorkspaceGroup
-                | CommandId::MoveWorkspaceUp | CommandId::MoveWorkspaceDown | CommandId::ToggleGroupPin | CommandId::RemoveWorkspaceFromGroup | CommandId::SetGroupAnchor | CommandId::GroupCurrentWorkspace | CommandId::GroupSelectedWorkspaces | CommandId::LastWorkspace | CommandId::NextWorkspace | CommandId::PreviousWorkspace | CommandId::UngroupWorkspaces) => {
+            command @ (CommandId::ToggleSidebar
+            | CommandId::CloseWorkspace
+            | CommandId::NewWorkspace
+            | CommandId::NewWorkspaceGroup
+            | CommandId::MoveWorkspaceUp
+            | CommandId::MoveWorkspaceDown
+            | CommandId::ToggleGroupPin
+            | CommandId::RemoveWorkspaceFromGroup
+            | CommandId::SetGroupAnchor
+            | CommandId::GroupCurrentWorkspace
+            | CommandId::GroupSelectedWorkspaces
+            | CommandId::LastWorkspace
+            | CommandId::NextWorkspace
+            | CommandId::PreviousWorkspace
+            | CommandId::UngroupWorkspaces) => {
                 self.close_palette(window, cx);
                 cx.emit(WorkspaceCommand(command));
                 return;
@@ -608,77 +976,366 @@ impl InputProbe {
         }
         self.close_palette(window, cx);
     }
-    fn panes(&self, tree: &PaneTree<usize>, path: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
-        split_interaction::render_panes(tree, path, false, cx, &|id, cx| {
-                let id = *id;
-                split_presentation::leaf(("pane", id))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| { this.focused = id; this.pane_state.focus_changed(id); this.samples[&id].update(cx, |sample, cx| sample.focus(window, cx)); }))
-                    .child(self.samples[&id].clone())
-                    .into_any_element()
-        })
-    }
-
 }
-impl pane_actions::PaneCommandHost for InputProbe {
-    fn select_pane_command(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = number.checked_sub(1).and_then(|index| self.pane_state.layout.as_ref()?.pane_at(index)).copied() else { return; };
-        self.focused = target;
-        self.pane_state.focus_changed(target);
-        self.samples[&target].update(cx, |pane, cx| pane.focus(window, cx));
-        cx.notify();
+impl tab_actions::TabCommandHost for InputProbe {
+    fn select_tab_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = number.checked_sub(1) {
+            self.select_tab(index, window, cx);
+        }
     }
-    fn run_pane_command(&mut self, command: CommandId, window: &mut Window, cx: &mut Context<Self>) {
-        self.execute(command, window, cx);
-    }
-    fn cycle_pane_command(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_pane(direction, window, cx);
+    fn run_tab_command(&mut self, command: CommandId, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            CommandId::ShowTabMenu => {
+                let bounds = self.tab_scroll.bounds();
+                self.show_menu(
+                    self.tabs.active_index(),
+                    point(bounds.left(), bounds.bottom()),
+                    window,
+                    cx,
+                );
+            }
+            CommandId::NewTab => self.add_tab(window, cx),
+            CommandId::RenameTab => self.rename_tab(window, cx),
+            CommandId::CloseOtherTabs => {
+                self.close_tabs(rmux_core::tabs::CloseScope::Others, window, cx)
+            }
+            CommandId::CloseTabsToRight => {
+                self.close_tabs(rmux_core::tabs::CloseScope::Right, window, cx)
+            }
+            CommandId::NextTab => self.cycle_tab(1, window, cx),
+            CommandId::PreviousTab => self.cycle_tab(-1, window, cx),
+            CommandId::MoveTabLeft => self.reorder_tab(-1, cx),
+            CommandId::MoveTabRight => self.reorder_tab(1, cx),
+            CommandId::ClosePane => {
+                if let Some(tab) = self.tabs.active().cloned() {
+                    tab.update(cx, |tab, cx| tab.close_active_pane(window, cx));
+                }
+            }
+            _ => {}
+        }
     }
 }
 impl Render for InputProbe {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Reclaim only on visibility transitions, not every output repaint.
-        // Focus navigation can change the zoom target without toggling zoom.
-        if self.rendered_zoom != self.pane_state.zoomed {
-            if let Some(visible) = self.pane_state.zoomed {
-                for (id, pane) in &self.samples {
-                    if *id != visible { pane.update(cx, |pane, cx| pane.release_render_caches(cx)); }
-                }
-            }
-            self.rendered_zoom = self.pane_state.zoomed;
-        }
         let height = f32::from(window.viewport_size().height);
-        let panes = if let Some(tree) = &self.pane_state.layout {
-            if let Some(zoomed) = self.pane_state.zoomed { self.panes(&PaneTree::Pane(zoomed), vec![], cx) } else { self.panes(tree, vec![], cx) }
+        let mac = terminal_engine::is_mac();
+        let scope = cx.entity_id();
+        let focused = self
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.read(cx).is_focused(window, cx));
+        let control_focus = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.read(cx).active_terminal(Some(window), cx))
+            .map(|t| t.read(cx).focus_handle().clone());
+        let accepts_strip_drop = self.tabs.len() < 16 && self.rename.is_none();
+
+        let body = if let Some(active_tab) = self.tabs.active().cloned() {
+            active_tab.into_any_element()
         } else {
-            div().size_full().flex().items_center().justify_center().track_focus(&self.empty_focus).key_context("Terminal")
-                .child(div().id("restart-terminal").px_4().py_2().rounded_md().bg(rgb(0x303030)).cursor_pointer()
-                    .child("New Terminal").on_click(cx.listener(|this,event: &ClickEvent,window,cx| { if event.standard_click() { this.start_terminal(window,cx); } })))
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .track_focus(&self.empty_focus)
+                .key_context("Terminal")
+                .child(
+                    div()
+                        .id("restart-terminal")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(0x303030))
+                        .cursor_pointer()
+                        .child("New Terminal")
+                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                            if event.standard_click() {
+                                this.start_terminal(window, cx);
+                            }
+                        })),
+                )
                 .into_any_element()
         };
-        div().font_family(FONT_FAMILY).size_full().bg(rgb(0x151517)).text_color(rgb(0xe2e3e7)).relative().flex().flex_col()
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
-                if this.pane_state.layout.is_none() { this.start_terminal(window,cx); }
-            }))
-            .map(|root| pane_actions::bind(root, cx))
-            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(window, cx)))
-            .child(workspace_presentation::toolbar()
-                .child(workspace_presentation::sidebar_toggle(terminal_engine::is_mac()))
-                .child(workspace_presentation::title("workspace-title", self.name.clone()))
-                .child(div().text_xs().text_color(rgb(0x9b9ba3)).child("Sample sessions"))
-                .child(div().id("open-commands").px_2().py_1().rounded_sm().text_size(px(13.)).cursor_pointer().hover(|style| style.bg(rgb(0x353535))).child("Commands")
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        if !event.standard_click() { return; }
-                        this.open_palette(window, cx);
-                    }))))
-            .when(self.pane_state.zoomed.is_some(), |root| {
-                let shortcut = window.focused(cx).and_then(|focus|
-                    window.highest_precedence_binding_for_action_in(&TogglePaneZoom, &focus))
-                    .map(|binding| binding.keystrokes().iter().map(|key|
-                        shortcut_label::format_key_parts(key.key(), *key.modifiers(), terminal_engine::is_mac()))
-                        .collect::<Vec<_>>().join(" "));
-                root.child(split_presentation::restore_layout(self.samples.len().saturating_sub(1), shortcut, cx))
+
+        div()
+            .font_family(FONT_FAMILY)
+            .size_full()
+            .bg(rgb(0x151517))
+            .text_color(rgb(0xe2e3e7))
+            .relative()
+            .flex()
+            .flex_col()
+            .map(|root| tab_actions::bind(root, cx))
+            .on_action(
+                cx.listener(|this, _: &ShowTabPicker, window, cx| this.show_picker(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(window, cx)),
+            )
+            .child(
+                workspace_presentation::toolbar()
+                    .child(workspace_presentation::sidebar_toggle(mac))
+                    .child(workspace_presentation::title(
+                        "workspace-title",
+                        self.name.clone(),
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x9b9ba3))
+                            .child("Sample sessions"),
+                    )
+                    .child(
+                        div()
+                            .id("open-commands")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .text_size(px(13.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(0x353535)))
+                            .child("Commands")
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if !event.standard_click() {
+                                    return;
+                                }
+                                this.open_palette(window, cx);
+                            })),
+                    ),
+            )
+            .when(!self.tabs.is_empty(), |root| {
+                root.child(
+                    tab_presentation::strip()
+                        .child(
+                            tab_presentation::tab_row("sample-tabs")
+                                .overflow_x_scroll()
+                                .track_scroll(&self.tab_scroll)
+                                .can_drop(move |item, _, _| {
+                                    item.downcast_ref::<drag_item::DragItem>().is_some_and(|item| {
+                                        item.scope == scope
+                                            && match item.kind {
+                                                drag_item::DragKind::Tab => true,
+                                                drag_item::DragKind::Pane => accepts_strip_drop,
+                                                drag_item::DragKind::Workspace => false,
+                                            }
+                                    })
+                                })
+                                .on_drop(cx.listener(|this, item, window, cx| {
+                                    this.drop_on_tab_strip(item, None, window, cx)
+                                }))
+                                .children(self.tabs.iter().enumerate().map(|(index, tab)| {
+                                    let target = tab.entity_id();
+                                    let title: SharedString = tab.read(cx).tab_title(cx).into();
+                                    tab_presentation::tab(
+                                        ("sample-tab", target),
+                                        index == self.tabs.active_index(),
+                                        focused,
+                                        None,
+                                    )
+                                    .when(self.rename.is_none(), |chip| {
+                                        chip.on_drag(
+                                            drag_item::DragItem {
+                                                kind: drag_item::DragKind::Tab,
+                                                scope,
+                                                container: scope,
+                                                item: target,
+                                                label: title.clone(),
+                                            },
+                                            |item, _, _, cx| drag_item::begin(item, cx),
+                                        )
+                                        .can_drop(move |item, _, _| {
+                                            item.downcast_ref::<drag_item::DragItem>().is_some_and(
+                                                |item| {
+                                                    item.scope == scope
+                                                        && match item.kind {
+                                                            drag_item::DragKind::Tab => {
+                                                                item.item != target
+                                                            }
+                                                            drag_item::DragKind::Pane => {
+                                                                accepts_strip_drop
+                                                            }
+                                                            drag_item::DragKind::Workspace => false,
+                                                        }
+                                                },
+                                            )
+                                        })
+                                        .drag_over(|style, _: &drag_item::DragItem, _, _| {
+                                            style.bg(rgb(0x435a7b))
+                                        })
+                                        .on_drop(cx.listener(move |this, item, window, cx| {
+                                            this.drop_on_tab_strip(item, Some(target), window, cx)
+                                        }))
+                                    })
+                                    .child(tab_presentation::title(
+                                        ("tab-title", target),
+                                        title.clone(),
+                                        title,
+                                    ))
+                                    .child(
+                                        tab_presentation::close_button(("close-sample-tab", target))
+                                            .on_click(cx.listener(
+                                                move |this, event: &ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if event.standard_click() {
+                                                        if let Some(index) = this
+                                                            .tabs
+                                                            .iter()
+                                                            .position(|tab| tab.entity_id() == target)
+                                                        {
+                                                            this.close_tab(index, window, cx);
+                                                        }
+                                                    }
+                                                },
+                                            )),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Middle,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(index) = this
+                                                .tabs
+                                                .iter()
+                                                .position(|tab| tab.entity_id() == target)
+                                            {
+                                                this.close_tab(index, window, cx);
+                                            }
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(
+                                            move |this, event: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(index) = this
+                                                    .tabs
+                                                    .iter()
+                                                    .position(|tab| tab.entity_id() == target)
+                                                {
+                                                    this.show_menu(
+                                                        index,
+                                                        event.position,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            if !event.standard_click() {
+                                                return;
+                                            }
+                                            let Some(index) = this
+                                                .tabs
+                                                .iter()
+                                                .position(|tab| tab.entity_id() == target)
+                                            else {
+                                                return;
+                                            };
+                                            if index == this.tabs.active_index()
+                                                && let Some(input) = &this.rename
+                                            {
+                                                input.read(cx).focus.clone().focus(window, cx);
+                                                return;
+                                            }
+                                            this.select_tab(index, window, cx);
+                                            if matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count == 2)
+                                            {
+                                                this.rename_tab(window, cx);
+                                            }
+                                        },
+                                    ))
+                                })),
+                        )
+                        .when(self.tabs.len() > 1, |strip| {
+                            strip.child(
+                                pane_presentation::action_control(
+                                    "tab-picker",
+                                    "Choose Terminal Tab",
+                                    Box::new(ShowTabPicker),
+                                    control_focus.clone(),
+                                    mac,
+                                )
+                                .child(icons::icon("chevron-down"))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(
+                                    |this, event: &ClickEvent, window, cx| {
+                                        if event.standard_click() {
+                                            this.show_picker(window, cx);
+                                        }
+                                    },
+                                )),
+                            )
+                        })
+                        .child(
+                            pane_presentation::action_control(
+                                "add-tab",
+                                "New Terminal Tab",
+                                Box::new(NewTab),
+                                control_focus.clone(),
+                                mac,
+                            )
+                            .child(icons::icon("plus"))
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if event.standard_click() {
+                                    this.add_tab(window, cx);
+                                }
+                            })),
+                        )
+                        .children(
+                            [
+                                (
+                                    "split-right",
+                                    "Split Right",
+                                    Box::new(Split) as Box<dyn Action>,
+                                ),
+                                (
+                                    "split-down",
+                                    "Split Below",
+                                    Box::new(SplitBelow) as Box<dyn Action>,
+                                ),
+                                (
+                                    "expand",
+                                    "Toggle Pane Zoom",
+                                    Box::new(TogglePaneZoom) as Box<dyn Action>,
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(icon, label, action)| {
+                                pane_presentation::action_control(
+                                    icon,
+                                    label,
+                                    action.boxed_clone(),
+                                    control_focus.clone(),
+                                    mac,
+                                )
+                                .child(icons::icon(icon))
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        if !event.standard_click() {
+                                            return;
+                                        }
+                                        this.focus_terminal(window, cx);
+                                        window.dispatch_action(action.boxed_clone(), cx);
+                                    },
+                                ))
+                            }),
+                        ),
+                )
             })
-            .child(div().flex_1().min_h_0().relative().child(split_interaction::drag_capture(cx)).child(panes))
+            .child(div().flex_1().min_h_0().relative().child(body))
+            .when_some(self.picker.clone(), |root, picker| {
+                root.child(self.picker_element(picker, cx))
+            })
+            .when_some(self.menu.clone(), |root, menu| {
+                root.child(self.menu_element(menu, window, cx))
+            })
+            .when_some(self.rename.as_ref(), |root, input| {
+                root.child(tab_presentation::rename_editor(input.clone(), cx))
+            })
             .when_some(self.feedback.clone().filter(|_| !self.palette_open), |root, message|
                 root.child(div().flex_shrink_0().px_3().py_2().text_sm().text_color(rgb(0xf0b85b)).child(message)))
             .when(self.palette_open, |root| root.child(div().absolute().inset_0().bg(rgba(0x00000066))
@@ -852,12 +1509,6 @@ mod list_navigation;
 
 #[path = "../../../crates/rmux-desktop/src/split_interaction.rs"]
 mod split_interaction;
-impl split_interaction::SplitHost for InputProbe {
-    type Pane = usize;
-    fn split_state(&mut self) -> (&mut Option<PaneTree<usize>>, &mut Option<split_interaction::SplitDrag>) {
-        (&mut self.pane_state.layout, &mut self.split_drag)
-    }
-}
 
 #[path = "../../../crates/rmux-desktop/src/shortcut_label.rs"]
 mod shortcut_label;

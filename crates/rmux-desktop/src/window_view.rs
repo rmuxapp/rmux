@@ -13,13 +13,17 @@ fn activate_destination(window: &mut Window, cx: &mut App) {
 pub(super) fn focus_native_notification(terminal: &WeakEntity<TerminalView>, revision: u64, cx: &mut App) {
     if !cx.global::<Preferences>().native_notifications { return; }
     if !terminal.read_with(cx, |view, _| view.notifications.contains(revision)).unwrap_or(false) { return; }
-    let target = terminal.entity_id();
+    focus_reported_terminal(terminal.entity_id(), cx);
+}
+
+#[cfg(unix)]
+pub(super) fn focus_reported_terminal(target: EntityId, cx: &mut App) {
     for handle in cx.windows() {
         let Some(handle) = handle.downcast::<WorkspaceWindow>() else { continue; };
         let focused = handle.update(cx, |root, window, cx| {
             if root.automation_available(cx).is_err() { return false; }
-            let workspace = root.workspace_state.entries.iter().find(|entry| entry.workspace.read(cx).panes.iter().any(|pane| {
-                pane.read(cx).terminals.iter().any(|terminal| terminal.entity_id() == target)
+            let workspace = root.workspace_state.entries.iter().find(|entry| entry.workspace.read(cx).tabs.iter().any(|tab| {
+                tab.read(cx).terminals.iter().any(|terminal| terminal.entity_id() == target)
             })).map(|entry| entry.workspace.entity_id());
             let Some(workspace) = workspace else { return false; };
             root.focus_terminal(workspace, target, window, cx);
@@ -36,14 +40,14 @@ pub(super) fn close_exited_terminal(terminal: EntityId, cx: &mut App) {
     for handle in cx.windows() {
         let Some(handle) = handle.downcast::<WorkspaceWindow>() else { continue; };
         let closed = handle.update(cx, |root, window, cx| {
-            let pane = root.workspace_state.entries.iter().flat_map(|entry| {
-                entry.workspace.read(cx).panes.clone()
-            }).find(|pane| pane.read(cx).terminals.iter().any(|tab| tab.entity_id() == terminal));
-            let Some(pane) = pane else { return false; };
-            pane.update(cx, |pane, cx| {
-                if let Some(index) = pane.terminals.iter().position(|tab| tab.entity_id() == terminal
-                    && tab.read(cx).session.should_close_on_exit()) {
-                    pane.close_confirmed(index, window, cx);
+            let tab = root.workspace_state.entries.iter().flat_map(|entry| {
+                entry.workspace.read(cx).tabs.iter().cloned().collect::<Vec<_>>()
+            }).find(|tab| tab.read(cx).terminals.iter().any(|t| t.entity_id() == terminal));
+            let Some(tab) = tab else { return false; };
+            tab.update(cx, |tab, cx| {
+                if tab.terminals.iter().any(|t| t.entity_id() == terminal
+                    && t.read(cx).session.should_close_on_exit()) {
+                    tab.close_pane_confirmed(terminal, window, cx);
                 }
             });
             true
@@ -61,10 +65,10 @@ pub(super) fn terminal_is_visible(terminal: EntityId, cx: &mut App) -> bool {
             if !window.is_window_active() { return false; }
             let Some(entry) = root.workspace_state.entries.get(root.workspace_state.active) else { return false; };
             let workspace = entry.workspace.read(cx);
-            workspace.panes.iter().any(|pane| {
-                workspace.pane_state.zoomed.is_none_or(|zoomed| zoomed == pane.entity_id())
-                    && pane.read(cx).active_terminal_id() == Some(terminal)
-            })
+            let Some(tab) = workspace.active_tab() else { return false; };
+            let tab = tab.read(cx);
+            tab.pane_state.zoomed.is_none_or(|zoomed| zoomed == terminal)
+                && tab.terminals.iter().any(|t| t.entity_id() == terminal)
         }).unwrap_or(false)
     })
 }
@@ -115,7 +119,6 @@ struct Entry {
     color: Option<u32>,
     icon: Option<String>,
     pinned: bool,
-    last_pane: Option<EntityId>,
     _closed: Subscription,
     _metadata: Subscription,
 }
@@ -414,12 +417,12 @@ impl WorkspaceWindow {
         let mut jobs = Vec::new();
         'workspaces: for index in self.workspace_order(true) {
             let entry = &self.workspace_state.entries[index];
-            for pane in &entry.workspace.read(cx).panes {
-                let pane = pane.read(cx);
-                for (tab, terminal) in pane.terminals.iter().enumerate() {
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                let tab = tab.read(cx);
+                for (pane_index, terminal) in tab.terminals.iter().enumerate() {
                     if jobs.len() == 256 { break 'workspaces; }
                     let view = terminal.read(cx);
-                    jobs.push((entry.workspace.entity_id(), terminal.entity_id(), format!("{} / {}", entry.name, pane.tab_title(tab, cx)), view.session.process_id(), view.session.foreground_process_id(), view.session.memory_sample()));
+                    jobs.push((entry.workspace.entity_id(), terminal.entity_id(), format!("{} / {}", entry.name, tab.surface_title(pane_index, cx)), view.session.process_id(), view.session.foreground_process_id(), view.session.memory_sample()));
                 }
             }
         }
@@ -461,8 +464,8 @@ impl WorkspaceWindow {
                 let mut retained_shells = std::collections::HashSet::new();
                 if !expected.is_empty() || !shells.is_empty() {
                     for entry in &this.workspace_state.entries {
-                        for pane in &entry.workspace.read(cx).panes {
-                            for terminal in &pane.read(cx).terminals {
+                        for tab in entry.workspace.read(cx).tabs.iter() {
+                            for terminal in &tab.read(cx).terminals {
                                 if let Some(pid) = shells.get(&terminal.entity_id()) {
                                     if terminal.read(cx).session.process_id() == Some(*pid) { retained_shells.insert(terminal.entity_id()); }
                                 }
@@ -532,7 +535,7 @@ impl WorkspaceWindow {
             let next_number = self.next_number;
             self.add_with_directory(1, false, Some(workspace_groups::Placement::End), create.cwd.clone(), window, cx);
             let index = self.workspace_state.entries.len() - 1;
-            if self.workspace_state.entries[index].workspace.read(cx).panes.is_empty() {
+            if self.workspace_state.entries[index].workspace.read(cx).tabs.is_empty() {
                 // No shell or pane was created, so no focus changed. Discard
                 // only the empty entry; normal close would select/acknowledge a
                 // neighboring terminal and could expand a collapsed group.
@@ -568,8 +571,8 @@ impl WorkspaceWindow {
         let index = self.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == target)
             .ok_or(automation::Failure { code: -32004, message: "Workspace not found" })?;
         let workspace = self.workspace_state.entries[index].workspace.read(cx);
-        let has_terminals = workspace.panes.iter().any(|pane| !pane.read(cx).terminals.is_empty());
-        if cx.global::<ClosePolicy>().confirms(has_terminals, || workspace.panes.iter().any(|pane| pane.read(cx).terminals.iter().any(|terminal| terminal.read(cx).has_active_work()))) {
+        let has_terminals = workspace.has_terminals(cx);
+        if cx.global::<ClosePolicy>().confirms(has_terminals, || workspace.has_active_work(cx)) {
             return Err(automation::Failure { code: -32003, message: "Workspace requires close confirmation; close it in the UI" });
         }
         let closes_window = self.workspace_state.entries.len() == 1;
@@ -587,8 +590,8 @@ impl WorkspaceWindow {
         self.workspace_state.entries.iter().filter(|entry| entry.project_directory.is_none() && entry.name == name)
             .filter_map(|entry| {
                 let workspace = entry.workspace.read(cx);
-                let pane = workspace.panes.first()?.read(cx);
-                let terminal = pane.terminals.first()?.read(cx);
+                let tab = workspace.tabs.first()?.read(cx);
+                let terminal = tab.terminals.first()?.read(cx);
                 (terminal.session.remote_destination().is_none()
                     && open_project::matches_legacy_workspace(&entry.name, terminal.session.initial_directory(), name, project))
                     .then_some(entry.workspace.entity_id())
@@ -619,9 +622,7 @@ impl WorkspaceWindow {
         let directory = create.cwd.clone().or_else(|| {
             if destination.is_some() { return None; }
             self.workspace_state.entries.get(self.workspace_state.active).and_then(|entry| {
-                let workspace = entry.workspace.read(cx);
-                workspace.panes.iter().find(|pane| Some(pane.entity_id()) == entry.last_pane)
-                    .or_else(|| workspace.panes.first()).and_then(|pane| pane.read(cx).cached_directory(cx))
+                entry.workspace.read(cx).active_tab().and_then(|tab| tab.read(cx).cached_directory(cx))
             }).or_else(|| cx.global::<InitialDirectory>().0.clone())
         });
         let scrollback = cx.global::<Preferences>().scrollback_bytes();
@@ -655,7 +656,7 @@ impl WorkspaceWindow {
         let next_number = self.next_number;
         let index = self.add_configured(1, false, None, create.cwd.clone(), false, Some(prepared), window, cx)
             .ok_or(automation::Failure { code: -32005, message: "Window is shutting down" })?;
-        if self.workspace_state.entries[index].workspace.read(cx).panes.is_empty() {
+        if self.workspace_state.entries[index].workspace.read(cx).tabs.is_empty() {
             self.workspace_state.entries.remove(index);
             if index < self.workspace_state.active { self.workspace_state.active -= 1; }
             self.next_number = next_number;
@@ -688,7 +689,7 @@ impl WorkspaceWindow {
             self.select(index, window, cx);
             self.add_with_placement(1, true, change.placement, window, cx);
             let index = self.workspace_state.active;
-            if self.workspace_state.entries[index].workspace.read(cx).panes.is_empty() {
+            if self.workspace_state.entries[index].workspace.read(cx).tabs.is_empty() {
                 self.close_workspace(index, window, cx);
                 return Err(automation::Failure { code: -32005, message: "Could not start group member shell" });
             }
@@ -701,8 +702,8 @@ impl WorkspaceWindow {
                 let index = self.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == anchor)
                     .ok_or(automation::Failure { code: -32004, message: "Group anchor not found" })?;
                 let workspace = self.workspace_state.entries[index].workspace.read(cx);
-                let has_terminals = workspace.panes.iter().any(|pane| !pane.read(cx).terminals.is_empty());
-                if cx.global::<ClosePolicy>().confirms(has_terminals, || workspace.panes.iter().any(|pane| pane.read(cx).terminals.iter().any(|terminal| terminal.read(cx).has_active_work()))) {
+                let has_terminals = workspace.has_terminals(cx);
+                if cx.global::<ClosePolicy>().confirms(has_terminals, || workspace.has_active_work(cx)) {
                     return Err(automation::Failure { code: -32003, message: "Anchor cleanup requires confirmation; close it in the UI" });
                 }
                 self.close_workspace(index, window, cx);
@@ -894,20 +895,20 @@ impl WorkspaceWindow {
         cx.notify();
     }
     pub(super) fn automation_text_export(&self, target: EntityId, max_bytes: usize, selected: bool, preserve_wraps: bool, lines: Option<usize>, cx: &App) -> Option<rmux_terminal::session::HistoryExport> {
-        self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).panes.iter().find_map(|pane| {
-            pane.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target)
+        self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+            tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target)
                 .map(|terminal| if selected { terminal.read(cx).session.selection_export(max_bytes, !preserve_wraps) } else if let Some(lines) = lines { terminal.read(cx).session.history_tail_export(lines, max_bytes) } else { terminal.read(cx).session.history_export(max_bytes) })
         }))
     }
     pub(super) fn automation_memory_sample(&self, target: EntityId, cx: &App) -> Option<rmux_terminal::session::MemorySample> {
-        self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).panes.iter().find_map(|pane| {
-            pane.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target)
+        self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+            tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target)
                 .map(|terminal| terminal.read(cx).session.memory_sample())
         }))
     }
     pub(super) fn automation_read_text(&self, read: &automation::SurfaceRead, target: EntityId, cx: &App) -> Result<serde_json::Value, automation::Failure> {
-        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).panes.iter().find_map(|pane| {
-            pane.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
+        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+            tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
         })).ok_or(automation::Failure { code: -32004, message: "Surface not found" })?;
         let frame = terminal.read(cx).session.try_frame()
             .map_err(|_| automation::Failure { code: -32007, message: "Terminal snapshot failed" })?
@@ -918,8 +919,8 @@ impl WorkspaceWindow {
         Ok(result)
     }
     pub(super) fn automation_notification(&mut self, change: &automation::NotificationChange, target: EntityId, cx: &mut Context<Self>) -> Result<serde_json::Value, automation::Failure> {
-        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).panes.iter().find_map(|pane| {
-            pane.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
+        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+            tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
         })).ok_or(automation::Failure { code: -32004, message: "Surface not found" })?;
         if let Some(revision) = change.revision {
             if change.mark_read {
@@ -941,8 +942,8 @@ impl WorkspaceWindow {
     }
     pub(super) fn automation_send_key(&self, input: &automation::SurfaceKey, target: EntityId, cx: &App) -> Result<serde_json::Value, automation::Failure> {
         self.automation_available(cx)?;
-        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).panes.iter().find_map(|pane| {
-            pane.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
+        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+            tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
         })).ok_or(automation::Failure { code: -32004, message: "Surface not found" })?;
         let mods = rmux_terminal::keyboard::Modifiers { control: input.control, alt: input.alt, shift: input.shift };
         let queued = terminal.read(cx).session.try_key_tap_without_scroll(&input.key, mods)
@@ -952,8 +953,8 @@ impl WorkspaceWindow {
     }
     pub(super) fn automation_send_text(&self, input: &automation::SurfaceText, target: EntityId, cx: &App) -> Result<serde_json::Value, automation::Failure> {
         self.automation_available(cx)?;
-        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).panes.iter().find_map(|pane| {
-            pane.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
+        let terminal = self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+            tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == target).cloned()
         })).ok_or(automation::Failure { code: -32004, message: "Surface not found" })?;
         let session = &terminal.read(cx).session;
         if input.paste {
@@ -978,20 +979,26 @@ impl WorkspaceWindow {
         }
         Ok(serde_json::json!({"workspace_id":rename.workspace_id,"name":self.workspace_state.entries[index].name}))
     }
-    pub(super) fn automation_pane_target(&self, id: EntityId, cx: &App) -> Option<(Entity<Workspace>, Entity<PaneView>)> {
-        self.workspace_state.entries.iter().find_map(|entry| entry.workspace.read(cx).panes.iter()
-            .find(|pane| pane.entity_id() == id).map(|pane| (entry.workspace.clone(), pane.clone())))
+    pub(super) fn automation_pane_target(&self, id: EntityId, cx: &App) -> Option<(Entity<Workspace>, Entity<TabView>, Entity<TerminalView>)> {
+        self.workspace_state.entries.iter().find_map(|entry| {
+            entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+                tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == id)
+                    .map(|terminal| (entry.workspace.clone(), tab.clone(), terminal.clone()))
+            })
+        })
     }
     pub(super) fn automation_equalize_workspace(&mut self, target: EntityId, cx: &mut Context<Self>) -> Result<serde_json::Value, automation::Failure> {
         self.automation_available(cx)?;
         let workspace = self.workspace_state.entries.iter().find(|entry| entry.workspace.entity_id() == target)
             .map(|entry| entry.workspace.clone())
             .ok_or(automation::Failure { code: -32004, message: "Workspace not found" })?;
-        let changed = workspace.update(cx, |workspace, cx| {
-            if workspace.pane_state.zoomed.is_some() || workspace.spawning_split.is_some() || workspace.split_drag.is_some() {
+        let tab = workspace.read(cx).active_tab().cloned()
+            .ok_or(automation::Failure { code: -32004, message: "Workspace has no active tab" })?;
+        let changed = tab.update(cx, |tab, cx| {
+            if tab.pane_state.zoomed.is_some() || tab.spawning_split.is_some() || tab.split_drag.is_some() {
                 return Err(automation::Failure { code: -32005, message: "Workspace layout is busy or zoomed" });
             }
-            let changed = workspace.pane_state.layout.as_mut().is_some_and(|tree| tree.equalize());
+            let changed = tab.pane_state.layout.as_mut().is_some_and(|tree| tree.equalize());
             if changed { cx.notify(); }
             Ok(changed)
         })?;
@@ -1000,16 +1007,16 @@ impl WorkspaceWindow {
 
     pub(super) fn automation_swap_panes(&mut self, swap: &automation::PaneSwap, target: EntityId, cx: &mut Context<Self>) -> Result<serde_json::Value, automation::Failure> {
         self.automation_available(cx)?;
-        let (workspace, _) = self.automation_pane_target(target, cx)
+        let (workspace, tab, _) = self.automation_pane_target(target, cx)
             .ok_or(automation::Failure { code: -32004, message: "Pane not found" })?;
-        let changed = workspace.update(cx, |workspace, cx| {
-            if workspace.pane_state.zoomed.is_some() || workspace.spawning_split.is_some() || workspace.split_drag.is_some() {
+        let changed = tab.update(cx, |tab, cx| {
+            if tab.pane_state.zoomed.is_some() || tab.spawning_split.is_some() || tab.split_drag.is_some() {
                 return Err(automation::Failure { code: -32005, message: "Pane layout is busy or zoomed" });
             }
-            let current = workspace.panes.iter().position(|pane| pane.entity_id() == target).unwrap();
-            let other = workspace.panes.iter().position(|pane| pane.entity_id().to_string() == swap.other_pane_id)
-                .ok_or(automation::Failure { code: -32004, message: "Other pane not found in the same workspace" })?;
-            Ok(current != other && workspace.swap_panes(current, other, cx))
+            let current = tab.terminals.iter().position(|pane| pane.entity_id() == target).unwrap();
+            let other = tab.terminals.iter().position(|pane| pane.entity_id().to_string() == swap.other_pane_id)
+                .ok_or(automation::Failure { code: -32004, message: "Other pane not found in the same tab" })?;
+            Ok(current != other && tab.swap_panes(current, other, cx))
         })?;
         Ok(serde_json::json!({"pane_id":swap.pane_id, "other_pane_id":swap.other_pane_id,
             "workspace_id":workspace.entity_id().to_string(), "changed":changed}))
@@ -1017,13 +1024,13 @@ impl WorkspaceWindow {
 
     pub(super) fn automation_resize_pane(&mut self, resize: &automation::PaneResize, target: EntityId, cx: &mut Context<Self>) -> Result<serde_json::Value, automation::Failure> {
         self.automation_available(cx)?;
-        let (workspace, pane) = self.automation_pane_target(target, cx)
+        let (workspace, tab, pane) = self.automation_pane_target(target, cx)
             .ok_or(automation::Failure { code: -32004, message: "Pane not found" })?;
-        let changed = workspace.update(cx, |workspace, cx| {
-            if workspace.pane_state.zoomed.is_some() || workspace.spawning_split.is_some() || workspace.split_drag.is_some() {
+        let changed = tab.update(cx, |tab, cx| {
+            if tab.pane_state.zoomed.is_some() || tab.spawning_split.is_some() || tab.split_drag.is_some() {
                 return Err(automation::Failure { code: -32005, message: "Pane layout is busy or zoomed" });
             }
-            let changed = workspace.pane_state.layout.as_mut().is_some_and(|tree| tree.resize_direction(&pane, resize.direction));
+            let changed = tab.pane_state.layout.as_mut().is_some_and(|tree| tree.resize_direction(&pane, resize.direction));
             if changed { cx.notify(); }
             Ok(changed)
         })?;
@@ -1034,17 +1041,17 @@ impl WorkspaceWindow {
     pub(super) fn automation_prepare_split(&mut self, split: &automation::PaneSplit, target: EntityId, cx: &mut Context<Self>) -> Result<Box<dyn FnOnce() -> Result<PreparedTerminal> + Send>, automation::Failure> {
         self.automation_available(cx)?;
         if self.command_launching { return Err(automation::Failure { code: -32005, message: "Command startup busy" }); }
-        let (workspace, pane) = self.automation_pane_target(target, cx)
+        let (workspace, tab, pane) = self.automation_pane_target(target, cx)
             .ok_or(automation::Failure { code: -32004, message: "Pane not found" })?;
-        if workspace.read(cx).panes.len() >= 64 || workspace.read(cx).spawning_split.is_some()
-            || workspace.read(cx).pane_state.layout.as_ref().is_none_or(|tree| !tree.can_split(&pane)) {
+        if workspace.read(cx).terminal_count(cx) >= 64 || tab.read(cx).spawning_split.is_some()
+            || tab.read(cx).pane_state.layout.as_ref().is_none_or(|tree| !tree.can_split(&pane)) {
             return Err(automation::Failure { code: -32005, message: "Pane split busy or limit reached" });
         }
         let destination = split.ssh_destination.clone();
         if let Some(destination) = &destination {
             ssh::command(destination).map_err(|message| automation::Failure { code: -32602, message })?;
         }
-        let directory = split.cwd.clone().or_else(|| pane.read(cx).cached_directory(cx))
+        let directory = split.cwd.clone().or_else(|| pane.read(cx).snapshot_directory.clone())
             .or_else(|| cx.global::<InitialDirectory>().0.clone());
         let scrollback = cx.global::<Preferences>().scrollback_bytes();
         let colors = cx.global::<Preferences>().terminal_colors();
@@ -1062,47 +1069,45 @@ impl WorkspaceWindow {
     }
     fn automation_publish_split(&mut self, split: &automation::PaneSplit, target: EntityId, prepared: PreparedTerminal, window: &mut Window, cx: &mut Context<Self>) -> Result<serde_json::Value, automation::Failure> {
         self.automation_available(cx)?;
-        let Some((workspace, target_pane)) = self.automation_pane_target(target, cx) else {
+        let Some((workspace, tab, target_pane)) = self.automation_pane_target(target, cx) else {
             return Err(automation::Failure { code: -32004, message: "Pane not found" });
         };
-        if workspace.read(cx).panes.len() >= 64 { return Err(automation::Failure { code: -32005, message: "Workspace pane limit reached" }); }
-        if workspace.read(cx).pane_state.layout.as_ref().is_none_or(|tree| !tree.can_split(&target_pane)) {
+        if workspace.read(cx).terminal_count(cx) >= 64 { return Err(automation::Failure { code: -32005, message: "Workspace pane limit reached" }); }
+        if tab.read(cx).pane_state.layout.as_ref().is_none_or(|tree| !tree.can_split(&target_pane)) {
             return Err(automation::Failure { code: -32005, message: "Pane split nesting limit reached" });
         }
         let axis = match split.direction { automation::SplitDirection::Left | automation::SplitDirection::Right => SplitAxis::Columns, automation::SplitDirection::Up | automation::SplitDirection::Down => SplitAxis::Rows };
         let before = matches!(split.direction, automation::SplitDirection::Left | automation::SplitDirection::Up);
         let prepared = {
             let pane = target_pane.read(cx);
-            (TerminalSeed::Ready(prepared, pane.active_cell_metrics(cx), pane.active_font_family(cx)),
+            (TerminalSeed::Ready(prepared, pane.cells, pane.font_family.clone()),
                 split.ssh_destination.as_ref().map(|destination| format!("SSH · {destination}")))
         };
-        let pane_id = workspace.update(cx, |workspace, cx| workspace.add_seed_at(Some(target), axis, before, split.cwd.clone(), false, Some(prepared), window, cx))
+        let surface = tab.update(cx, |tab, cx| tab.add_seed_at(Some(target), axis, before, split.cwd.clone(), false, Some(prepared), window, cx))
             .ok_or(automation::Failure { code: -32005, message: "Could not start pane shell" })?;
-        let pane = workspace.read(cx).panes.iter().find(|pane| pane.entity_id() == pane_id).unwrap();
-        let surface = pane.read(cx).active_terminal_id().unwrap();
         if split.focus || split.activate { self.focus_terminal(workspace.entity_id(), surface, window, cx); }
         if split.activate { activate_destination(window, cx); }
         cx.notify();
-        Ok(serde_json::json!({"pane_id":pane_id.to_string(),"surface_id":surface.to_string(),"workspace_id":workspace.entity_id().to_string()}))
+        Ok(serde_json::json!({"pane_id":surface.to_string(),"surface_id":surface.to_string(),"workspace_id":workspace.entity_id().to_string()}))
     }
 
     pub(super) fn automation_zoom_pane(&mut self, zoom: &automation::PaneZoom, target: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Result<serde_json::Value, automation::Failure> {
         self.automation_available(cx)?;
-        let Some((workspace, pane)) = self.automation_pane_target(target, cx) else {
+        let Some((workspace, tab, pane)) = self.automation_pane_target(target, cx) else {
             return Err(automation::Failure { code: -32004, message: "Pane not found" });
         };
-        if zoom.zoomed {
-            let Some(terminal) = pane.read(cx).active_terminal_id() else {
-                return Err(automation::Failure { code: -32004, message: "Pane has no terminal" });
-            };
-            self.focus_terminal(workspace.entity_id(), terminal, window, cx);
+        if zoom.zoomed && tab.read(cx).terminals.len() < 2 {
+            return Ok(serde_json::json!({"pane_id":zoom.pane_id,"zoomed":false}));
         }
-        workspace.update(cx, |workspace, cx| {
-            let next = if zoom.zoomed { Some(pane.entity_id()) }
-                else { workspace.pane_state.zoomed.filter(|id| *id != pane.entity_id()) };
-            if workspace.pane_state.zoomed != next { workspace.pane_state.zoomed = next; cx.notify(); }
+        if zoom.zoomed {
+            self.focus_terminal(workspace.entity_id(), pane.entity_id(), window, cx);
+        }
+        tab.update(cx, |tab, cx| {
+            let next = if zoom.zoomed && tab.terminals.len() >= 2 { Some(pane.entity_id()) }
+                else { tab.pane_state.zoomed.filter(|id| *id != pane.entity_id()) };
+            if tab.pane_state.zoomed != next { tab.pane_state.zoomed = next; cx.notify(); }
         });
-        Ok(serde_json::json!({"pane_id":zoom.pane_id,"zoomed":workspace.read(cx).pane_state.zoomed == Some(pane.entity_id())}))
+        Ok(serde_json::json!({"pane_id":zoom.pane_id,"zoomed":tab.read(cx).pane_state.zoomed == Some(pane.entity_id())}))
     }
     pub(super) fn automation_children(&self, window_id: String, surfaces: bool, workspace_filter: Option<&str>, history: bool, cx: &App) -> Vec<serde_json::Value> {
         let mut items = Vec::new();
@@ -1110,18 +1115,28 @@ impl WorkspaceWindow {
             let workspace_id = entry.workspace.entity_id().to_string();
             if workspace_filter.is_some_and(|id| id != workspace_id) { continue; }
             let workspace = entry.workspace.read(cx);
-            for (index, entity) in workspace.panes.iter().enumerate() {
-                let pane = entity.read(cx);
-                let pane_id = entity.entity_id().to_string();
+            let active_tab = workspace.tabs.active_index();
+            let mut global_pane_index = 0usize;
+            for (tab_index, tab_entity) in workspace.tabs.iter().enumerate() {
+                let tab = tab_entity.read(cx);
+                let tab_selected = tab_index == active_tab;
                 if surfaces {
-                    items.extend(pane.automation_surfaces(&window_id, &workspace_id, &pane_id, history, cx));
+                    items.extend(tab.automation_surfaces(&window_id, &workspace_id, tab_index, tab_selected, history, cx));
                 } else {
-                    items.push(serde_json::json!({
-                        "id":pane_id, "window_id":window_id, "workspace_id":workspace_id,
-                        "index":index, "surface_count":pane.terminals.len(),
-                        "selected_surface_id":pane.active_terminal_id().map(|id| id.to_string()),
-                        "zoomed":workspace.pane_state.zoomed == Some(entity.entity_id()),
-                    }));
+                    for terminal in &tab.terminals {
+                        let pane_id = terminal.entity_id().to_string();
+                        items.push(serde_json::json!({
+                            "id": pane_id,
+                            "window_id": window_id,
+                            "workspace_id": workspace_id,
+                            "tab_index": tab_index,
+                            "index": global_pane_index,
+                            "surface_count": 1,
+                            "selected_surface_id": terminal.entity_id().to_string(),
+                            "zoomed": tab.pane_state.zoomed == Some(terminal.entity_id()),
+                        }));
+                        global_pane_index += 1;
+                    }
                 }
             }
         }
@@ -1132,8 +1147,8 @@ impl WorkspaceWindow {
     }
     pub(super) fn automation_surface_target(&self, id: EntityId, cx: &App) -> Option<(EntityId, EntityId)> {
         self.workspace_state.entries.iter().find_map(|entry| {
-            entry.workspace.read(cx).panes.iter().find_map(|pane| {
-                pane.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == id)
+            entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+                tab.read(cx).terminals.iter().find(|terminal| terminal.entity_id() == id)
                     .map(|terminal| (entry.workspace.entity_id(), terminal.entity_id()))
             })
         })
@@ -1157,7 +1172,7 @@ impl WorkspaceWindow {
             || self.close_prompt.is_some() || self.rename.is_some() || (self.palette.is_some() && !allow_palette) || self.workspace_menu.is_some()
             || cx.global::<Shutdowns>().quitting || cx.global::<Shutdowns>().quit_prompt
             || cx.global::<PromptGate>().is_active()
-            || self.workspace_state.entries.iter().any(|entry| entry.workspace.read(cx).panes.iter().any(|pane| pane.read(cx).automation_busy(cx))) {
+            || self.workspace_state.entries.iter().any(|entry| entry.workspace.read(cx).automation_busy(cx)) {
             return Err(automation::Failure { code: -32003, message: "Window is busy; retry after the current interaction" });
         }
         Ok(())
@@ -1184,6 +1199,8 @@ impl WorkspaceWindow {
             let entry = &self.workspace_state.entries[*index];
             let group = self.workspace_state.groups.containing(entry.workspace.entity_id());
             let workspace = entry.workspace.read(cx);
+            let active_tab = workspace.active_tab().map(|tab| tab.read(cx));
+            let terminal_count = workspace.terminal_count(cx);
             let mut result = serde_json::json!({
                 "id":entry.workspace.entity_id().to_string(), "window_id":window_id,
                 "index":position, "name":entry.name, "description":entry.description,
@@ -1191,11 +1208,16 @@ impl WorkspaceWindow {
                 "group_anchor":group.is_some_and(|group| group.members.first() == Some(&entry.workspace.entity_id())),
                 "icon":entry.icon, "color":entry.color.map(|color| format!("#{color:06x}")),
                 "pinned":entry.pinned, "selected":*index == self.workspace_state.active,
-                "pane_count":workspace.panes.len(),
-                "zoomed_pane_id":workspace.pane_state.zoomed.map(|id| id.to_string()),
-                "terminal_count":workspace.panes.iter().map(|pane| pane.read(cx).terminals.len()).sum::<usize>(),
+                "tab_count":workspace.tabs.len(),
+                "active_tab_index":workspace.tabs.active_index(),
+                "pane_count":terminal_count,
+                "zoomed_pane_id":active_tab.and_then(|tab| tab.pane_state.zoomed).map(|id| id.to_string()),
+                "terminal_count":terminal_count,
             });
-            result["layout"] = workspace.pane_state.layout.as_ref().map(|tree| automation::layout_snapshot(tree, &|pane| pane.entity_id().to_string())).unwrap_or(serde_json::Value::Null);
+            result["layout"] = active_tab
+                .and_then(|tab| tab.pane_state.layout.as_ref())
+                .map(|tree| automation::layout_snapshot(tree, &|pane| pane.entity_id().to_string()))
+                .unwrap_or(serde_json::Value::Null);
             result
         }).collect();
         let groups: Vec<_> = order.iter().filter_map(|index| {
@@ -1971,24 +1993,14 @@ impl WorkspaceWindow {
     }
     pub(super) fn should_confirm_close(&self, cx: &App) -> bool {
         let has_terminals = self.workspace_state.entries.iter().any(|entry| {
-            entry
-                .workspace
-                .read(cx)
-                .panes
-                .iter()
-                .any(|pane| !pane.read(cx).terminals.is_empty())
+            entry.workspace.read(cx).has_terminals(cx)
         });
         cx.global::<ClosePolicy>()
             .confirms(has_terminals, || self.has_active_work(cx))
     }
     pub(super) fn has_active_work(&self, cx: &App) -> bool {
         self.workspace_state.entries.iter().any(|entry| {
-            entry.workspace.read(cx).panes.iter().any(|pane| {
-                pane.read(cx)
-                    .terminals
-                    .iter()
-                    .any(|terminal| terminal.read(cx).has_active_work())
-            })
+            entry.workspace.read(cx).has_active_work(cx)
         })
     }
     fn request_process_close(&self, cx: &App) {
@@ -2065,14 +2077,14 @@ impl WorkspaceWindow {
             return;
         };
         let workspace = entry.workspace.read(cx);
-        let Some(index) = workspace.focused_index(window, cx) else {
+        let Some(tab) = workspace.active_tab() else {
             return;
         };
-        let Some(id) = workspace.panes[index].read(cx).active_terminal_id() else {
+        let tab = tab.read(cx);
+        let Some(index) = tab.focused_index(window, cx) else {
             return;
         };
-        let pane_id = workspace.panes[index].entity_id();
-        self.workspace_state.entries[self.workspace_state.active].last_pane = Some(pane_id);
+        let id = tab.terminals[index].entity_id();
         self.record_terminal_visit(id);
     }
 
@@ -2091,24 +2103,17 @@ impl WorkspaceWindow {
     fn navigate_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         self.record_terminal_focus(window, cx);
         let mut live = Vec::new();
-        for (index, entry) in self.workspace_state.entries.iter().enumerate() {
-            for pane in &entry.workspace.read(cx).panes {
-                for (tab, terminal) in pane.read(cx).terminals.iter().enumerate() {
-                    live.push((terminal.entity_id(), index, pane.clone(), tab));
+        for entry in &self.workspace_state.entries {
+            let workspace_id = entry.workspace.entity_id();
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                for terminal in &tab.read(cx).terminals {
+                    live.push((terminal.entity_id(), workspace_id));
                 }
             }
         }
-        let Some(target) = self.focus_trail.step(forward, |id| live.iter().any(|(candidate, ..)| *candidate == id)) else { return None; };
-        let Some((_, index, pane, tab)) = live.into_iter().find(|(id, ..)| *id == target) else { return None; };
-        self.remember_focus(window, cx);
-        self.workspace_state.entries[index].last_pane = Some(pane.entity_id());
-        self.workspace_state.entries[index].workspace.update(cx, |workspace, cx| {
-            workspace.pane_state.zoomed = None;
-            cx.notify();
-        });
-        pane.update(cx, |pane, cx| pane.select(tab, window, cx));
-        self.select(index, window, cx);
-        self.record_terminal_focus(window, cx);
+        let Some(target) = self.focus_trail.step(forward, |id| live.iter().any(|(candidate, _)| *candidate == id)) else { return None; };
+        let Some((_, workspace_id)) = live.into_iter().find(|(id, _)| *id == target) else { return None; };
+        self.focus_terminal_inner(workspace_id, target, false, window, cx);
         Some(target)
     }
 
@@ -2116,34 +2121,25 @@ impl WorkspaceWindow {
         self.record_terminal_focus(window, cx);
         let current = self.focus_history.last().copied();
         let mut live = Vec::new();
-        for (index, entry) in self.workspace_state.entries.iter().enumerate() {
-            for pane in &entry.workspace.read(cx).panes {
-                for (tab, terminal) in pane.read(cx).terminals.iter().enumerate() {
-                    live.push((terminal.entity_id(), index, pane.clone(), tab));
+        for entry in &self.workspace_state.entries {
+            let workspace_id = entry.workspace.entity_id();
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                for terminal in &tab.read(cx).terminals {
+                    live.push((terminal.entity_id(), workspace_id));
                 }
             }
         }
         self.focus_history
-            .retain(|id| live.iter().any(|(candidate, ..)| candidate == id));
+            .retain(|id| live.iter().any(|(candidate, _)| candidate == id));
         let target = self
             .focus_history
             .iter()
             .rev()
             .filter(|id| Some(**id) != current)
-            .find_map(|id| live.iter().find(|(candidate, ..)| candidate == id))
-            .cloned();
-        if let Some((_, index, pane, tab)) = target {
-            self.remember_focus(window, cx);
-            self.workspace_state.entries[index].last_pane = Some(pane.entity_id());
-            self.workspace_state.entries[index].workspace.update(cx, |workspace, cx| {
-                workspace.pane_state.zoomed = None;
-                cx.notify();
-            });
-            // Select the intended tab before select() focuses this pane. Otherwise
-            // its old active tab would briefly gain focus and lose unread state.
-            pane.update(cx, |pane, cx| pane.select(tab, window, cx));
-            self.select(index, window, cx);
-            self.record_terminal_focus(window, cx);
+            .find_map(|id| live.iter().find(|(candidate, _)| candidate == id))
+            .copied();
+        if let Some((terminal_id, workspace_id)) = target {
+            self.focus_terminal(workspace_id, terminal_id, window, cx);
         }
     }
     fn move_workspace_to_next_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2195,7 +2191,6 @@ impl WorkspaceWindow {
         let color = entry.color;
         let icon = entry.icon.clone();
         let pinned = entry.pinned;
-        let last_pane = entry.last_pane;
         let result = target.update(cx, move |destination, window, cx| -> Result<()> {
             destination.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
             destination.remember_focus(window, cx);
@@ -2204,7 +2199,7 @@ impl WorkspaceWindow {
             let metadata = Self::observe_metadata(&workspace, window, cx);
             let index = destination.workspace_state.entries.len();
             destination.workspace_state.entries.insert(index, Entry {
-                workspace, name, description, project_directory, color, icon, pinned, last_pane,
+                workspace, name, description, project_directory, color, icon, pinned,
                 _closed: closed, _metadata: metadata,
             });
             // Keep the previous active entry's identity until select records it.
@@ -2231,7 +2226,6 @@ impl WorkspaceWindow {
         let color = entry.color;
         let icon = entry.icon.clone();
         let pinned = entry.pinned;
-        let last_pane = entry.last_pane;
         let sidebar_width = self.sidebar_width;
         let bounds = Bounds::centered(None, size(px(1000.), px(680.)), cx);
         let result = cx.open_window(
@@ -2256,7 +2250,6 @@ impl WorkspaceWindow {
                         color,
                         icon,
                         pinned,
-                        last_pane,
                         _closed: closed,
                         _metadata: metadata,
                     });
@@ -2279,75 +2272,66 @@ impl WorkspaceWindow {
         }
     }
     fn detach_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.global::<Shutdowns>().quitting {
+        if cx.global::<Shutdowns>().quitting || self.automation_available(cx).is_err() {
             return;
         }
         let workspace = self.workspace_state.entries[self.workspace_state.active].workspace.clone();
-        let Some(index) = workspace.read(cx).focused_index(window, cx) else {
+        let Some(tab) = workspace.read(cx).active_tab().cloned() else {
             return;
         };
-        let source = workspace.read(cx).panes[index].clone();
-        let Some((id, tab)) = source.read(cx).active_tab_transfer() else {
-            return;
-        };
-        let terminal = tab.terminal.clone();
+        let tab_id = tab.entity_id();
+        let rollback_tab = tab.clone();
         let name = self.workspace_state.entries[self.workspace_state.active].name.clone();
         let bounds = Bounds::centered(None, size(px(1000.), px(680.)), cx);
         let result = cx.open_window(
             WindowOptions {
-                            titlebar: workspace_titlebar(),
+                titlebar: workspace_titlebar(),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Self::from_tab(tab, name, window, cx)),
+            move |window, cx| cx.new(|cx| Self::from_tab_entity(tab, name, window, cx)),
         );
         match result {
             Ok(_) => {
-                source.update(cx, |pane, cx| pane.take_tab(id, cx));
-                if source.read(cx).terminals.is_empty() {
-                    workspace.update(cx, |workspace, cx| workspace.remove_pane(&source, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace.remove_tab_entity(tab_id, cx);
+                });
+                if !workspace.read(cx).tabs.is_empty() {
+                    workspace.update(cx, |ws, cx| ws.focus(window, cx));
                 }
                 cx.activate(true);
                 cx.notify();
             }
             Err(error) => {
-                terminal.update(cx, |terminal, cx| terminal.rebind_window(window, cx));
-                source.read(cx).focus(window, cx);
+                let terminals = rollback_tab.read(cx).terminals.clone();
+                for terminal in terminals {
+                    terminal.update(cx, |terminal, cx| terminal.rebind_window(window, cx));
+                }
+                rollback_tab.update(cx, |tab, cx| tab.focus(window, cx));
                 self.notice = Some(format!("Detach tab: {error}"));
                 cx.notify();
             }
         }
     }
-    fn from_tab(
-        tab: pane_view::TabTransfer,
+    fn from_tab_entity(
+        tab: Entity<TabView>,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        tab.terminal
-            .update(cx, |terminal, cx| terminal.rebind_window(window, cx));
+        tab.update(cx, |tab, _| tab.reset_window_editors());
+        for terminal in tab.read(cx).terminals.clone() {
+            terminal.update(cx, |terminal, cx| terminal.rebind_window(window, cx));
+        }
         let mut this = Self::empty(None, cx);
         let workspace = cx.new(|cx| {
-            let id = cx.entity_id();
-            let pane = cx.new(|cx| PaneView::from_transfer(tab, id, cx));
-            let mut workspace = Workspace {
-                    event_lifetime: cx.global::<events::Journal>().workspace(cx.entity_id()),
-                spawning_split: None,
-                split_launch_canceled: None,
-                pane_subscriptions: Default::default(),
-                split_drag: None,
-                panes: vec![pane.clone()],
-                pane_state: rmux_core::pane_commands::State { layout: Some(PaneTree::Pane(pane.clone())), ..Default::default() },
-                error: None,
-                benchmark: false,
-            };
-            workspace.observe_pane(&pane, window, cx);
-            pane.read(cx).focus(window, cx);
+            let lifetime = cx.global::<events::Journal>().workspace(cx.entity_id());
+            let mut workspace = Workspace::new_empty(lifetime, false);
+            workspace.append_tab(tab.clone(), true, window, cx);
             workspace
         });
         let closed = Self::observe_workspace(&workspace, window, cx);
         let metadata = Self::observe_metadata(&workspace, window, cx);
-        let last_pane = Some(workspace.read(cx).panes[0].entity_id());
         this.workspace_state.entries.push(Entry {
             workspace,
             name: name.clone(),
@@ -2356,7 +2340,6 @@ impl WorkspaceWindow {
             color: None,
             icon: None,
             pinned: false,
-            last_pane,
             _closed: closed,
             _metadata: metadata,
         });
@@ -2406,8 +2389,8 @@ impl WorkspaceWindow {
             targets.get(index).filter(|row| (row.1, row.2) == (id, revision)).map(|_| index)
         });
         let target = self.workspace_state.entries.iter().find_map(|entry| {
-            entry.workspace.read(cx).panes.iter().find_map(|pane| {
-                pane.read(cx)
+            entry.workspace.read(cx).tabs.iter().find_map(|tab| {
+                tab.read(cx)
                     .terminals
                     .iter()
                     .find(|terminal| terminal.entity_id() == id)
@@ -2438,6 +2421,16 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus_terminal_inner(workspace, terminal, true, window, cx);
+    }
+    fn focus_terminal_inner(
+        &mut self,
+        workspace: EntityId,
+        terminal: EntityId,
+        record_current: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self
             .workspace_state.entries
             .iter()
@@ -2448,38 +2441,45 @@ impl WorkspaceWindow {
         let target = self.workspace_state.entries[index]
             .workspace
             .read(cx)
-            .panes
+            .tabs
             .iter()
-            .find_map(|pane| {
-                pane.read(cx)
+            .enumerate()
+            .find_map(|(tab_index, tab)| {
+                tab.read(cx)
                     .terminals
                     .iter()
-                    .position(|view| view.entity_id() == terminal)
-                    .map(|tab| (pane.clone(), tab))
+                    .any(|view| view.entity_id() == terminal)
+                    .then(|| (tab_index, tab.clone()))
             });
-        let Some((pane, tab)) = target else {
+        let Some((tab_index, tab)) = target else {
             return;
         };
-        self.record_terminal_focus(window, cx);
+        if record_current {
+            self.record_terminal_focus(window, cx);
+        }
         self.remember_focus(window, cx);
         self.activate_workspace(index);
         self.rename = None;
-        self.workspace_state.entries[index].last_pane = Some(pane.entity_id());
         self.scroll_to_workspace(index);
         window.set_window_title(&format!("{} — rmux", self.workspace_state.entries[index].name));
-        self.workspace_state.entries[index].workspace.update(cx, |workspace, cx| {
-            workspace.pane_state.focus_changed(pane.entity_id());
+        // Update the target tab's active/zoomed pane BEFORE selecting the tab so
+        // we never briefly focus a sibling pane in that tab and clear its unread badge.
+        tab.update(cx, |tab, cx| {
+            tab.last_terminal = Some(terminal);
+            tab.pane_state.focus_changed(terminal);
             cx.notify();
         });
-        pane.update(cx, |pane, cx| pane.select(tab, window, cx));
+        self.workspace_state.entries[index].workspace.update(cx, |workspace, cx| {
+            workspace.select_tab(tab_index, window, cx);
+        });
         self.record_terminal_visit(terminal);
         cx.notify();
     }
     fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         // Cached UI state only: no parser locks, input, focus changes or pane reveals.
         let terminals: Vec<_> = self.workspace_state.entries.iter().flat_map(|entry| {
-            entry.workspace.read(cx).panes.iter().flat_map(|pane| {
-                pane.read(cx).terminals.iter().filter(|terminal| terminal.read(cx).attention.any()).cloned()
+            entry.workspace.read(cx).tabs.iter().flat_map(|tab| {
+                tab.read(cx).terminals.iter().filter(|terminal| terminal.read(cx).attention.any()).cloned()
             })
         }).collect();
         for terminal in terminals {
@@ -2498,8 +2498,8 @@ impl WorkspaceWindow {
     fn dismiss_all_notifications(&mut self, cx: &mut Context<Self>) {
         let mut pending = Vec::new();
         for entry in &self.workspace_state.entries {
-            for pane in &entry.workspace.read(cx).panes {
-                for terminal in &pane.read(cx).terminals {
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                for terminal in &tab.read(cx).terminals {
                     let view = terminal.read(cx);
                     if view.notifications.latest().is_some() { pending.push(terminal.clone()); }
                 }
@@ -2529,8 +2529,8 @@ impl WorkspaceWindow {
         let unread_only = self.notification_navigation.as_ref().is_some_and(|state| state.unread_only);
         for index in self.workspace_order(true) {
             let entry = &self.workspace_state.entries[index];
-            for pane in &entry.workspace.read(cx).panes {
-                for terminal in &pane.read(cx).terminals {
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                for terminal in &tab.read(cx).terminals {
                     let view = terminal.read(cx);
                     for record in view.notifications.iter().rev().filter(|record| !unread_only || record.unread) {
                         targets.push((entry.workspace.entity_id(), terminal.entity_id(), record.message.revision, record.arrival));
@@ -2623,8 +2623,8 @@ impl WorkspaceWindow {
         let targets = self.notification_targets(cx);
         let Some((_, terminal, revision)) = targets.iter()
             .find(|row| Some((row.1, row.2)) == state.selected).or_else(|| targets.first()) else { return; };
-        let message = self.workspace_state.entries.iter().flat_map(|entry| &entry.workspace.read(cx).panes)
-            .flat_map(|pane| &pane.read(cx).terminals)
+        let message = self.workspace_state.entries.iter().flat_map(|entry| entry.workspace.read(cx).tabs.iter())
+            .flat_map(|tab| &tab.read(cx).terminals)
             .find(|view| view.entity_id() == *terminal)
             .and_then(|view| view.read(cx).notifications.iter().find(|record| record.message.revision == *revision))
             .map(|record| record.message.clone());
@@ -2641,8 +2641,8 @@ impl WorkspaceWindow {
         let mut unread_count = 0;
         for index in self.workspace_order(true) {
             let entry = &self.workspace_state.entries[index];
-            for pane in &entry.workspace.read(cx).panes {
-                for (tab, terminal) in pane.read(cx).terminals.iter().enumerate() {
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                for (pane_index, terminal) in tab.read(cx).terminals.iter().enumerate() {
                     let view = terminal.read(cx);
                     let mut source_label: Option<SharedString> = None;
                     for record in view.notifications.iter().rev() {
@@ -2650,7 +2650,7 @@ impl WorkspaceWindow {
                         unread_count += usize::from(record.unread);
                         if navigation.unread_only && !record.unread { continue; }
                         let label = source_label.get_or_insert_with(|| {
-                            format!("{} · {}", entry.name, pane.read(cx).tab_title(tab, cx)).into()
+                            format!("{} · {}", entry.name, tab.read(cx).surface_title(pane_index, cx)).into()
                         });
                         let message = &record.message;
                         messages.push((
@@ -2867,20 +2867,8 @@ impl WorkspaceWindow {
         let Some(entry) = self.workspace_state.entries.get(index) else {
             return;
         };
-        let active_work = || {
-            entry.workspace.read(cx).panes.iter().any(|pane| {
-                pane.read(cx)
-                    .terminals
-                    .iter()
-                    .any(|terminal| terminal.read(cx).has_active_work())
-            })
-        };
-        let has_terminals = entry
-            .workspace
-            .read(cx)
-            .panes
-            .iter()
-            .any(|pane| !pane.read(cx).terminals.is_empty());
+        let active_work = || entry.workspace.read(cx).has_active_work(cx);
+        let has_terminals = entry.workspace.read(cx).has_terminals(cx);
         if !cx
             .global::<ClosePolicy>()
             .confirms(has_terminals, active_work)
@@ -2897,7 +2885,7 @@ impl WorkspaceWindow {
         };
         self.close_prompt = Some(id);
         let title = format!("Close workspace “{}”?", crate::close_policy::display_name(&entry.name));
-        let count: usize = entry.workspace.read(cx).panes.iter().map(|pane| pane.read(cx).terminals.len()).sum();
+        let count: usize = entry.workspace.read(cx).terminal_count(cx);
         let detail = format!("This closes {count} terminal {}, stops their owned processes and discards their output history.", if count == 1 { "tab" } else { "tabs" });
         let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail),
             &["Cancel", "Close Workspace"], cx);
@@ -2945,11 +2933,8 @@ impl WorkspaceWindow {
             cx.notify();
         }
     }
-    fn entry_pane(entry: &Entry, window: &Window, cx: &App) -> Option<Entity<PaneView>> {
-        let workspace = entry.workspace.read(cx);
-        workspace.focused_index(window, cx).and_then(|index| workspace.panes.get(index))
-            .or_else(|| workspace.panes.iter().find(|pane| Some(pane.entity_id()) == entry.last_pane))
-            .or_else(|| workspace.panes.first()).cloned()
+    fn entry_pane(entry: &Entry, _window: &Window, cx: &App) -> Option<Entity<TabView>> {
+        entry.workspace.read(cx).active_tab().cloned()
     }
     fn entry_directory(entry: &Entry, window: &Window, cx: &App) -> Option<(Option<String>, Option<String>)> {
         Self::entry_pane(entry, window, cx)?.read(cx).context_label(cx)
@@ -3001,13 +2986,12 @@ impl WorkspaceWindow {
             .collect();
         let active_workspace = self.workspace_state.entries[self.workspace_state.active].workspace.entity_id();
         let workspace = self.workspace_state.entries[self.workspace_state.active].workspace.read(cx);
-        let (tab, paste, pull_request_loading, pull_request_available) = workspace.focused_index(window, cx)
-            .map(|index| workspace.panes[index].read(cx).pending_palette_operations(cx))
-            .unwrap_or_default();
+        let (tab, paste, pull_request_loading, pull_request_available) = workspace.pending_palette_operations(cx);
+        let split_pending = workspace.active_tab().is_some_and(|t| t.read(cx).spawning_split.is_some());
         let pending = command_palette::PaletteContext {
             project_directory: self.workspace_state.entries[self.workspace_state.active].project_directory.clone(),
             workspace: self.workspace_launch_cancel.is_some(),
-            split: workspace.spawning_split.is_some(), tab, paste, pull_request_loading, pull_request_available,
+            split: split_pending, tab, paste, pull_request_loading, pull_request_available,
             file_loading: self.file_browser_job.is_some(),
             restore: self.restore_job.is_some(),
             active_group: self.workspace_state.groups.containing(active_workspace).map(|group| group.id),
@@ -3015,19 +2999,19 @@ impl WorkspaceWindow {
         };
         let mut terminals = Vec::new();
         for entry in &self.workspace_state.entries {
-            for (pane_index, pane) in entry.workspace.read(cx).panes.iter().enumerate() {
-                let pane = pane.read(cx);
-                for (tab, terminal) in pane.terminals.iter().enumerate() {
+            for (tab_index, tab_entity) in entry.workspace.read(cx).tabs.iter().enumerate() {
+                let tab = tab_entity.read(cx);
+                for (pane_index, terminal) in tab.terminals.iter().enumerate() {
                     terminals.push((
                         None,
                         entry.workspace.entity_id(),
                         terminal.entity_id(),
                         format!(
-                            "{} / Pane {} / Tab {} — {}",
+                            "{} / Tab {} / Pane {} — {}",
                             entry.name,
+                            tab_index + 1,
                             pane_index + 1,
-                            tab + 1,
-                            pane.terminal_search_title(tab, cx)
+                            tab.terminal_search_title(pane_index, cx)
                         ),
                         terminal.read(cx).snapshot_directory.as_ref().map(|path| path.to_string_lossy().into_owned()),
                     ));
@@ -3042,11 +3026,11 @@ impl WorkspaceWindow {
             if root.benchmark { return None; }
             for entry in &root.workspace_state.entries {
                 external_workspaces.push((handle, entry.workspace.entity_id(), format!("Window {} / Workspace: {}", index + 1, entry.name), root.workspace_palette_context(entry)));
-                for (pane_index, pane) in entry.workspace.read(cx).panes.iter().enumerate() {
-                    let pane = pane.read(cx);
-                    for (tab, terminal) in pane.terminals.iter().enumerate() {
+                for (tab_index, tab_entity) in entry.workspace.read(cx).tabs.iter().enumerate() {
+                    let tab = tab_entity.read(cx);
+                    for (pane_index, terminal) in tab.terminals.iter().enumerate() {
                         terminals.push((Some(handle), entry.workspace.entity_id(), terminal.entity_id(),
-                            format!("Window {} / {} / Pane {} / Tab {} — {}", index + 1, entry.name, pane_index + 1, tab + 1, pane.terminal_search_title(tab, cx)),
+                            format!("Window {} / {} / Tab {} / Pane {} — {}", index + 1, entry.name, tab_index + 1, pane_index + 1, tab.terminal_search_title(pane_index, cx)),
                             terminal.read(cx).snapshot_directory.as_ref().map(|path| path.to_string_lossy().into_owned())));
                     }
                 }
@@ -3116,7 +3100,7 @@ impl WorkspaceWindow {
             destination.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
             let index = destination.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == destination_id)
                 .ok_or_else(|| anyhow::anyhow!("Destination workspace closed"))?;
-            let count_tabs = |workspace: &Entity<Workspace>| workspace.read(cx).panes.iter().map(|pane| pane.read(cx).terminals.len()).sum::<usize>();
+            let count_tabs = |workspace: &Entity<Workspace>| workspace.read(cx).terminal_count(cx);
             let tabs = count_tabs(&source) + destination.workspace_state.entries.iter().map(|entry| count_tabs(&entry.workspace)).sum::<usize>();
             anyhow::ensure!(tabs <= 256, "Destination window would exceed 256 terminals");
             let workspace = destination.workspace_state.entries[index].workspace.clone();
@@ -3166,9 +3150,9 @@ impl WorkspaceWindow {
     fn show_buffer_picker(&mut self, mode: command_palette::BufferMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.automation_available(cx).is_err() { return; }
         let surface = self.workspace_state.entries.get(self.workspace_state.active).and_then(|entry| {
-            let workspace = entry.workspace.read(cx);
-            let index = workspace.focused_index(window, cx)?;
-            workspace.panes[index].read(cx).active_terminal_id()
+            let tab = entry.workspace.read(cx).active_tab()?.read(cx);
+            let index = tab.focused_index(window, cx)?;
+            Some(tab.terminals[index].entity_id())
         });
         if surface.is_none() && mode == command_palette::BufferMode::Paste { self.notice = Some("Focus a terminal before choosing a buffer".into()); cx.notify(); return; }
         let surface = surface.map(|id| id.to_string()).unwrap_or_default();
@@ -3270,8 +3254,8 @@ impl WorkspaceWindow {
                     let mut inspected = 0;
                     let mut truncated = false;
                     'workspaces: for entry in &this.workspace_state.entries {
-                        for pane in &entry.workspace.read(cx).panes {
-                            for terminal in &pane.read(cx).terminals {
+                        for tab in entry.workspace.read(cx).tabs.iter() {
+                            for terminal in &tab.read(cx).terminals {
                                 if inspected == 256 { truncated = true; break 'workspaces; }
                                 inspected += 1;
                                 let terminal = terminal.read(cx);
@@ -3295,8 +3279,8 @@ impl WorkspaceWindow {
     fn focus_search_result(&mut self, workspace: EntityId, terminal: EntityId, query: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         self.automation_available(cx).map_err(|error| anyhow::anyhow!(error.message))?;
         let target = self.workspace_state.entries.iter().find(|entry| entry.workspace.entity_id() == workspace)
-            .and_then(|entry| entry.workspace.read(cx).panes.iter().find_map(|pane|
-                pane.read(cx).terminals.iter().find(|entity| entity.entity_id() == terminal).cloned()))
+            .and_then(|entry| entry.workspace.read(cx).tabs.iter().find_map(|tab|
+                tab.read(cx).terminals.iter().find(|entity| entity.entity_id() == terminal).cloned()))
             .ok_or_else(|| anyhow::anyhow!("Terminal moved or closed; search again"))?;
         // Thread creation can fail. Prepare before changing selection or
         // dismissing an existing Find session in the destination.
@@ -3312,11 +3296,11 @@ impl WorkspaceWindow {
     fn collect_terminal_search_jobs(&self, target: Option<AnyWindowHandle>, label: &str, jobs: &mut Vec<terminal_search::Job>, extra: &mut usize, cx: &App) {
         for index in self.workspace_order(true) {
             let entry = &self.workspace_state.entries[index];
-            for pane in &entry.workspace.read(cx).panes {
-                for (tab, terminal) in pane.read(cx).terminals.iter().enumerate() {
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                for (pane_index, terminal) in tab.read(cx).terminals.iter().enumerate() {
                     if jobs.len() == terminal_search::MAX_TERMINALS { *extra += 1; continue; }
                     jobs.push(terminal_search::Job { window: target, workspace: entry.workspace.entity_id(), terminal: terminal.entity_id(),
-                        name: pane.read(cx).tab_title(tab, cx).to_string(),
+                        name: tab.read(cx).surface_title(pane_index, cx),
                         group: format!("{label} · {}", entry.name),
                         probe: terminal.read(cx).session.history_probe(),
                         read: terminal.read(cx).session.history_export(terminal_search::MAX_BYTES) });
@@ -3661,55 +3645,92 @@ impl WorkspaceWindow {
     }
     fn move_tab_to_window_workspace(&mut self, target: AnyWindowHandle, destination_id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let workspace = self.workspace_state.entries.get(self.workspace_state.active).ok_or_else(|| anyhow::anyhow!("source workspace closed"))?.workspace.clone();
-        let index = workspace.read(cx).focused_index(window, cx).ok_or_else(|| anyhow::anyhow!("no focused pane"))?;
-        let id = workspace.read(cx).panes[index].read(cx).active_terminal_id().ok_or_else(|| anyhow::anyhow!("source tab closed"))?;
-        self.move_surface_to_workspace(id, target, destination_id, true, window, cx)
+        let tab = workspace.read(cx).active_tab().cloned().ok_or_else(|| anyhow::anyhow!("source tab closed"))?;
+        if target == window.window_handle() {
+            anyhow::ensure!(self.automation_contains_workspace(destination_id), "destination workspace closed");
+            self.transfer_outer_tab(workspace.entity_id(), tab.entity_id(), destination_id, window, cx);
+            return Ok(());
+        }
+        self.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
+        let destination_window = target.downcast::<Self>().ok_or_else(|| anyhow::anyhow!("invalid destination window"))?;
+        let tab_id = tab.entity_id();
+        let moved_tab = tab.clone();
+        destination_window.update(cx, move |destination, window, cx| -> Result<()> {
+            destination.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
+            let index = destination.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == destination_id)
+                .ok_or_else(|| anyhow::anyhow!("destination workspace closed"))?;
+            let dest_workspace = destination.workspace_state.entries[index].workspace.clone();
+            destination.remember_focus(window, cx);
+            moved_tab.update(cx, |tab, _| tab.reset_window_editors());
+            for terminal in moved_tab.read(cx).terminals.clone() {
+                terminal.update(cx, |terminal, cx| terminal.rebind_window(window, cx));
+            }
+            destination.activate_workspace(index);
+            destination.scroll_to_workspace(index);
+            window.set_window_title(&format!("{} — rmux", destination.workspace_state.entries[index].name));
+            dest_workspace.update(cx, |ws, cx| ws.append_tab(moved_tab, true, window, cx));
+            cx.notify();
+            Ok(())
+        })??;
+        workspace.update(cx, |ws, cx| { ws.remove_tab_entity(tab_id, cx); });
+        if !workspace.read(cx).tabs.is_empty() && self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| entry.workspace == workspace) {
+            workspace.update(cx, |ws, cx| ws.focus(window, cx));
+        }
+        let _ = destination_window.update(cx, |_, window, cx| activate_destination(window, cx));
+        cx.notify();
+        Ok(())
     }
     pub(super) fn move_surface_to_workspace(&mut self, id: EntityId, target: AnyWindowHandle, destination_id: EntityId, activate: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         self.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
         let (workspace, source) = self.workspace_state.entries.iter().find_map(|entry| {
-            entry.workspace.read(cx).panes.iter().find(|pane| pane.read(cx).terminals.iter().any(|terminal| terminal.entity_id() == id))
-                .map(|pane| (entry.workspace.clone(), pane.clone()))
+            entry.workspace.read(cx).tabs.iter().find(|tab| tab.read(cx).terminals.iter().any(|terminal| terminal.entity_id() == id))
+                .map(|tab| (entry.workspace.clone(), tab.clone()))
         }).ok_or_else(|| anyhow::anyhow!("source tab closed"))?;
         if target == window.window_handle() {
             anyhow::ensure!(self.automation_contains_workspace(destination_id), "destination workspace closed");
-            self.transfer_tab(workspace.entity_id(), source.entity_id(), id, destination_id, window, cx);
+            if source.read(cx).terminals.len() == 1 {
+                self.transfer_outer_tab(workspace.entity_id(), source.entity_id(), destination_id, window, cx);
+            } else {
+                self.transfer_pane_to_workspace(workspace.entity_id(), source.entity_id(), id, destination_id, window, cx);
+            }
             if activate { activate_destination(window, cx); }
             return Ok(());
         }
         let target = target.downcast::<Self>().ok_or_else(|| anyhow::anyhow!("invalid destination window"))?;
-        let (_, tab) = source.read(cx).tab_transfer(id).ok_or_else(|| anyhow::anyhow!("source tab closed"))?;
-        // Validate the live destination before rebinding or removing the source.
-        // GPUI updates are synchronous; no other command can interleave here.
+        let terminal_entity = source.read(cx).terminals.iter().find(|t| t.entity_id() == id).cloned()
+            .ok_or_else(|| anyhow::anyhow!("source tab closed"))?;
+        let label = source.read(cx).terminal_label(id);
+        let solo_metadata = (source.read(cx).terminals.len() == 1)
+            .then(|| (source.read(cx).custom_title.clone(), source.read(cx).tab_color));
         target.update(cx, move |destination, window, cx| -> Result<()> {
             destination.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
             let index = destination.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == destination_id)
                 .ok_or_else(|| anyhow::anyhow!("destination workspace closed"))?;
-            let entry = &destination.workspace_state.entries[index];
-            let workspace = entry.workspace.clone();
-            let pane = workspace.read(cx).panes.iter()
-                .find(|pane| Some(pane.entity_id()) == entry.last_pane)
-                .or_else(|| workspace.read(cx).panes.first()).cloned()
-                .ok_or_else(|| anyhow::anyhow!("destination has no pane"))?;
+            let dest_workspace = destination.workspace_state.entries[index].workspace.clone();
             destination.remember_focus(window, cx);
-            tab.terminal.update(cx, |terminal, cx| terminal.rebind_window(window, cx));
-            workspace.update(cx, |workspace, cx| {
-                workspace.pane_state.focus_changed(pane.entity_id());
-                cx.notify();
+            terminal_entity.update(cx, |terminal, cx| terminal.rebind_window(window, cx));
+            let ws_id = dest_workspace.entity_id();
+            let new_tab = cx.new(|cx| {
+                let mut tab = TabView::from_transfer(pane_view::TerminalTransfer { terminal: terminal_entity, label }, ws_id, cx);
+                if let Some((custom_title, tab_color)) = solo_metadata {
+                    tab.custom_title = custom_title;
+                    tab.tab_color = tab_color;
+                }
+                tab
             });
             destination.activate_workspace(index);
-            destination.workspace_state.entries[index].last_pane = Some(pane.entity_id());
             destination.scroll_to_workspace(index);
             window.set_window_title(&format!("{} — rmux", destination.workspace_state.entries[index].name));
-            pane.update(cx, |pane, cx| pane.append_tabs(vec![tab], 0, window, cx));
+            dest_workspace.update(cx, |ws, cx| ws.append_tab(new_tab, true, window, cx));
             cx.notify();
             Ok(())
         })??;
-        source.update(cx, |pane, cx| pane.take_tab(id, cx));
+        source.update(cx, |tab, cx| { tab.take_terminal(id, cx); });
         if source.read(cx).terminals.is_empty() {
-            workspace.update(cx, |workspace, cx| workspace.remove_pane(&source, cx));
-        } else if self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| entry.workspace == workspace) {
-            source.read(cx).focus(window, cx);
+            workspace.update(cx, |ws, cx| { ws.remove_tab_entity(source.entity_id(), cx); });
+        }
+        if !workspace.read(cx).tabs.is_empty() && self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| entry.workspace == workspace) {
+            workspace.update(cx, |ws, cx| ws.focus(window, cx));
         }
         if activate { let _ = target.update(cx, |_, window, cx| activate_destination(window, cx)); }
         cx.notify();
@@ -3726,27 +3747,21 @@ impl WorkspaceWindow {
     }
     fn move_tab_to_workspace(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let source_workspace = self.workspace_state.entries[self.workspace_state.active].workspace.clone();
-        let Some(source_index) = source_workspace.read(cx).focused_index(window, cx) else {
+        let Some(tab) = source_workspace.read(cx).active_tab().cloned() else {
             return;
         };
-        let source = &source_workspace.read(cx).panes[source_index];
-        let Some(terminal) = source.read(cx).active_terminal_id() else {
-            return;
-        };
-        self.transfer_tab(
+        self.transfer_outer_tab(
             source_workspace.entity_id(),
-            source.entity_id(),
-            terminal,
+            tab.entity_id(),
             id,
             window,
             cx,
         );
     }
-    fn transfer_tab(
+    fn transfer_outer_tab(
         &mut self,
         workspace_id: EntityId,
-        pane_id: EntityId,
-        terminal: EntityId,
+        tab_id: EntityId,
         destination_id: EntityId,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3754,71 +3769,64 @@ impl WorkspaceWindow {
         if self.workspace_state.entries.len() < 2 || cx.global::<Shutdowns>().quitting {
             return;
         }
-        let Some(destination) = self
-            .workspace_state.entries
-            .iter()
-            .position(|entry| entry.workspace.entity_id() == destination_id)
-        else {
-            return;
-        };
-        let Some(origin) = self
-            .workspace_state.entries
-            .iter()
-            .position(|entry| entry.workspace.entity_id() == workspace_id)
-        else {
-            return;
-        };
-        if destination == origin {
-            return;
-        }
+        let Some(destination) = self.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == destination_id) else { return; };
+        let Some(origin) = self.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == workspace_id) else { return; };
+        if destination == origin { return; }
         let source_workspace = self.workspace_state.entries[origin].workspace.clone();
-        let Some(source) = source_workspace
-            .read(cx)
-            .panes
-            .iter()
-            .find(|pane| pane.entity_id() == pane_id)
-            .cloned()
-        else {
-            return;
-        };
-        let entry = &self.workspace_state.entries[destination];
-        let destination_workspace = entry.workspace.clone();
-        let Some(target) = destination_workspace
-            .read(cx)
-            .panes
-            .iter()
-            .find(|pane| Some(pane.entity_id()) == entry.last_pane)
-            .or_else(|| destination_workspace.read(cx).panes.first())
-            .cloned()
-        else {
-            return;
-        };
-        let ready = source_workspace.update(cx, |workspace, cx| workspace.tab_transfer_ready(&source, None, cx))
-            && destination_workspace.update(cx, |workspace, cx| workspace.tab_transfer_ready(&target, None, cx));
-        if !ready {
+        let destination_workspace = self.workspace_state.entries[destination].workspace.clone();
+        if source_workspace.read(cx).automation_busy(cx) || destination_workspace.read(cx).automation_busy(cx) {
             self.notice = Some("Finish pending splits, tab creation and pane editing before moving tabs between workspaces.".into());
             cx.notify();
             return;
         }
-        self.workspace_state.entries[origin].last_pane = Some(source.entity_id());
-        let Some(tab) = source.update(cx, |pane, cx| pane.take_tab(terminal, cx)) else {
+        let Some(tab) = source_workspace.update(cx, |ws, cx| ws.remove_tab_entity(tab_id, cx)) else {
             return;
         };
-        if source.read(cx).terminals.is_empty() {
-            source_workspace.update(cx, |workspace, cx| workspace.remove_pane(&source, cx));
-        }
-        destination_workspace.update(cx, |workspace, cx| {
-            workspace.pane_state.focus_changed(target.entity_id());
-            cx.notify();
-        });
-        // Set the destination before selecting the transferred terminal, without
-        // briefly focusing (and acknowledging) the destination's old active tab.
         self.rename = None;
         self.activate_workspace(destination);
-        self.workspace_state.entries[destination].last_pane = Some(target.entity_id());
         self.scroll_to_workspace(destination);
         window.set_window_title(&format!("{} — rmux", self.workspace_state.entries[destination].name));
-        target.update(cx, |pane, cx| pane.append_tabs(vec![tab], 0, window, cx));
+        destination_workspace.update(cx, |ws, cx| ws.append_tab(tab, true, window, cx));
+        cx.notify();
+    }
+    fn transfer_pane_to_workspace(
+        &mut self,
+        workspace_id: EntityId,
+        tab_id: EntityId,
+        terminal_id: EntityId,
+        destination_id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_state.entries.len() < 2 || cx.global::<Shutdowns>().quitting {
+            return;
+        }
+        let Some(destination) = self.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == destination_id) else { return; };
+        let Some(origin) = self.workspace_state.entries.iter().position(|entry| entry.workspace.entity_id() == workspace_id) else { return; };
+        if destination == origin { return; }
+        let source_workspace = self.workspace_state.entries[origin].workspace.clone();
+        let destination_workspace = self.workspace_state.entries[destination].workspace.clone();
+        if source_workspace.read(cx).automation_busy(cx) || destination_workspace.read(cx).automation_busy(cx) {
+            self.notice = Some("Finish pending splits, tab creation and pane editing before moving tabs between workspaces.".into());
+            cx.notify();
+            return;
+        }
+        let Some(source_tab) = source_workspace.read(cx).tabs.iter().find(|t| t.entity_id() == tab_id).cloned() else {
+            return;
+        };
+        let Some(transfer) = source_tab.update(cx, |tab, cx| tab.take_terminal(terminal_id, cx)) else {
+            return;
+        };
+        if source_tab.read(cx).terminals.is_empty() {
+            source_workspace.update(cx, |ws, cx| { ws.remove_tab_entity(tab_id, cx); });
+        }
+        let dest_ws_id = destination_workspace.entity_id();
+        let new_tab = cx.new(|cx| TabView::from_transfer(transfer, dest_ws_id, cx));
+        self.rename = None;
+        self.activate_workspace(destination);
+        self.scroll_to_workspace(destination);
+        window.set_window_title(&format!("{} — rmux", self.workspace_state.entries[destination].name));
+        destination_workspace.update(cx, |ws, cx| ws.append_tab(new_tab, true, window, cx));
         cx.notify();
     }
 
@@ -3827,8 +3835,8 @@ impl WorkspaceWindow {
         let start = order.iter().position(|index| *index == self.workspace_state.active).unwrap_or(0);
         let target = order.iter().cycle().skip(start).take(order.len()).find_map(|index| {
             let workspace = self.workspace_state.entries[*index].workspace.read(cx);
-            workspace.panes.iter().find_map(|pane| {
-                pane.read(cx).terminals.iter()
+            workspace.tabs.iter().find_map(|tab| {
+                tab.read(cx).terminals.iter()
                     .find(|terminal| terminal.read(cx).attention.any())
                     .map(|terminal| (self.workspace_state.entries[*index].workspace.entity_id(), terminal.entity_id()))
             })
@@ -3902,23 +3910,11 @@ impl WorkspaceWindow {
         };
         for saved in snapshot.workspaces {
             let workspace = cx.new(|cx| {
-                let mut workspace = Workspace {
-                    event_lifetime: cx.global::<events::Journal>().workspace(cx.entity_id()),
-                    spawning_split: None,
-                    split_launch_canceled: None,
-                    pane_subscriptions: Default::default(),
-                    split_drag: None,
-                    panes: Vec::new(),
-                    pane_state: Default::default(),
-                    error: None,
-                    benchmark: false,
-                };
-                workspace.pane_state.layout =
-                    Some(workspace.restore_node(saved.layout, &mut sessions, window, cx));
-                workspace.pane_state.zoomed = saved.zoomed_pane.map(|index| workspace.panes[index].entity_id());
+                let lifetime = cx.global::<events::Journal>().workspace(cx.entity_id());
+                let mut workspace = Workspace::new_empty(lifetime, false);
+                workspace.restore_tabs(saved.tabs, saved.active_tab, &mut sessions, window, cx);
                 workspace
             });
-            let last_pane = Some(workspace.read(cx).panes[saved.zoomed_pane.unwrap_or(saved.active_pane)].entity_id());
             let closed = Self::observe_workspace(&workspace, window, cx);
             let metadata = Self::observe_metadata(&workspace, window, cx);
             this.workspace_state.entries.push(Entry {
@@ -3929,7 +3925,6 @@ impl WorkspaceWindow {
                 color: saved.color,
                 icon: saved.icon,
                 pinned: saved.pinned,
-                last_pane,
                 _closed: closed,
                 _metadata: metadata,
             });
@@ -3942,15 +3937,8 @@ impl WorkspaceWindow {
         // Saved entry order is authoritative; sidebar pin tiers are a projection.
         // Terminal constructors may focus the final prepared tab. Establish the
         // saved focus before select() records the current workspace's focus.
-        let entry = &this.workspace_state.entries[this.workspace_state.active];
-        let workspace = entry.workspace.read(cx);
-        if let Some(pane) = workspace
-            .panes
-            .iter()
-            .find(|pane| Some(pane.entity_id()) == entry.last_pane)
-        {
-            pane.read(cx).focus(window, cx);
-        }
+        let active_ws = this.workspace_state.entries[this.workspace_state.active].workspace.clone();
+        active_ws.update(cx, |ws, cx| ws.focus(window, cx));
         this.select(this.workspace_state.active, window, cx);
         // Selecting a hidden member normally expands its group. Startup instead
         // preserves the saved collapsed state while keeping that terminal active.
@@ -4119,22 +4107,25 @@ impl WorkspaceWindow {
         }
     }
 
-    fn remember_focus(&mut self, window: &Window, cx: &App) {
-        if let Some(entry) = self.workspace_state.entries.get_mut(self.workspace_state.active) {
-            let workspace = entry.workspace.read(cx);
-            if let Some(index) = workspace.focused_index(window, cx) {
-                entry.last_pane = Some(workspace.panes[index].entity_id());
-            }
+    fn remember_focus(&mut self, window: &Window, cx: &mut App) {
+        if let Some(entry) = self.workspace_state.entries.get(self.workspace_state.active)
+            && let Some(tab) = entry.workspace.read(cx).active_tab().cloned()
+        {
+            tab.update(cx, |tab, cx| {
+                if let Some(index) = tab.focused_index(window, cx) {
+                    tab.last_terminal = Some(tab.terminals[index].entity_id());
+                }
+            });
         }
     }
 
-    pub(super) fn layout_snapshot(&mut self, window: &Window, cx: &App) -> Result<snapshot::WindowSnapshot> {
+    pub(super) fn layout_snapshot(&mut self, window: &Window, cx: &mut App) -> Result<snapshot::WindowSnapshot> {
         let mut saved = self.window_session_snapshot(window, cx)?;
         saved.clear_shell_history();
         Ok(saved)
     }
 
-    fn window_session_snapshot(&mut self, window: &Window, cx: &App) -> Result<snapshot::WindowSnapshot> {
+    fn window_session_snapshot(&mut self, window: &Window, cx: &mut App) -> Result<snapshot::WindowSnapshot> {
         self.remember_focus(window, cx);
         Ok(snapshot::WindowSnapshot {
                 groups: self.workspace_state.groups.entries().iter().map(|group| group.map_members(|id| {
@@ -4142,7 +4133,7 @@ impl WorkspaceWindow {
                         .ok_or_else(|| anyhow::anyhow!("group references a missing workspace"))
                 })).collect::<Result<_>>()?,
                 geometry: Some(window_geometry::Geometry::capture(window)),
-                version: 1,
+                version: snapshot::VERSION,
                 sidebar: self.sidebar,
                 sidebar_width: self.sidebar_width,
                 active_workspace: self.workspace_state.active,
@@ -4151,10 +4142,12 @@ impl WorkspaceWindow {
                     .iter()
                     .map(|entry| {
                         let workspace = entry.workspace.read(cx);
-                        let layout = workspace
-                            .pane_state.layout
-                            .as_ref()
-                            .ok_or_else(|| anyhow::anyhow!("workspace has no terminal layout"))?;
+                        anyhow::ensure!(!workspace.tabs.is_empty(), "workspace has no terminal tabs");
+                        let tabs = workspace
+                            .tabs
+                            .iter()
+                            .map(|tab| tab.read(cx).snapshot(cx).ok_or_else(|| anyhow::anyhow!("tab has no terminal layout")))
+                            .collect::<anyhow::Result<Vec<_>>>()?;
                         Ok(snapshot::WorkspaceSnapshot {
                             name: entry.name.clone(),
                             description: entry.description.clone(),
@@ -4162,15 +4155,8 @@ impl WorkspaceWindow {
                             color: entry.color,
                             icon: entry.icon.clone(),
                             pinned: entry.pinned,
-                            active_pane: workspace
-                                .panes
-                                .iter()
-                                .find(|pane| Some(pane.entity_id()) == entry.last_pane)
-                                .and_then(|pane| layout.pane_index(pane))
-                                .unwrap_or(0),
-                            zoomed_pane: workspace.pane_state.zoomed.and_then(|id| workspace.panes.iter().find(|pane| pane.entity_id() == id))
-                                .and_then(|pane| layout.pane_index(pane)),
-                            layout: Workspace::snapshot_tree(layout, cx),
+                            active_tab: workspace.tabs.active_index(),
+                            tabs,
                         })
                     })
                     .collect::<anyhow::Result<_>>()?,
@@ -4181,7 +4167,7 @@ impl WorkspaceWindow {
         self.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
         let current = window.window_handle();
         let active = cx.active_window();
-        let mut snapshot = snapshot::SessionSnapshot { version: 1, active_window: None, windows: Vec::new() };
+        let mut snapshot = snapshot::SessionSnapshot { version: snapshot::VERSION, active_window: None, windows: Vec::new() };
         for handle in cx.windows() {
             let Some(typed) = handle.downcast::<Self>() else { continue; };
             let saved = if handle == current {
@@ -4265,17 +4251,10 @@ impl WorkspaceWindow {
         self.scroll_to_workspace(index);
         let entry = &self.workspace_state.entries[index];
         window.set_window_title(&format!("{} — rmux", entry.name));
-        let workspace = entry.workspace.read(cx);
-        if let Some(pane) = workspace
-            .panes
-            .iter()
-            .find(|pane| Some(pane.entity_id()) == entry.last_pane)
-            .or_else(|| workspace.panes.first())
-        {
-            pane.read(cx).focus(window, cx);
-            let terminal = pane.read(cx).active_terminal_id();
-            if let Some(terminal) = terminal { self.record_terminal_visit(terminal); }
-        }
+        let workspace_entity = entry.workspace.clone();
+        workspace_entity.update(cx, |ws, cx| ws.focus(window, cx));
+        let terminal = workspace_entity.read(cx).active_tab().and_then(|tab| tab.read(cx).active_terminal_id());
+        if let Some(terminal) = terminal { self.record_terminal_visit(terminal); }
         cx.notify();
     }
 
@@ -4310,9 +4289,7 @@ impl WorkspaceWindow {
         let directory_entry = group.and_then(|group| group.members.first())
             .and_then(|id| self.workspace_state.entries.iter().find(|entry| entry.workspace.entity_id() == *id)).unwrap_or(entry);
         let directory = directory.or_else(|| group.and_then(|group| group.cwd.clone())).or_else(|| {
-            let workspace = directory_entry.workspace.read(cx);
-            workspace.panes.iter().find(|pane| Some(pane.entity_id()) == directory_entry.last_pane)
-                .or_else(|| workspace.panes.first()).and_then(|pane| pane.read(cx).cached_directory(cx))
+            directory_entry.workspace.read(cx).active_tab().and_then(|tab| tab.read(cx).cached_directory(cx))
         }).or_else(|| cx.global::<InitialDirectory>().0.clone());
         let focus = window.focused(cx);
         let settings = cx.global::<Preferences>();
@@ -4394,32 +4371,19 @@ impl WorkspaceWindow {
             .and_then(|anchor| self.workspace_state.entries.iter().find(|entry| entry.workspace.entity_id() == *anchor))
             .or_else(|| self.workspace_state.entries.get(origin_index));
         let directory = directory_override.or_else(|| parent_group.and_then(|(_, member)| self.workspace_state.groups.containing(member)).and_then(|group| group.cwd.clone())).or_else(|| directory_entry.and_then(|entry| {
-            let workspace = entry.workspace.read(cx);
-            workspace.panes.iter().find(|pane| Some(pane.entity_id()) == entry.last_pane)
-                .or_else(|| workspace.panes.first())
-                .and_then(|pane| pane.read(cx).cached_directory(cx))
+            entry.workspace.read(cx).active_tab().and_then(|tab| tab.read(cx).cached_directory(cx))
         }));
         self.rename = None;
         let workspace = cx.new(|cx| {
-            let mut workspace = Workspace {
-                    event_lifetime: cx.global::<events::Journal>().workspace(cx.entity_id()),
-                spawning_split: None,
-                split_launch_canceled: None,
-                pane_subscriptions: Default::default(),
-                split_drag: None,
-                panes: Vec::new(),
-                pane_state: Default::default(),
-                error: None,
-                benchmark: self.benchmark,
-            };
+            let lifetime = cx.global::<events::Journal>().workspace(cx.entity_id());
+            let mut workspace = Workspace::new_empty(lifetime, self.benchmark);
             for _ in 0..panes {
-                workspace.add_seed_at(None, SplitAxis::Columns, false, directory.clone(), focus, prepared.take(), window, cx);
+                workspace.add_initial_seed(directory.clone(), focus, prepared.take(), window, cx);
             }
             workspace
         });
         let closed = Self::observe_workspace(&workspace, window, cx);
         let metadata = Self::observe_metadata(&workspace, window, cx);
-        let last_pane = workspace.read(cx).panes.last().map(Entity::entity_id);
         let origin = self.workspace_state.entries.get(origin_index).map(|entry| entry.workspace.entity_id());
         let placement = placement.unwrap_or(if parent_group.is_some() {
             cx.global::<Preferences>().group_new_workspace_placement
@@ -4432,7 +4396,6 @@ impl WorkspaceWindow {
             color: None,
             icon: None,
             pinned: false,
-            last_pane,
             _closed: closed,
             _metadata: metadata,
         };
@@ -4545,7 +4508,9 @@ impl WorkspaceWindow {
                                 MetadataField::Color => entry.color = color,
                                 MetadataField::Description => entry.description = rmux_core::workspace_lifecycle::normalized_description(text),
                                 MetadataField::Name => {
-                                    if let Some(name) = normalized_workspace_name(text) { entry.name = name; }
+                                    if let Some(name) = normalized_workspace_name(text) {
+                                        entry.name = name;
+                                    }
                                 }
                             }
                         }
@@ -4582,16 +4547,26 @@ impl WorkspaceWindow {
 
     fn accepts_tab_drop(&self, item: &drag_item::DragItem, target: EntityId, cx: &App) -> bool {
         item.scope != target
+            && matches!(item.kind, drag_item::DragKind::Tab | drag_item::DragKind::Pane)
             && self.workspace_state.entries.iter().any(|entry| {
                 entry.workspace.entity_id() == item.scope
-                    && entry.workspace.read(cx).panes.iter().any(|pane| {
-                        pane.entity_id() == item.container
-                            && pane
-                                .read(cx)
-                                .terminals
-                                .iter()
-                                .any(|terminal| terminal.entity_id() == item.item)
-                    })
+                    && match item.kind {
+                        drag_item::DragKind::Tab => entry
+                            .workspace
+                            .read(cx)
+                            .tabs
+                            .iter()
+                            .any(|tab| tab.entity_id() == item.item),
+                        drag_item::DragKind::Pane => entry.workspace.read(cx).tabs.iter().any(|tab| {
+                            tab.entity_id() == item.container
+                                && tab
+                                    .read(cx)
+                                    .terminals
+                                    .iter()
+                                    .any(|terminal| terminal.entity_id() == item.item)
+                        }),
+                        drag_item::DragKind::Workspace => false,
+                    }
             })
     }
     fn drop_workspace(
@@ -4601,10 +4576,28 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if item.container != cx.entity_id() {
+        if item.kind != drag_item::DragKind::Workspace {
             if self.accepts_tab_drop(item, target, cx) {
-                self.transfer_tab(item.scope, item.container, item.item, target, window, cx);
+                match item.kind {
+                    drag_item::DragKind::Tab => {
+                        self.transfer_outer_tab(item.scope, item.item, target, window, cx);
+                    }
+                    drag_item::DragKind::Pane => {
+                        self.transfer_pane_to_workspace(
+                            item.scope,
+                            item.container,
+                            item.item,
+                            target,
+                            window,
+                            cx,
+                        );
+                    }
+                    drag_item::DragKind::Workspace => {}
+                }
             }
+            return;
+        }
+        if item.container != cx.entity_id() {
             return;
         }
         self.remember_focus(window, cx);
@@ -4681,10 +4674,8 @@ impl Render for WorkspaceWindow {
         // Sidebar-only summaries must not scan hidden terminals when the sidebar
         // is closed. A visible sidebar reads each terminal's cached metadata once.
         let shortcut_focus = self.workspace_state.entries.get(self.workspace_state.active).and_then(|entry| {
-            let workspace = entry.workspace.read(cx);
-            let pane = workspace.panes.iter().find(|pane| Some(pane.entity_id()) == entry.last_pane)
-                .or_else(|| workspace.panes.first())?.read(cx);
-            Some(pane.terminals.active()?.read(cx).focus.clone())
+            let tab = entry.workspace.read(cx).active_tab()?.read(cx);
+            Some(tab.active_terminal()?.read(cx).focus.clone())
         });
         let sidebar_shortcuts: [Option<String>; 9] = std::array::from_fn(|index| {
             if !self.sidebar { return None; }
@@ -4702,8 +4693,8 @@ impl Render for WorkspaceWindow {
             for entry in &self.workspace_state.entries {
                 let mut unread = false;
                 let mut preview = None;
-                for pane in &entry.workspace.read(cx).panes {
-                    for terminal in &pane.read(cx).terminals {
+                for tab in entry.workspace.read(cx).tabs.iter() {
+                    for terminal in &tab.read(cx).terminals {
                         let terminal = terminal.read(cx);
                         unread |= terminal.attention.any();
                         workspace_statuses.entry(entry.workspace.entity_id())
@@ -4834,10 +4825,7 @@ impl Render for WorkspaceWindow {
                 if this.automation_available(cx).is_err() || this.command_launching { return; }
                 let focus = window.focused(cx);
                 let destination = this.workspace_state.entries.get(this.workspace_state.active).and_then(|entry| {
-                    let workspace = entry.workspace.read(cx);
-                    let pane = workspace.panes.iter().find(|pane| Some(pane.entity_id()) == entry.last_pane)
-                        .or_else(|| workspace.panes.first())?.read(cx);
-                    pane.ssh_destination(cx)
+                    entry.workspace.read(cx).active_tab()?.read(cx).ssh_destination(cx)
                 }).unwrap_or_default();
                 let palette = cx.new(|cx| command_palette::CommandPalette::ssh_connection(&destination, window, cx));
                 this.install_palette(palette, focus, window, cx);
@@ -4988,14 +4976,14 @@ impl Render for WorkspaceWindow {
                                         .when(compact, |row| row.py(px(1.)).px_2())
                                         .when(group.is_some() && header.is_none(), |row| row.ml(px(20.)))
                                         .when(self.rename.is_none(), |row| row
-                                            .on_drag(drag_item::DragItem { scope: container, container, item: target, label: entry.name.clone().into() }, |item, _, _, cx| drag_item::begin(item, false, cx))
+                                            .on_drag(drag_item::DragItem { kind: drag_item::DragKind::Workspace, scope: container, container, item: target, label: entry.name.clone().into() }, |item, _, _, cx| drag_item::begin(item, cx))
                                             .can_drop(move |item, _, cx| item.downcast_ref::<drag_item::DragItem>().is_some_and(|item| drop_owner.upgrade().is_some_and(|owner| {
                                                 let owner = owner.read(cx);
-                                                if item.container == container { owner.workspace_state.can_drop_workspace(item.item, target, |entry| (entry.workspace.entity_id(), entry.pinned)) }
+                                                if item.kind == drag_item::DragKind::Workspace && item.container == container { owner.workspace_state.can_drop_workspace(item.item, target, |entry| (entry.workspace.entity_id(), entry.pinned)) }
                                                 else { owner.accepts_tab_drop(item, target, cx) }
                                             })))
                                             .drag_over(move |style, item: &drag_item::DragItem, _, cx| {
-                                                if item.container == container || hover_owner.upgrade().is_some_and(|owner| owner.read(cx).accepts_tab_drop(item, target, cx)) { style.bg(crate::chrome_style::selected()) } else { style }
+                                                if (item.kind == drag_item::DragKind::Workspace && item.container == container) || hover_owner.upgrade().is_some_and(|owner| owner.read(cx).accepts_tab_drop(item, target, cx)) { style.bg(crate::chrome_style::selected()) } else { style }
                                             })
                                             .on_drop(cx.listener(move |this, item: &drag_item::DragItem, window, cx| this.drop_workspace(item, target, window, cx))))
                                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {

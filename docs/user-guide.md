@@ -36,8 +36,9 @@ pin it, or close it. **Show Workspace Actions** opens the active workspace menu
 from the command palette. Use arrow keys to move, type to find an action,
 **Enter** to run it, or **Esc** to return to the terminal.
 
-Double-click a tab to zoom its pane within the window; double-click again to restore the split layout. Right-click a tab to rename, move, or close tabs. **Shift+F10** opens the active
-tab's menu. Right-click terminal output for copy, paste, selection, find, and
+Right-click a tab to split, rename, move, or close tabs. **Shift+F10** opens the active
+tab's menu. When a tab is split into multiple panes, each split shows a slim header bar
+that you can double-click to zoom or drag to rearrange splits and tabs. Right-click terminal output for copy, paste, selection, find, split, and
 scrollback actions. These menus are also available through **Show Tab Actions**
 and **Terminal Actions** in the command palette.
 
@@ -104,9 +105,10 @@ Using mise? See [Install with mise](install-with-mise.md), including archive sel
 3. Split the terminal to keep a shell, development server, or coding agent visible.
 4. Open the command palette when you need an action you don’t remember.
 
-A **workspace** is a project-sized collection of panes. A **pane** occupies part
-of the window and can contain multiple terminal **tabs**. Switching between them
-keeps the terminal processes running.
+A **workspace** is a project-sized collection of **tabs** along a single top tab
+bar. Each tab holds one terminal by default and can be subdivided into **split
+panes**—each split is an individual terminal without nested tab bars. Switching
+between tabs or workspaces keeps all terminal processes running.
 
 ## Everyday shortcuts
 
@@ -123,7 +125,7 @@ It excludes unbound commands and does not list every text-editing key.
 | Focus a neighboring pane | Cmd+Ctrl+Arrow | Alt+Shift+Arrow |
 | Find in the current terminal | Cmd+F | Ctrl+Shift+F |
 | Paste | Cmd+V | Ctrl+Shift+V |
-| Close the current tab | Cmd+W | Ctrl+Shift+W |
+| Close the focused terminal / split | Cmd+W | Ctrl+Shift+W |
 | Rename the workspace | Cmd+Shift+R | Ctrl+Shift+R |
 | Open Settings | Cmd+, | Ctrl+, |
 
@@ -137,13 +139,11 @@ Use the sidebar to switch workspaces. Pin frequently used ones, add a color or
 description, and organize related workspaces into groups.
 
 - **Resize a split:** drag its divider. Double-click to balance adjacent panes.
-- **Focus one pane:** use **Zoom Pane**, then toggle it again to return to the layout.
+- **Focus one pane:** use **Toggle Pane Zoom** (or double-click a split pane's slim header), then toggle it again to return to the layout.
 - **Find a tab:** open **Choose Terminal Tab** and search its title or directory.
-- **Reorder tabs:** drag onto a tab to insert before it, or into empty tab-strip
-  space to move to the end. In the browser demo, you can also drag a tab to
-  another pane in the same workspace; an emptied source pane closes.
-- **Move work:** use the palette’s move, detach, join, or merge actions.
-  You can also drag a terminal tab onto another workspace in the sidebar,
+- **Reorder and merge tabs or splits:** drag a tab along the workspace tab bar to reorder it, or onto the outer edge of another tab's terminal to merge it as a split. When a tab has two or more splits, drag a split pane's slim header onto another split's edge to re-split, onto its center to swap, or up into the workspace tab bar to break it out into its own tab.
+- **Move work:** use **File → Split Right / Split Below**, right-click menus, or the palette’s move, detach, **Move Split to New Tab**, or merge actions.
+  You can also drag a tab or a split pane header onto another workspace in the sidebar,
   including in the browser demo. The terminal keeps its contents.
 - **Resize the sidebar:** drag its right edge; double-click to restore its width.
 - **Arrange sidebar rows:** drag a workspace onto another row to reorder it,

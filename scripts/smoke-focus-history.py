@@ -13,16 +13,19 @@ with tempfile.TemporaryDirectory(prefix='rmux-focus-history-') as directory:
     root = Path(directory)
     config = root / 'config.json'
     config.write_text(json.dumps({'confirm_close': 'never'}))
-    def pane(*names):
-        return {'kind': 'pane', 'active_tab': 0,
-                'tabs': [{'label': name, 'directory': directory} for name in names]}
+    def leaf(name):
+        return {'kind': 'pane', 'label': name, 'directory': directory}
+    def outer_tab(layout):
+        return {'active_pane': 0, 'layout': layout}
     layout = root / 'layout.json'
-    layout.write_text(json.dumps({'version': 1, 'sidebar': True, 'active_workspace': 0,
+    layout.write_text(json.dumps({'version': 2, 'sidebar': True, 'active_workspace': 0,
         'workspaces': [
-            {'name': 'First', 'active_pane': 0, 'layout': {
-                'kind': 'split', 'axis': 'Columns', 'weights': [1, 1],
-                'children': [pane('a', 'b'), pane('c')]}},
-            {'name': 'Second', 'active_pane': 0, 'layout': pane('d')},
+            {'name': 'First', 'active_tab': 0, 'tabs': [
+                outer_tab({'kind': 'split', 'axis': 'Columns', 'weights': [1, 1],
+                           'children': [leaf('a'), leaf('b')]}),
+                outer_tab(leaf('c')),
+            ]},
+            {'name': 'Second', 'active_tab': 0, 'tabs': [outer_tab(leaf('d'))]},
         ]}))
     endpoint = root / 'rpc/rpc.sock'
     env = {k: v for k, v in os.environ.items() if not k.startswith('RMUX_')}

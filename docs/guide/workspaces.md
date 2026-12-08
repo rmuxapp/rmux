@@ -7,7 +7,7 @@
 - [Merge workspaces](#merge-workspaces)
 - [Move a workspace to another window](#move-a-workspace-to-another-window)
 - [Git branch labels](#git-branch-labels)
-- [Layout actions and pane joining](#layout-actions-and-pane-joining)
+- [Layout actions and moving splits](#layout-actions-and-moving-splits)
 - [Workspace groups](#workspace-groups)
 - [Move to the next window](#move-to-the-next-window)
 - [Resize the sidebar](#resize-the-sidebar)
@@ -85,11 +85,20 @@ Repeated shell directory reports refresh Git even when the path stays unchanged;
 the included zsh integration reports its directory at each prompt. `surface.list`
 exposes the cached value as `git_branch` (null when unavailable).
 
-## Layout actions and pane joining
+## Layout actions and moving splits
+
+Each workspace has a single outer tab bar at the top (**Cmd+T**). Each tab owns a
+split tree of individual terminals (**Cmd+D** / **Cmd+Shift+D**, also available in
+**File → Split Right / Split Below**, the tab context menu, and the terminal
+right-click menu). Splits never contain nested tab bars: a tab with a single
+terminal hides per-pane chrome, while a tab with two or more splits displays a
+slim 24px header bar above each split pane for focus, status badges, double-click
+zoom, terminal actions (`⋯`), closing that split (`×`), and drag-and-drop.
 
 Layout and workspace editing also support these action names:
-`equalize_panes`, `swap_pane_next`, `break_tab_right`, `break_tab_down`, `break_tab_left`, `break_tab_up`,
-`join_pane_next`, `move_tab_next_workspace`, `detach_tab`, `detach_workspace`,
+`equalize_panes`, `swap_pane_next`, `move_pane_to_new_tab` (alias `break_pane`),
+`break_tab_right`, `break_tab_down`, `break_tab_left`, `break_tab_up`,
+`move_tab_next_workspace`, `detach_tab`, `detach_workspace`,
 `move_workspace_next_window`, `move_workspace_window_picker`, `rename_tab`, `rename_workspace`,
 `toggle_workspace_pin`, `edit_workspace_description`, `edit_workspace_icon`,
 and `edit_workspace_color`. These reuse menu handlers, preserving live terminal
@@ -99,7 +108,7 @@ default bindings; choose keys in your configuration. For example:
 ```json
 {"keybindings":[
   {"key":"ctrl-k ctrl-e","action":"equalize_panes"},
-  {"key":"ctrl-k ctrl-j","action":"join_pane_next"},
+  {"key":"ctrl-k ctrl-b","action":"move_pane_to_new_tab"},
   {"key":"ctrl-k ctrl-d","action":"detach_tab"}
 ]}
 ```
@@ -107,20 +116,17 @@ default bindings; choose keys in your configuration. For example:
 Directional swaps are available as **Swap Pane Left/Right/Up/Down** in the View
 menu and command palette, or through `swap_pane_left`, `swap_pane_right`,
 `swap_pane_up`, and `swap_pane_down` custom bindings. They choose the neighboring
-pane using the same geometry as directional focus, exchange entire panes
-(including all tabs), and retain focus on the moved terminal. Split proportions
-stay fixed. At a layout edge, or while zoomed, they do nothing. No default keys
-are assigned.
+split pane within the current tab using the same geometry as directional focus,
+exchange the two terminals, and retain focus on the moved terminal. Split
+proportions stay fixed. At a layout edge, or while zoomed, they do nothing. No
+default keys are assigned.
 
-**Join Pane Left/Right/Up/Down** moves all tabs from the focused pane into the
-neighbor in that direction, then removes the empty split. Existing destination
-tabs come first, followed by source tabs in their original order; the source's
-active terminal stays selected. Other tabs retain their unread state. The
-custom actions are `join_pane_left`, `join_pane_right`, `join_pane_up`, and
-`join_pane_down`. These do nothing at a layout edge and have no default keybindings.
-All join actions require an unzoomed, idle layout. Pending tab creation, pane
-editors, close prompts or terminal overlays in either pane prevent the join;
-an explanation appears without moving any tabs.
+**Move Split to New Tab** (`move_pane_to_new_tab`) detaches the focused split
+terminal out of a multi-split tab and inserts it as a new outer tab right beside
+the current tab, collapsing the vacated split. You can also drag any split pane's
+slim header directly into the workspace tab bar to break it out at a chosen tab
+position, onto another split's center to swap, or onto another split's outer
+quarter edge to re-split.
 
 ## Workspace groups
 
@@ -195,9 +201,10 @@ results at a time. Hover over a truncated command title to read it in full.
 
 ## Drag a tab between workspaces
 
-Drag a terminal tab onto another sidebar workspace to move that specific tab into
-the destination's remembered pane. Valid rows highlight during the drag; the
-destination becomes active after dropping. Cross-window tab drops are not supported.
+Drag an outer tab—or an individual split pane's slim header—onto another sidebar
+workspace to move it into that workspace as a tab (moving an outer tab preserves
+all of its splits). Valid rows highlight during the drag; the destination becomes
+active after dropping. Cross-window tab drops are not supported.
 
 ## Detach, transfer and equalize
 
@@ -282,15 +289,12 @@ terminal to the next workspace's remembered pane, wrapping at the end. Its sessi
 stays alive and the destination becomes active. Empty source panes/workspaces
 collapse; with only one workspace, the action does nothing.
 
-View → Move Panes and Tabs → Join Pane into Next (also in the command palette) appends the focused
-pane's tabs to the next pane in layout order, preserves their order and active
-terminal, then collapses the empty split. The last pane wraps to the first;
-a single pane is unchanged. Like directional joins, it requires an unzoomed,
-idle layout; finish pending tab creation/editing in both panes and retry.
-View → Move Panes and Tabs → Move Tab to Split Left / Right / Above / Below (also in the command palette) moves the
-active tab into a new adjacent pane without starting a new shell. It requires at
-least two tabs in the source pane and focuses the moved tab. A single-tab pane
-is unchanged.
+View → Move Panes and Tabs → Move Split to New Tab (also in the command palette) detaches the focused
+split terminal from a multi-split tab into a new outer workspace tab without
+restarting its shell. A single-terminal tab is unchanged.
+View → Move Panes and Tabs → Move Tab to Split Left / Right / Above / Below (also in the command palette) merges the
+active outer tab's layout into the adjacent workspace tab as a split without starting a new shell. You can also drag an outer tab onto the outer quarter edge of another tab's terminal to merge it on that side. It requires at
+least two tabs in the workspace and focuses the moved terminal.
 
 Tab-to-split moves, tab drags between panes and transfers between workspaces in
 the same window require pending splits/resizes and tab creation to finish.
@@ -386,16 +390,15 @@ different terminal after going back clears the forward path. These actions are
 unbound by default; custom shortcuts use `focus_back` and `focus_forward`.
 **Last Terminal** remains a separate toggle between recent terminals.
 
-Cmd+T creates a tab in the focused pane; Cmd+Shift+[ / ] switches tabs.
-Starting with the next release, Cmd+[ / ] cycles split panes on macOS.
-Ctrl+Tab / Ctrl+Shift+Tab also cycles panes. Pane and tab navigation appear
+Cmd+T creates a new outer tab in the current workspace; Cmd+Shift+[ / ] switches tabs.
+Cmd+[ / ] and Ctrl+Tab / Ctrl+Shift+Tab cycle split panes within the active tab. Pane and tab navigation appear
 in the application menu, and their actions can be rebound in settings.
 Terminal tabs can have their own colors: right-click → **Set Tab Color…**,
 choose a preset or enter `#RRGGBB`, and press Enter or Save. None (or an empty
 value) resets the color; Escape cancels. Tab colors persist in saved layouts and
-remain attached to the terminal when it is moved.
+remain attached to the tab when it is moved.
 
-Right-click a tab to select it and open a menu with Rename, Copy/Reveal Working
+Right-click a tab to select it and open a menu with New Tab, Split Right, Split Below, Rename, Copy/Reveal Working
 Directory, Move Tab Left/Right, Set Tab Color,
 Close, Close Other Tabs and Close Tabs to the Right. Arrow keys navigate, Enter/Space activates,
 and Escape returns to the terminal. Clicking outside or moving focus dismisses
@@ -431,11 +434,13 @@ The palette also offers Select Tab 1–9, Next Tab and Previous Tab.
 Double-click a tab to rename it, hover its title to read the full label, or
 middle-click to close it using the configured close-confirmation policy.
 
-## Close tabs
+## Close terminals and tabs
 
-Cmd+W closes the active tab (Ctrl+Shift+W on Linux/Windows). Closing its last tab
-removes the pane. Ctrl+Tab and Ctrl+Shift+Tab cycle pane focus. Closing the last
-pane removes its workspace; closing the last workspace closes the window.
+Cmd+W closes the focused terminal (Ctrl+Shift+W on Linux/Windows): in a split tab,
+it closes only the focused split pane; when only one terminal remains in the tab,
+closing it removes the tab. Clicking `×` or middle-clicking an outer tab closes
+that entire tab (all of its splits). Ctrl+Tab and Ctrl+Shift+Tab cycle split pane focus. Closing the last
+tab removes its workspace; closing the last workspace closes the window.
 File → Close Workspace (also in the command palette) closes the active workspace
 and its terminal sessions together, then selects a remaining workspace.
 
