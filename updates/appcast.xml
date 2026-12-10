@@ -3,33 +3,21 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.30</title>
-            <pubDate>Tue, 08 Dec 2026 04:43:52 +0000</pubDate>
+            <title>0.1.31</title>
+            <pubDate>Thu, 10 Dec 2026 21:38:55 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.30</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.30</sparkle:version>
-            <sparkle:shortVersionString>0.1.30</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.31</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.31</sparkle:version>
+            <sparkle:shortVersionString>0.1.31</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.30
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.31
 
-Outer workspace tabs that contain split terminal panes, without nested tab bars inside splits.
+Choose **Open Folder…** from the File menu or command palette to open a project. The workspace takes the folder’s name and its terminal starts in that directory. Opening the folder again focuses the existing workspace, even if you’ve renamed it.
 
-- Each workspace now has a single outer tab bar at the top (**Cmd+T**); each tab holds a split layout of individual terminals (**Cmd+D** / **Cmd+Shift+D**) rather than nesting tab strips inside split panes. Single-terminal tabs hide per-pane chrome, while tabs with two or more splits show a slim per-split header bar with status badges, double-click zoom, terminal actions, close, and drag handle. (**Cmd+W** closes the focused split terminal, or the tab when one terminal remains.) ([#21](https://github.com/rmuxapp/rmux/issues/21))
-- Drag an outer tab along the workspace tab bar to reorder it, onto the outer edge of another tab's terminal to merge it as a split, or onto a sidebar workspace. Drag a split pane's slim header onto another split's edge to re-split, onto its center to swap, into the workspace tab bar to break it into a new tab (**Move Split to New Tab**), or onto a sidebar workspace.
-- Added **Split Right** and **Split Below** to the macOS **File** menu, the tab right-click menu, and the terminal right-click menu.
-- Saved layouts and recovery sessions now use `version: 2`; existing `version: 1` layout and session files convert automatically when opened or restored.
-- The browser demo uses the same outer-tab and split-pane model.
-
-## Downloads
-
-Signed and notarized macOS Apple Silicon DMG and ZIP, Linux x86-64 tarball, and Windows x86-64 ZIP. macOS updates use Sparkle. All release builds run on GitHub.
-
-Validation: workspace unit tests, debug build, Linux ARM64 cross-check, WASM browser demo check, and live RPC, session-restore, focus-history, and Unix-socket smoke checks passed. Native Windows runtime validation remains deferred.
-
-[User guide](https://github.com/rmuxapp/rmux/blob/main/docs/user-guide.md) · [Website](https://rmux.app)
+Press **Cmd+O** on macOS or **Ctrl+Shift+O** on Linux and Windows to open the folder chooser directly.
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.30/rmux-0.1.30-macos-arm64.zip" length="9127987" type="application/octet-stream" sparkle:edSignature="Jwldgve/4TjNRfCeX4l93c5VqqNBuXIXuL16llyC7/RAuq9hLyG0EZOiUkQOY+snEZaQJnRmzn6wqBXXo1dXCw=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.31/rmux-0.1.31-macos-arm64.zip" length="9130320" type="application/octet-stream" sparkle:edSignature="FmHEKSofN+Zqms8CqLgWv4919Hw5UyN0V1oJVdBc6gxKyRhofKOUzutoydSJ7fz1q+CnOMusOBm58J1uhh5dCQ=="/>
         </item>
     </channel>
 </rss>
