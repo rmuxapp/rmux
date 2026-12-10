@@ -135,7 +135,7 @@ commands! {
     CancelFileLoading => "Cancel File / SSH Host Loading",
     ShowTerminalSearch => "Search Terminal Output…",
     ShowSshHosts => "SSH Hosts…",
-    OpenFolderBrowser => "Open Folder…",
+    OpenFolder => "Open Folder…",
     ShowFontPicker => "Choose Terminal Font…",
     ShowDefaultFontPicker => "Choose Default Font…",
     UseConfiguredFont => "Use Configured Font",

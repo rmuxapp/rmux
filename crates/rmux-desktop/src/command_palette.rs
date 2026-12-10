@@ -577,6 +577,7 @@ impl CommandPalette {
             };
         }
         command!(NewWorkspace);
+        command!(OpenFolder);
         command!(NewTab);
         command!(CopySelection);
         command!(Paste);
@@ -707,7 +708,6 @@ impl CommandPalette {
         if pending.file_loading { command!(CancelFileLoading); }
         command!(ShowTerminalSearch);
         command!(ShowSshHosts);
-        command!(OpenFolderBrowser);
         command!(ShowFontPicker);
         command!(ShowDefaultFontPicker);
         command!(UseConfiguredFont);
@@ -901,8 +901,8 @@ impl CommandPalette {
         if forward { commands.push(Command { title: "Forward · Next folder".into(), subtitle: None, shortcut: None,
             target: PaletteEvent::Run(Box::new(FileBrowserForward)) }); }
 
-        commands.push(Command { title: "Open Folder…".into(), subtitle: Some("Choose a local folder".into()), shortcut: None,
-            target: PaletteEvent::Run(Box::new(OpenFolderBrowser)) });
+        commands.push(Command { title: rmux_core::commands::CommandId::OpenFolder.title().into(), subtitle: Some("Open a project workspace".into()), shortcut: None,
+            target: PaletteEvent::Run(Box::new(OpenFolder)) });
         commands.push(Command { title: "Go to Directory…".into(), subtitle: Some(listing.path.display().to_string()), shortcut: None,
             target: PaletteEvent::Run(Box::new(EnterDirectory { path: listing.path.clone() })) });
         commands.push(Command { title: "New Workspace Here".into(), subtitle: Some(listing.path.display().to_string()), shortcut: None,
@@ -934,8 +934,8 @@ impl CommandPalette {
     pub fn file_error(path: std::path::PathBuf, error: String, directory: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let location: SharedString = path.display().to_string().into();
         let mut commands = Vec::new();
-        commands.push(Command { title: "Open Folder…".into(), subtitle: Some("Choose a different local folder".into()), shortcut: None,
-            target: PaletteEvent::Run(Box::new(OpenFolderBrowser)) });
+        commands.push(Command { title: rmux_core::commands::CommandId::OpenFolder.title().into(), subtitle: Some("Open a project workspace".into()), shortcut: None,
+            target: PaletteEvent::Run(Box::new(OpenFolder)) });
         commands.push(Command { title: "Go to Directory…".into(), subtitle: None, shortcut: None,
             target: PaletteEvent::Run(Box::new(EnterDirectory { path: path.parent().unwrap_or(&path).to_owned() })) });
         if let Some(parent) = path.parent() {

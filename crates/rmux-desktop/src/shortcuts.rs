@@ -144,7 +144,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "search_terminal_output" => Box::new(ShowTerminalSearch),
         "connect_ssh" => Box::new(ShowSshConnection),
         "ssh_hosts" => Box::new(ShowSshHosts),
-        "open_folder" => Box::new(OpenFolderBrowser),
+        "open_folder" | "open_project_folder" => Box::new(OpenFolder),
         "preview_back" => Box::new(PreviewBack), "preview_forward" => Box::new(PreviewForward),
         "file_back" => Box::new(FileBrowserBack), "file_forward" => Box::new(FileBrowserForward),
         "choose_font" => Box::new(ShowFontPicker),

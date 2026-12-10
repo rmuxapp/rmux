@@ -3368,12 +3368,36 @@ impl WorkspaceWindow {
         }));
         cx.notify();
     }
-    fn choose_local_path(&mut self, directory: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_project_folder(&mut self, cx: &mut Context<Self>) {
+        if self.automation_available(cx).is_err() { return; }
+        let Some(permit) = cx.global::<PromptGate>().acquire() else { return; };
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false, directories: true, multiple: false, prompt: Some("Open Folder".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let selection = picker.await;
+            drop(permit);
+            let result: anyhow::Result<()> = async {
+                let Some(path) = selection??.and_then(|paths| paths.into_iter().next()) else { return Ok(()); };
+                let project = cx.background_executor().spawn(async move { open_project::project_from_path(&path) }).await?;
+                automation::open_workspace(&project, cx).await.map_err(|error| anyhow::anyhow!(error.message))?;
+                Ok(())
+            }.await;
+            if let Err(error) = result {
+                let _ = entity.update(cx, |this, cx| {
+                    this.notice = Some(format!("Could not open project: {error:#}"));
+                    cx.notify();
+                });
+            }
+        }).detach();
+    }
+
+    fn choose_preview_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_browser_job.is_some() || self.automation_available(cx).is_err() { return; }
         let Some(permit) = cx.global::<PromptGate>().acquire() else { return; };
         let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: !directory, directories: directory, multiple: false,
-            prompt: Some(if directory { "Browse Folder" } else { "Preview Text File" }.into()),
+            files: true, directories: false, multiple: false,
+            prompt: Some("Preview Text File".into()),
         });
         cx.spawn_in(window, async move |entity, cx| {
             let result: anyhow::Result<Option<std::path::PathBuf>> = async {
@@ -3382,14 +3406,10 @@ impl WorkspaceWindow {
             drop(permit);
             let _ = cx.update(|window, cx| entity.update(cx, |this, cx| {
                 match result {
-                    Ok(Some(path)) => {
-                        if directory { this.browse_directory(path, window, cx); }
-                        else { this.preview_local_file(path, window, cx); }
-                    },
+                    Ok(Some(path)) => this.preview_local_file(path, window, cx),
                     Ok(None) => {},
                     Err(error) => {
-                        let kind = if directory { "folder" } else { "preview file" };
-                        this.notice = Some(format!("Choose {kind}: {error:#}")); cx.notify();
+                        this.notice = Some(format!("Choose preview file: {error:#}")); cx.notify();
                     },
                 }
             }));
@@ -4814,7 +4834,7 @@ impl Render for WorkspaceWindow {
             .on_action(cx.listener(|this, action: &PreviewMarkdownFile, window, cx| this.preview_file_kind(action.path.clone(), false, true, window, cx)))
             .on_action(cx.listener(|this, action: &PreviewHexFile, window, cx| this.preview_file_mode(action.path.clone(), true, window, cx)))
             .on_action(cx.listener(|this, action: &PreviewLocalFile, window, cx| this.preview_local_file(action.path.clone(), window, cx)))
-            .on_action(cx.listener(|this, _: &OpenTextPreview, window, cx| this.choose_local_path(false, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTextPreview, window, cx| this.choose_preview_file(window, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminalSearch, window, cx| {
                 if this.automation_available(cx).is_err() || this.terminal_search_job.is_some() { return; }
                 let focus = window.focused(cx);
@@ -4840,7 +4860,7 @@ impl Render for WorkspaceWindow {
             .on_action(cx.listener(|this, action: &SearchTerminalOutput, window, cx| this.search_terminal_output(action.query.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &FileBrowserBack, window, cx| this.browse_history(false, window, cx)))
             .on_action(cx.listener(|this, _: &FileBrowserForward, window, cx| this.browse_history(true, window, cx)))
-            .on_action(cx.listener(|this, _: &OpenFolderBrowser, window, cx| this.choose_local_path(true, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.choose_project_folder(cx)))
             .on_action(cx.listener(|this, action: &RevealLocalPath, _, cx| {
                 if this.automation_available(cx).is_ok() && action.path.is_absolute() {
                     if cfg!(target_os = "macos") && action.path.to_str().is_none() {

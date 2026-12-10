@@ -571,7 +571,7 @@ actions!(
         SwitchPreviewMode,
         ToggleMarkdownPreview,
         EditSelectedFile,
-        OpenFolderBrowser,
+        OpenFolder,
         NewBrowserWindow,
         FileBrowserBack,
         PreviewBack,
@@ -5768,6 +5768,7 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-p", ShowCommandPalette, None),
+                KeyBinding::new("cmd-o", OpenFolder, None),
                 KeyBinding::new("cmd-shift-f", ShowTerminalSearch, None),
                 KeyBinding::new("cmd-shift-n", NewWindow, None),
                 KeyBinding::new("cmd-shift-w", CloseWindow, None),
@@ -5804,6 +5805,7 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-q", Quit, None),
                 KeyBinding::new("ctrl-shift-p", ShowCommandPalette, None),
+                KeyBinding::new("ctrl-shift-o", OpenFolder, None),
                 KeyBinding::new("ctrl-alt-shift-f", ShowTerminalSearch, None),
                 KeyBinding::new("ctrl-alt-n", NewWindow, None),
                 KeyBinding::new("ctrl-alt-w", CloseWindow, None),
@@ -5923,6 +5925,7 @@ fn main() {
                 name: "File".into(),
                 items: vec![
                     MenuItem::action("New Window", NewWindow),
+                    MenuItem::action("Open Folder…", OpenFolder),
                     #[cfg(all(target_os = "macos", feature = "browser"))]
                     MenuItem::action("New Browser Window (Experimental)", NewBrowserWindow),
                     MenuItem::action("Run Configured Command…", ShowCustomCommandPicker),
@@ -5980,7 +5983,6 @@ fn main() {
                         items: vec![
                             MenuItem::action("Open Text Preview…", OpenTextPreview),
                             MenuItem::action("Cancel File / SSH Host Loading", CancelFileLoading),
-                            MenuItem::action("Open Folder…", OpenFolderBrowser),
                         ],
                     }),
                     MenuItem::submenu(Menu {

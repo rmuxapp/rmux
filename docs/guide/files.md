@@ -4,10 +4,20 @@
 
 ## On this page
 
+- [Open a project folder](#open-a-project-folder)
 - [Browse a terminal directory](#browse-a-terminal-directory)
 - [Read Markdown](#read-markdown)
 - [Open an external editor](#open-an-external-editor)
 - [Preview limits and background loading](#preview-limits-and-background-loading)
+
+## Open a project folder
+
+Press **Cmd+O** on macOS or **Ctrl+Shift+O** on Linux and Windows, then choose a
+folder. rmux opens a workspace named after the folder and starts its terminal
+there. Choosing the same folder again focuses its existing workspace.
+
+**Open Folder…** in the File menu, command palette, and directory browser uses
+the same chooser. For a custom shortcut, use the `open_folder` action.
 
 ## Browse a terminal directory
 
@@ -40,10 +50,6 @@ hex mode, and Preview as Text switches back. Hex previews are read-only, capped 
 1,024 rows, and share the regular-file/symlink checks, worker limit and cancellation
 used by text previews.
 
-**File → Files → Open Folder…**, the command palette, or the `open_folder` custom action
-opens the native folder chooser. This works without a terminal working directory
-and loads the selected folder asynchronously. Open Folder is also available in
-the directory browser and its error view. Canceling leaves the workspace unchanged.
 You can also use **File → Files → Open Text Preview…** or the palette (custom action
 `open_text_preview`) to choose a single file with the system file picker.
 Canceling the picker makes no change; selected files use the same bounded,

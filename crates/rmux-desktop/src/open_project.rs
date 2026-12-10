@@ -12,6 +12,10 @@ pub(super) fn matches_legacy_workspace(name: &str, launch_directory: Option<&std
 fn project(uri: &str) -> anyhow::Result<automation::WorkspaceCreate> {
     let path = terminal_link::local_file(uri, false)
         .ok_or_else(|| anyhow::anyhow!("Open a local folder in rmux"))?;
+    project_from_path(&path)
+}
+
+pub(super) fn project_from_path(path: &std::path::Path) -> anyhow::Result<automation::WorkspaceCreate> {
     anyhow::ensure!(path.is_dir(), "The opened item is not a directory: {}", path.display());
     let path = path.canonicalize()?;
     let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("Project");
