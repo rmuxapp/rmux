@@ -28,8 +28,19 @@ and scripting instructions have their own pages.
 
 ## Try the browser demo
 
-Open [rmux.app](https://rmux.app) to try workspaces, tabs, split panes, and terminal
-search without installing the app. Sessions use bundled sample commands:
+Open [rmux.app](https://rmux.app/#demo) to try Mission Control without installing
+the app. Choose **2 waiting**, open **Checkout** and click **Approve tests**.
+Switch to **Agents** to see the completed test run. Open the remaining question
+and type `python` or `typescript` followed by Enter. The agent conversations,
+test results and progress percentages are simulated.
+
+Switch between **Map**, **Rows** and **Focus** with **1**, **2** and **3**.
+Click a terminal to open it, or search for a tab or split by name and press
+**Enter**. Try renaming a terminal from its right-click menu, then find it
+again in Mission Control. Browser shortcuts can be reserved by the browser
+or operating system. Use the on-screen controls in that case.
+
+Sessions use bundled sample commands:
 `help`, `ls`, `logs`, `clear`, and `echo <text>`. They cannot access your files or
 run programs on your computer. Refreshing the page starts fresh.
 

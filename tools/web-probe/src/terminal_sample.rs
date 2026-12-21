@@ -14,6 +14,7 @@ pub(crate) struct TerminalSample {
     find_history: rmux_core::search_state::QueryHistory,
     last_find_query: String,
     frame: Frame,
+    preview: Vec<String>,
     frame_released: bool,
     font_revision: u64,
     measured_cells: Option<CellMetrics>,
@@ -38,6 +39,29 @@ impl EventEmitter<SearchChanged> for TerminalSample {}
 impl TerminalSample {
     pub fn directory(&self) -> &str { self.session.directory() }
 
+    pub fn seed(&mut self, task: Option<rmux_core::sample_session::DemoTask>, output: &str) {
+        self.session.task = task;
+        self.engine.write(&format!("\x1b[2J\x1b[H{}\r\n$ ",output.replace('\n',"\r\n")));
+        self.refresh_frame();
+    }
+    pub fn task(&self) -> Option<rmux_core::sample_session::DemoTask> { self.session.task }
+    pub fn preview(&self) -> Vec<String> {
+        if self.frame_released { return self.preview.clone(); }
+        let mut lines: Vec<_> = self.frame.rows.iter().rev().filter_map(|row| {
+            let mut line=String::new();
+            let mut column=0;
+            for cell in row.iter().take(120) {
+                if cell.hidden {continue;}
+                for _ in column..cell.column.min(120) { line.push(' '); }
+                line.push_str(&cell.text);
+                column=cell.column.saturating_add(cell.width.into());
+            }
+            let line=line.trim_end();
+            (!line.is_empty()).then(||line.to_owned())
+        }).take(12).collect();
+        lines.reverse();
+        lines
+    }
     fn refresh_frame(&mut self) {
         self.frame = self.engine.frame((!self.frame_released).then_some(&self.frame));
         self.frame_released = false;
@@ -113,6 +137,7 @@ impl TerminalSample {
         self.scrollbar_drag = None;
         self.engine.focus(false);
         self.release_pressed(cx);
+        if !self.frame_released { self.preview = self.preview(); }
         self.engine.release_render_state();
         row_cache::release_frame_cells(&mut self.frame);
         self.frame_released = true;
@@ -134,7 +159,7 @@ impl TerminalSample {
         let engine = TerminalEngine::new(52, 16);
         engine.write("\x1b[?2027hrmux shared renderer\r\n\x1b[32mLive Ghostty parser\x1b[0m\r\nSample session: help, clear, ls\r\n$ ");
         let frame = engine.frame(None);
-        Self { menu: None, menu_blur: None, clipboard_read: None, engine, custom_title: None, find: None, find_history: Default::default(), last_find_query: String::new(), frame, frame_released: false, font_revision: 0, measured_cells: None, font_size: CellMetrics::new(font_size).font_size, rows: Default::default(), cursor_cache: Default::default(), focus, session: rmux_core::sample_session::SampleSession::in_directory(directory), input_error: None, pressed_keys: Default::default(), composition: Default::default(), cursor_bounds: Default::default(), selection_geometry: None, selecting: false, scroll_remainder: 0., selection_pointer: None, selection_scroll: None, scrollbar_drag: None }
+        Self { preview: Vec::new(), menu: None, menu_blur: None, clipboard_read: None, engine, custom_title: None, find: None, find_history: Default::default(), last_find_query: String::new(), frame, frame_released: false, font_revision: 0, measured_cells: None, font_size: CellMetrics::new(font_size).font_size, rows: Default::default(), cursor_cache: Default::default(), focus, session: rmux_core::sample_session::SampleSession::in_directory(directory), input_error: None, pressed_keys: Default::default(), composition: Default::default(), cursor_bounds: Default::default(), selection_geometry: None, selecting: false, scroll_remainder: 0., selection_pointer: None, selection_scroll: None, scrollbar_drag: None }
     }
     fn select(&mut self, action: &str, position: Point<Pixels>, rectangle: bool, clicks: usize, cx: &mut Context<Self>) {
         let Some((bounds,cells)) = self.selection_geometry else { return; };
@@ -237,6 +262,25 @@ impl Render for TerminalSample {
         let entity = cx.entity();
         let input = entity.clone();
         crate::terminal_actions::bind(div(), cx).size_full().flex().flex_col().key_context("Terminal").track_focus(&self.focus)
+            .when_some(self.task(), |root, task| root.child(
+                div().flex().flex_shrink_0().items_center().gap_2().px_2().h(px(32.)).bg(crate::chrome_style::surface())
+                    .text_xs().child(div().flex_1().min_w_0().truncate().child(format!("{} · {} · Sample",task.agent(), task.status())))
+                    .when_some(task.reply(), |bar, reply| bar.child(div().id("sample-reply").px_2().py_1().rounded_sm()
+                        .cursor_pointer().bg(crate::chrome_style::accent()).text_color(crate::chrome_style::on_accent())
+                        .child(if reply=="approve" {"Approve tests"} else {"Use Python"})
+                        .on_click(cx.listener(move |this,event:&ClickEvent,w,cx| {
+                            if !event.standard_click() || this.task()!=Some(task) {return;}
+                            this.focus(w,cx);
+                            // A button reply must never submit or erase the visitor's draft.
+                            if let Some(result)=this.session.task.as_mut().and_then(|t|t.respond(reply)){
+                                this.engine.scroll("BOTTOM",0);
+                                this.engine.write(&format!("\r\x1b[2K$ {reply}\r\n{result}{}",this.session.display(this.frame.columns)));
+                                this.refresh_frame();
+                                cx.emit(SearchChanged);
+                                cx.notify();
+                            }
+                        }))))
+            ))
             .when_some(self.menu.clone(), |root, menu| root.child(self.menu_element(menu, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation(); this.show_menu(event.position, window, cx);

@@ -8,7 +8,7 @@ struct TerminalMenu {
     scroll: ScrollHandle,
     typeahead: crate::menu_navigation::Typeahead,
 }
-const MENU_LABELS: &[&str] = &["Copy", "Copy with Line Breaks", "Paste", "Select All", "Find…", "Split Right", "Split Below", "Clear Scrollback"];
+const MENU_LABELS: &[&str] = &["Copy", "Copy with Line Breaks", "Paste", "Select All", "Find…", "Split Right", "Split Below", "Rename Terminal…", "Clear Scrollback"];
 fn menu_action(index: usize) -> Box<dyn Action> {
     match index {
         0 => Box::new(crate::CopySelection),
@@ -18,6 +18,7 @@ fn menu_action(index: usize) -> Box<dyn Action> {
         4 => Box::new(crate::Find),
         5 => Box::new(crate::Split),
         6 => Box::new(crate::SplitBelow),
+        7 => Box::new(crate::RenameTerminal),
         _ => Box::new(crate::ClearScrollback),
     }
 }
@@ -46,9 +47,9 @@ impl TerminalSample {
         cx.notify();
     }
 
-    fn menu_enabled(&self) -> [bool; 8] {
+    fn menu_enabled(&self) -> [bool; 9] {
         let selected = self.frame.selections.iter().any(Option::is_some);
-        [selected, selected, self.clipboard_read.is_none(), true, true, true, true, true]
+        [selected, selected, self.clipboard_read.is_none(), true, true, true, true, true, true]
     }
     fn dismiss_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.menu.as_ref().is_some_and(|menu| menu.focus.is_focused(window));

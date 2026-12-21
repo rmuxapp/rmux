@@ -5,8 +5,49 @@ use std::collections::VecDeque;
 const HISTORY_ENTRIES: usize = 32;
 const HISTORY_BYTES: usize = 16 * 1024;
 
+/// Local demo tasks belong to sessions, so moving or renaming a pane preserves progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoTask {
+    Checkout, Handbook, Retry, Deploy, TestsPassed, DocsUpdated,
+}
+impl DemoTask {
+    pub fn agent(self) -> &'static str {
+        match self {
+            Self::Handbook | Self::DocsUpdated | Self::Deploy => "Claude Code",
+            _ => "Codex",
+        }
+    }
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Checkout => "Approval",
+            Self::Handbook => "Question",
+            Self::Retry => "Working 48%",
+            _ => "Done",
+        }
+    }
+    pub fn reply(self) -> Option<&'static str> {
+        match self {
+            Self::Checkout => Some("approve"),
+            Self::Handbook => Some("python"),
+            _ => None,
+        }
+    }
+    pub fn waiting(self) -> bool { self.reply().is_some() }
+
+    pub fn respond(&mut self, answer: &str) -> Option<&'static str> {
+        let (next, message) = match (*self, answer) {
+            (Self::Checkout, "approve") => (Self::TestsPassed, "Checkout tests passed (sample). 20 passed, 0 failed.\r\nOpen Agents to see the completed task.\r\n"),
+            (Self::Handbook, "python" | "typescript") => (Self::DocsUpdated, "Quickstart example updated (sample).\r\nOpen Agents to review the result.\r\n"),
+            _ => return None,
+        };
+        *self = next;
+        Some(message)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct SampleSession {
+    pub task: Option<DemoTask>,
     directory: String,
     draft: SampleInput,
     history: VecDeque<String>,
@@ -96,7 +137,11 @@ impl SampleSession {
                     for line in 1..=80 { output.push_str(&format!("Sample log {line:03}: workspace ready\r\n")); }
                 }
                 if self.draft.text().trim() == "pwd" { output.push_str(self.directory()); output.push_str("\r\n"); }
-                output.push_str(match self.draft.text().trim() {
+                let command = self.draft.text().trim();
+                output.push_str(match command {
+                    "approve" | "python" | "typescript" => self.task.as_mut()
+                        .and_then(|task| task.respond(command))
+                        .unwrap_or("Unknown sample command. Try help.\r\n"),
                     "help" => "Sample commands: help, clear, ls, pwd, git status, git branch --show-current, logs, echo <text>\r\nNo shell or server access.\r\n",
                     "logs" | "pwd" | "" => "",
                     "git branch --show-current" => "main\r\n",
@@ -142,6 +187,19 @@ mod tests {
     use super::*;
     fn send(session: &mut SampleSession, input: &str) -> String {
         session.input(input, 80, |_| panic!("ASCII requires no measurement")).unwrap().unwrap()
+    }
+    #[test]
+    fn sample_agent_replies_are_scoped_to_the_waiting_session() {
+        let mut s = SampleSession { task: Some(DemoTask::Checkout), ..Default::default() };
+        send(&mut s, "python");
+        assert!(send(&mut s,"\r").contains("Unknown"));
+        assert!(s.task.unwrap().waiting());
+        send(&mut s, "approve");
+        assert!(send(&mut s,"\r").contains("20 passed"));
+        assert_eq!(s.task,Some(DemoTask::TestsPassed));
+        let mut docs = SampleSession { task: Some(DemoTask::Handbook), ..Default::default() };
+        assert!(docs.paste("typescript\n", 80, |_| unreachable!()).unwrap().contains("updated"));
+        assert_eq!(docs.task, Some(DemoTask::DocsUpdated));
     }
     #[test]
     fn sample_project_context_matches_commands_and_survives_clone() {

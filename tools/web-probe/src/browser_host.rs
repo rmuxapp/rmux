@@ -6,14 +6,17 @@ enum WorkspaceField { Name, GroupName, Description, Color, GroupColor, Icon, Gro
 #[derive(Default)]
 struct WorkspaceMetadata { description: String, color: Option<u32>, icon: Option<String> }
 include!("browser_workspace_menu.rs");
+#[path = "overview.rs"]
+mod overview;
 pub(crate) struct BrowserHost {
+    overview: Option<overview::Overview>,
     menu: Option<WorkspaceMenu>,
     menu_blur: Option<Subscription>,
     rename: Option<(EntityId, Entity<crate::text_field::TextField>)>,
     workspace_state: rmux_core::workspace_lifecycle::State<(String, Entity<InputProbe>, bool, WorkspaceMetadata), EntityId>,
     editor_hint: String,
     editor_presets: Option<bool>,
-    sidebar: bool,
+    sidebar: Option<bool>,
     sidebar_width: f32,
     sidebar_drag: Option<(Pixels, f32)>,
     empty_focus: FocusHandle,
@@ -44,10 +47,12 @@ impl BrowserHost {
         }
     }
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let workspaces = ["rmux", "website"].into_iter().map(|name|
+        let workspaces = ["Storefront", "Payments API", "Documentation", "Infrastructure"].into_iter().map(|name|
             (name.to_owned(), Self::new_workspace_view(name.to_owned(), window, cx), false, WorkspaceMetadata::default())).collect();
-        let mut host = Self { menu: None, menu_blur: None, rename: None, editor_hint: String::new(), editor_presets: None, workspace_state: rmux_core::workspace_lifecycle::State { entries: workspaces, ..Default::default() }, sidebar: true, sidebar_width: crate::sidebar_interaction::DEFAULT_WIDTH, sidebar_drag: None, empty_focus: cx.focus_handle(), workspace_scroll: ScrollHandle::new() };
+        let mut host = Self { overview: None, menu: None, menu_blur: None, rename: None, editor_hint: String::new(), editor_presets: None, workspace_state: rmux_core::workspace_lifecycle::State { entries: workspaces, ..Default::default() }, sidebar: None, sidebar_width: if crate::terminal_engine::is_mac() {crate::sidebar_interaction::DEFAULT_WIDTH} else {224.}, sidebar_drag: None, empty_focus: cx.focus_handle(), workspace_scroll: ScrollHandle::new() };
+        host.seed_projects(window,cx);
         host.select(0,window,cx);
+        host.toggle_overview(false,window,cx);
         host
     }
     fn new_workspace_view(name: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputProbe> {
@@ -87,7 +92,7 @@ impl BrowserHost {
     fn rename_workspace(&mut self, field: WorkspaceField, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((target, input)) = self.rename.clone() {
             self.workspace_state.groups.reveal(target);
-            self.sidebar = true;
+            self.sidebar = Some(true);
             self.scroll_to_workspace();
             input.read(cx).focus.clone().focus(window, cx);
             cx.notify();
@@ -149,7 +154,7 @@ impl BrowserHost {
             this.select(this.workspace_state.active, window, cx);
         }).detach();
         self.workspace_state.groups.reveal(target);
-        self.sidebar = true;
+        self.sidebar = Some(true);
         self.scroll_to_workspace();
         input.read(cx).focus.clone().focus(window, cx);
         self.editor_hint = match field {
@@ -205,6 +210,7 @@ impl BrowserHost {
     }
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.workspace_state.entries.len() { return; }
+        self.overview = None;
         self.menu = None;
         self.menu_blur = None;
         self.rename = None;
@@ -223,7 +229,8 @@ impl BrowserHost {
         cx.notify();
     }
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar = !self.sidebar;
+        self.sidebar = Some(!self.sidebar.unwrap_or(window.viewport_size().width >= px(620.)));
+        if self.overview.is_some() {cx.notify();return;}
         self.sidebar_drag = None;
         if let Some((_, workspace, _, _)) = self.workspace_state.entries.get(self.workspace_state.active) {
             workspace.update(cx, |workspace, cx| workspace.close_palette(window, cx));
@@ -270,7 +277,7 @@ impl BrowserHost {
         if self.workspace_state.entries.get(self.workspace_state.active).is_none() { return; }
         self.workspace_state.create_group(self.workspace_state.active, empty, |(_, entity, _, _)| entity.entity_id())
             .expect("new workspace is a valid group anchor");
-        self.sidebar = true;
+        self.sidebar = Some(true);
         self.scroll_to_workspace();
         cx.notify();
     }
@@ -313,7 +320,7 @@ impl crate::workspace_actions::WorkspaceCommandHost for BrowserHost {
             CommandId::GroupCurrentWorkspace => self.create_group(false, window, cx),
             CommandId::GroupSelectedWorkspaces => {
                 match self.workspace_state.group_sidebar_selection(|(_, entity, pinned, _)| (entity.entity_id(), *pinned)) {
-                    Ok(Some(_)) => { self.sidebar = true; self.scroll_to_workspace(); cx.notify(); }
+                    Ok(Some(_)) => { self.sidebar = Some(true); self.scroll_to_workspace(); cx.notify(); }
                     Ok(None) => cx.propagate(),
                     Err(error) => eprintln!("Could not group workspaces: {error}"),
                 }
@@ -354,13 +361,22 @@ impl crate::workspace_actions::WorkspaceCommandHost for BrowserHost {
 impl Render for BrowserHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = crate::sidebar_interaction::visible_width(self.sidebar_width, window);
+        let sidebar = self.sidebar.unwrap_or(window.viewport_size().width >= px(620.)) && width >= 150.;
+        let compact = !sidebar;
+        let waiting = self.waiting(cx);
+        let order = self.workspace_order(true);
+        let panel_width = f32::from(window.viewport_size().width) - if sidebar {width} else {0.};
         div().size_full().relative().flex().track_focus(&self.empty_focus).font(crate::fonts::fallback(font("Inter"))).text_color(rgb(0xe2e3e7))
             .child(crate::sidebar_interaction::drag_capture(cx))
             .map(|root| crate::workspace_actions::bind(root, cx))
+            .on_action(cx.listener(|this,_:&crate::ToggleMissionControl,w,cx|this.toggle_overview(false,w,cx)))
+            .on_action(cx.listener(|this,_:&crate::ToggleAgentDashboard,w,cx|this.toggle_overview(true,w,cx)))
             // Sidebar clicks focus this host, outside the workspace action path.
             // Resolve palette commands here too, restoring the active terminal
             // context without changing sidebar selection.
             .on_action(cx.listener(|this, _: &crate::CommandPalette, window, cx| {
+                this.overview=None;
+                cx.notify();
                 if let Some((_, workspace, _, _)) = this.workspace_state.entries.get(this.workspace_state.active) {
                     workspace.update(cx, |workspace, cx| {
                         workspace.focus_terminal(window, cx);
@@ -368,7 +384,8 @@ impl Render for BrowserHost {
                     });
                 }
             }))
-            .when(self.sidebar, |root| root.child(sidebar_presentation::sidebar(width)
+            .when(sidebar, |root| root.child(sidebar_presentation::sidebar(width)
+                .child(self.destinations(false,waiting,cx))
                 .child(sidebar_presentation::header()
                     .child(div().flex_1().text_xs().text_color(rgb(0xa0a0a0)).child(if self.workspace_state.sidebar_selection.len() > 1 { format!("{} selected", self.workspace_state.sidebar_selection.len()) } else { "Workspaces".into() }))
                     .child(crate::pane_presentation::action_control("new-workspace", "New Workspace", Box::new(crate::NewWorkspace), None, crate::terminal_engine::is_mac()).child(crate::icons::icon("plus"))
@@ -378,8 +395,11 @@ impl Render for BrowserHost {
                         let (name, entity, pinned, metadata) = &self.workspace_state.entries[index];
                         let group = self.workspace_state.groups.containing(entity.entity_id());
                         let header = group.filter(|group| group.members.first() == Some(&entity.entity_id()));
+                        let shortcut = order.iter().position(|i|*i==index).and_then(|pos| {
+                            if pos<8 {Some(pos+1)} else if pos+1==order.len() {Some(9)} else {None}
+                        });
                         let marked = self.workspace_state.sidebar_selection.contains(&entity.entity_id());
-                        let selected = self.workspace_state.groups.visible_workspace(
+                        let selected = self.overview.is_none() && self.workspace_state.groups.visible_workspace(
                             self.workspace_state.entries[self.workspace_state.active].1.entity_id()) == entity.entity_id();
                         let target = entity.entity_id();
                         let container = cx.entity_id();
@@ -421,6 +441,8 @@ impl Render for BrowserHost {
                                 .child(sidebar_presentation::title(("workspace-name", target), header.map(|group| group.name.clone()).unwrap_or_else(|| name.clone()).into(), selected))
                                 .when(header.map_or(*pinned, |group| group.pinned), |row| row.child(
                                     sidebar_presentation::pin(("workspace-pin", entity.entity_id()), selected, header.is_some())))
+                                .when_some(shortcut.filter(|_|width>=175.),|row,n|row.child(crate::keycap::cap(
+                                    format!("{}{n}",if crate::terminal_engine::is_mac() {"⌘"} else {"Ctrl+Alt+"}))))
                                 .when(header.is_some(), |row| row.child(sidebar_presentation::group_add(("group-add", target))
                                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
@@ -436,6 +458,7 @@ impl Render for BrowserHost {
                                     .truncate().child(format!("{count} {}", if count == 1 { "workspace" } else { "workspaces" })))
                             })
                             .when(!metadata.description.is_empty(), |row| row.child(div().text_xs().text_color(if selected { crate::chrome_style::selected_detail() } else { crate::chrome_style::muted() }).truncate().child(metadata.description.clone())))
+                            .when_some(self.workspace_status(index,cx),|row,(text,tint)|row.child(div().truncate().text_xs().text_color(tint).child(text)))
                             .child(sidebar_presentation::context_row(("workspace-context", target), Some("main".into()),
                                 Some(entity.read(cx).context_directory(cx)), selected))
                             .when_some(self.rename.as_ref().filter(|(target, _)| *target == entity.entity_id()), |row, (_, input)| row.child(
@@ -461,8 +484,12 @@ impl Render for BrowserHost {
                             }))
                     })) )).child(crate::sidebar_interaction::divider(width, cx)))
 
-             .child(div().flex_1().min_w_0().h_full().child(
-                if let Some((_, workspace, _, _)) = self.workspace_state.entries.get(self.workspace_state.active) {
+             .child(div().flex_1().min_w_0().h_full().flex().flex_col()
+                .when(compact, |root|root.child(self.destinations(true,waiting,cx)))
+                .child(div().flex_1().min_h_0().min_w_0().child(
+                if self.overview.is_some() {
+                    self.overview_view(panel_width,compact,window,cx).into_any_element()
+                } else if let Some((_, workspace, _, _)) = self.workspace_state.entries.get(self.workspace_state.active) {
                     workspace.clone().into_any_element()
                 } else {
                     div().size_full().bg(rgb(0x151517)).flex().flex_col().items_center().justify_center().gap_3()
@@ -470,7 +497,7 @@ impl Render for BrowserHost {
                         .child(div().id("empty-new-workspace").px_4().py_2().rounded_md().bg(rgb(0x303030)).cursor_pointer()
                             .child("New Workspace").on_click(cx.listener(|this,event: &ClickEvent,window,cx| { if event.standard_click() { this.add(window,cx); } })))
                         .into_any_element()
-                }))
+                })))
             .when_some(self.menu.clone(), |root, menu| root.child(self.workspace_menu_element(menu, window, cx)))
     }
 }

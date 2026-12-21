@@ -43,7 +43,11 @@ pub(crate) fn cap(key: impl Into<SharedString>) -> Div {
     cap.flex()
         .justify_center()
         .gap(px(2.5))
-        .children(modifiers.chars().map(|c| div().flex_shrink_0().child(c.to_string())))
+        // Bundled Fira Mono lacks Command, Control and Option. Keep the
+        // letter in mono and use the bundled UI glyphs for web modifiers.
+        .children(modifiers.chars().map(|c| div().flex_shrink_0()
+            .when(cfg!(target_arch = "wasm32"), |d| d.font_family("Inter"))
+            .child(c.to_string())))
         .child(div().min_w_0().truncate().child(suffix.to_owned()))
 }
 

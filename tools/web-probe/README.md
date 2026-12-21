@@ -4,6 +4,14 @@
 installs or copies the retired ghostty-web runtime. Historical benchmarks install
 their own dependencies through `prepare-legacy-benchmark`.
 
+The demo opens in Mission Control, using the desktop split geometry and
+navigation code with four sample projects. Select **2 waiting**, open Checkout,
+and approve the simulated test run. Find the remaining question in Agents,
+choose Python, and return to the map. Search for Logs to open a nested pane.
+Try changing its name from the terminal menu and searching for the new name.
+Reload to reset. These tasks and statuses are local fixtures. There are no
+provider requests, real shell processes, or credentials.
+
 The **Shared WASM demo** GitHub workflow runs `mise run build-release` and uploads
 `rmux-shared-demo`, an optimized static bundle in `dist-release`. It includes
 raw/gzip/Brotli WASM byte counts and SHA-256 hashes in `build-sizes.json`. These

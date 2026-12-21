@@ -50,6 +50,7 @@ pub(crate) enum WorkspaceDropTransfer {
 
 pub(crate) struct SamplePane {
     pub scope: Option<EntityId>,
+    editor: Option<(EntityId, Entity<crate::text_field::TextField>)>,
     pub custom_title: Option<String>,
     pub pane_state: rmux_core::pane_commands::State<Entity<TerminalSample>, EntityId>,
     pub split_drag: Option<split_interaction::SplitDrag>,
@@ -98,6 +99,7 @@ impl SamplePane {
         let labels = [(id, label)].into_iter().collect();
         Self {
             scope: None,
+            editor: None,
             custom_title: None,
             pane_state: rmux_core::pane_commands::State {
                 layout: Some(PaneTree::Pane(terminal.clone())),
@@ -175,6 +177,31 @@ impl SamplePane {
         "Terminal".into()
     }
 
+    fn rename_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = self.active_terminal(Some(window),cx) else { return };
+        let id = terminal.entity_id();
+        let title = terminal.read(cx).custom_title.clone().unwrap_or_default();
+        let input=cx.new(|cx|crate::text_field::TextField::title(&title,window,cx));
+        cx.subscribe_in(&input,window,move |this,source,event:&crate::text_field::EditEvent,w,cx|{
+            if !this.editor.as_ref().is_some_and(|(_,e)|e==source){return;}
+            match event {
+                crate::text_field::EditEvent::Submitted{text,..}=>{
+                    if rmux_core::tabs::custom_title_length(text)>rmux_core::tabs::CUSTOM_TITLE_LIMIT{return;}
+                    if let Some(t)=this.terminals.iter().find(|t|t.entity_id()==id){
+                        t.update(cx,|t,cx|{t.custom_title=rmux_core::tabs::custom_title(text);cx.notify();});
+                    }
+                }
+                crate::text_field::EditEvent::Changed(_)=>{cx.notify();return;}
+                crate::text_field::EditEvent::Cancelled=>{}
+            }
+            this.editor=None;
+            if source.read(cx).focus.is_focused(w){this.focus_terminal(id,w,cx);}
+            cx.notify();
+        }).detach();
+        input.read(cx).focus.clone().focus(window,cx);
+        self.editor=Some((id,input));
+        cx.notify();
+    }
     pub fn pane_title(&self, id: EntityId, cx: &App) -> String {
         self.terminals
             .iter()
@@ -209,7 +236,7 @@ impl SamplePane {
         }
     }
 
-    fn focus_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(terminal) = self.terminals.iter().find(|t| t.entity_id() == id).cloned() else {
             return;
         };
@@ -697,6 +724,10 @@ impl SamplePane {
             active_drag.and_then(|drag| self.pane_drop_zones(id, drag, current_hint, cx));
 
         let header = show_header.then(|| {
+            if let Some((target,input))=&self.editor && *target==id {
+                return div().id(("edit-header",id)).w_full().flex_shrink_0().cursor_text()
+                    .child(crate::tab_presentation::rename_editor(input.clone(),cx));
+            }
             let container = cx.entity_id();
             let scope = self.scope.unwrap_or(container);
             let title: SharedString = self.pane_title(id, cx).into();
@@ -967,6 +998,7 @@ impl Render for SamplePane {
             .min_w_0()
             .min_h_0()
             .map(|root| crate::pane_actions::bind(root, cx))
+            .on_action(cx.listener(|this,_:&crate::RenameTerminal,w,cx|this.rename_terminal(w,cx)))
             .on_action(cx.listener(|this, _: &crate::ClosePane, window, cx| {
                 this.close_active_pane(window, cx);
             }))
@@ -1002,7 +1034,10 @@ impl Render for SamplePane {
                     .min_h_0()
                     .relative()
                     .child(split_interaction::drag_capture(cx))
-                    .child(body),
+                    .child(body)
+            .when_some(self.editor.as_ref().filter(|_|!show_headers),|root,(_,input)|root.child(
+                div().absolute().top(px(4.)).left(px(4.)).w(px(320.)).max_w(relative(0.95)).occlude()
+                    .child(crate::tab_presentation::rename_editor(input.clone(),cx)))),
             )
             .when_some(self.feedback.clone(), |root, message| {
                 root.child(

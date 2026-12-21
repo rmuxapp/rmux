@@ -63,6 +63,10 @@ fits more workspaces on screen, and **Focus** enlarges one workspace.
 Press **/** to find a pane and **Enter** to jump to it. [Mission Control](docs/user-guide.md#mission-control)
 works with Agents on or off.
 
+[Try Mission Control in your browser](https://rmux.app/#demo). Open the waiting
+checkout review, approve a simulated test run and watch the Agents dashboard
+update. No installation or account required.
+
 ## Install
 
 Download a preview from [Releases](https://github.com/rmuxapp/rmux/releases):

@@ -96,6 +96,9 @@ const COMMANDS: &[CommandId] = &[
     CommandId::EditWorkspaceDescription,
     CommandId::NextWorkspace,
     CommandId::LastWorkspace,
+    CommandId::ToggleMissionControl,
+    CommandId::ToggleAgentDashboard,
+    CommandId::RenameTerminal,
     CommandId::RenameTab,
     CommandId::NextTab,
     CommandId::ShowTabPicker,
@@ -135,7 +138,7 @@ enum PaletteRequest { Open, SelectWorkspace(EntityId) }
 impl EventEmitter<PaletteRequest> for InputProbe {}
 
 
-actions!(rmux, [MoveToLineStart, MoveToLineEnd, DeleteToLineStart, IncreaseFontSize, DecreaseFontSize, ResetFontSize, ShowWorkspaceMenu, EditWorkspaceIcon, EditGroupIcon, EditWorkspaceColor, EditGroupColor, EditWorkspaceDescription, CloseWorkspaceGroup, ToggleWorkspacePin, RenameWorkspaceGroup, RenameWorkspace, ShowTerminalMenu, CopySelectionWithLineBreaks, ClearScrollback, ShowTabPicker, ShowTabMenu, Find, FindOlder, FindNewer, CloseWorkspace, UngroupWorkspaces, EditorUndo, EditorRedo, Paste, CopySelection, EditorCut, EditorSelectAll, CommandPalette, NextPane, PreviousPane, NewTab, RenameTab, CloseOtherTabs, CloseTabsToRight, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, ClosePane, NewWorkspaceGroup, GroupCurrentWorkspace, GroupSelectedWorkspaces, ToggleGroupPin, RemoveWorkspaceFromGroup, SetGroupAnchor, MoveWorkspaceUp, MoveWorkspaceDown, NewWorkspace, ToggleSidebar, NextWorkspace, PreviousWorkspace, LastWorkspace, FocusLeft, FocusRight, FocusUp, FocusDown, Split, SplitBelow, TogglePaneZoom, SplitLeft, SplitAbove, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, MovePaneToNewTab, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove]);
+actions!(rmux, [ToggleMissionControl, ToggleAgentDashboard, RenameTerminal, MoveToLineStart, MoveToLineEnd, DeleteToLineStart, IncreaseFontSize, DecreaseFontSize, ResetFontSize, ShowWorkspaceMenu, EditWorkspaceIcon, EditGroupIcon, EditWorkspaceColor, EditGroupColor, EditWorkspaceDescription, CloseWorkspaceGroup, ToggleWorkspacePin, RenameWorkspaceGroup, RenameWorkspace, ShowTerminalMenu, CopySelectionWithLineBreaks, ClearScrollback, ShowTabPicker, ShowTabMenu, Find, FindOlder, FindNewer, CloseWorkspace, UngroupWorkspaces, EditorUndo, EditorRedo, Paste, CopySelection, EditorCut, EditorSelectAll, CommandPalette, NextPane, PreviousPane, NewTab, RenameTab, CloseOtherTabs, CloseTabsToRight, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, ClosePane, NewWorkspaceGroup, GroupCurrentWorkspace, GroupSelectedWorkspaces, ToggleGroupPin, RemoveWorkspaceFromGroup, SetGroupAnchor, MoveWorkspaceUp, MoveWorkspaceDown, NewWorkspace, ToggleSidebar, NextWorkspace, PreviousWorkspace, LastWorkspace, FocusLeft, FocusRight, FocusUp, FocusDown, Split, SplitBelow, TogglePaneZoom, SplitLeft, SplitAbove, EqualizePanes, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, SwapPaneNext, SwapPaneLeft, SwapPaneRight, SwapPaneUp, SwapPaneDown, MovePaneToNewTab, BreakTabRight, BreakTabBelow, BreakTabLeft, BreakTabAbove]);
 #[derive(Clone, Debug, Default, PartialEq, Action)]
 #[action(namespace = rmux, no_json)]
 struct SelectWorkspaceNumber { number: usize }
@@ -774,6 +777,9 @@ impl InputProbe {
     fn result_hint(&self, index: usize, window: &Window, _cx: &App) -> Option<String> {
         let action: Box<dyn Action> = if let Some(command) = COMMANDS.get(index) {
             if let Some(action) = tab_actions::action(*command).or_else(|| terminal_actions::action(*command)).or_else(|| pane_actions::action(*command)).or_else(|| workspace_actions::action(*command)).or_else(|| find_presentation::action(*command)) { action } else { match command {
+                CommandId::ToggleMissionControl => Box::new(ToggleMissionControl),
+                CommandId::ToggleAgentDashboard => Box::new(ToggleAgentDashboard),
+                CommandId::RenameTerminal => Box::new(RenameTerminal),
                 CommandId::ToggleSidebar => Box::new(ToggleSidebar),
                 CommandId::NewWorkspace => Box::new(NewWorkspace),
                 CommandId::NewWorkspaceGroup => Box::new(NewWorkspaceGroup),
@@ -892,7 +898,12 @@ impl InputProbe {
             self.start_terminal(window, cx);
             return;
         }
-        if let Some(action) = pane_actions::action(command)
+        if let Some(action) = (match command {
+            CommandId::ToggleMissionControl => Some(Box::new(ToggleMissionControl) as Box<dyn Action>),
+            CommandId::ToggleAgentDashboard => Some(Box::new(ToggleAgentDashboard) as Box<dyn Action>),
+            CommandId::RenameTerminal => Some(Box::new(RenameTerminal) as Box<dyn Action>),
+            _ => None,
+        }).or_else(|| pane_actions::action(command))
             .or_else(|| workspace_actions::action(command))
             .or_else(|| find_presentation::action(command))
         {
@@ -1415,6 +1426,19 @@ pub fn start() {
             ]);
         }
         cx.bind_keys(workspace_shortcuts::bindings(mac));
+        // Leave Cmd+R to the browser. The palette and context menus work on all platforms.
+        cx.bind_keys([
+            KeyBinding::new(if mac {"cmd-shift-m"} else {"ctrl-alt-o"}, ToggleMissionControl,None),
+            KeyBinding::new(if mac {"cmd-shift-a"} else {"ctrl-alt-a"}, ToggleAgentDashboard,None),
+        ]);
+        if mac {
+            cx.bind_keys([KeyBinding::new("cmd-alt-r", RenameTerminal, Some("Terminal"))]);
+        } else {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-f2", RenameTab, Some("Terminal")),
+                KeyBinding::new("ctrl-shift-f2", RenameTerminal, Some("Terminal")),
+            ]);
+        }
         cx.bind_keys(find_presentation::bindings(mac));
         cx.bind_keys(pane_shortcuts::tab_numbers(mac));
         cx.bind_keys(pane_shortcuts::pane_numbers(mac));
