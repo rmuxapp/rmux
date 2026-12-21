@@ -3,19 +3,37 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.33</title>
-            <pubDate>Mon, 21 Dec 2026 18:23:11 +0000</pubDate>
+            <title>0.1.34</title>
+            <pubDate>Mon, 21 Dec 2026 21:15:22 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.33</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.33</sparkle:version>
-            <sparkle:shortVersionString>0.1.33</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.34</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.34</sparkle:version>
+            <sparkle:shortVersionString>0.1.34</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.33
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.34
 
-Fixes a macOS sidebar layout issue introduced in 0.1.32. The Agents button now sits below the close, minimize, and zoom controls, leaving the title bar available for dragging the window. The button stays in place when you open or close the dashboard.
+## Mission Control
+
+Open **Mission Control** at the top of the sidebar, or press **⇧⌘M** on macOS or **Ctrl+Alt+O** on Linux and Windows. See live terminal previews across windows, grouped by workspace and tab. Mission Control works with Agents on or off.
+
+- Press **1** for Map to see nested splits, **2** for compact Rows, or **3** to Focus on a single workspace. **Tab** cycles views while keeping your selection.
+- Press **/** to search, use the arrow keys to select a pane, then press **Enter** to jump there. Click the waiting count to narrow the list to blocked or failed tasks.
+- Press **Space** for temporary Focus or **Esc** to back out. rmux remembers your last explicitly chosen view.
+
+Previews are on by default. Before sharing your screen, you can hide previews in **Settings → Workspaces**. Agents privacy mode also hides Mission Control previews. See the [Mission Control guide](https://github.com/rmuxapp/rmux/blob/v0.1.34/docs/user-guide.md#mission-control) for more controls.
+
+## Sidebar and keyboard shortcuts
+
+On macOS, **⇧⌘A** now toggles Agents (previously ⌘⌥A). Linux and Windows keep **Ctrl+Alt+A**.
+
+A single accent bar marks the active workspace, Mission Control, or Agents. Colored dots identify custom workspace and group colors. Keyboard shortcuts now appear in keycaps throughout rmux, including shortcuts beside Mission Control, Agents and workspace names. Counts and status labels keep their own styling.
+
+## macOS menu bar
+
+Click the rmux logo for a live view of agents across windows. An amber badge counts requests and failures. The activity ring shows average progress when all working agents report a percentage. Otherwise a spinner indicates activity. Jump to a terminal, the Agents dashboard, or Mission Control directly from the popover.
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.33/rmux-0.1.33-macos-arm64.zip" length="9301946" type="application/octet-stream" sparkle:edSignature="6yE/1XssEZ4sqTgN4ySwW3qWpqTGGqyiie0vwg4VpTNKxrdsdJ51ZTf40P4cSD1Kc6nv8aUiSButynHprmSBAQ=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.34/rmux-0.1.34-macos-arm64.zip" length="9399004" type="application/octet-stream" sparkle:edSignature="0Edc+2ORHxazYkbB6b7fGD1Kfj4BW86X/4b8xKAv8LP3VrmnlsIzFneQDmjkpK4hn5erqhq5x0yGlwH0nEflBA=="/>
         </item>
     </channel>
 </rss>
