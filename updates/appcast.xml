@@ -3,33 +3,19 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.32</title>
-            <pubDate>Mon, 21 Dec 2026 17:37:20 +0000</pubDate>
+            <title>0.1.33</title>
+            <pubDate>Mon, 21 Dec 2026 18:23:11 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.32</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.32</sparkle:version>
-            <sparkle:shortVersionString>0.1.32</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.33</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.33</sparkle:version>
+            <sparkle:shortVersionString>0.1.33</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.32
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.33
 
-## Agents dashboard
-
-Turn on **Agents** at first launch or in **Settings → Agents**. See live terminal previews across windows, filter for work that needs attention, and jump straight to the terminal where an agent is waiting. You can hide previews, limit the dashboard to the current window, or turn it off at any time.
-
-- Press **⌘⌥A** on macOS or **Ctrl+Alt+A** on Linux and Windows to toggle the dashboard.
-- Press **⌘⌥J** or **Ctrl+Alt+J** to jump to the next agent needing attention in the current window.
-- On macOS, use the optional menu bar item to check pending and completed work and jump to a terminal.
-
-## Coding agents and the CLI
-
-Run `rmuxctl list-agents --attention --text --follow` to see when work needs approval or input. On macOS and Linux, use the Codex and Claude Code integrations to report activity to rmux. Enabling the dashboard leaves your provider settings unchanged. See the [setup guide](https://github.com/rmuxapp/rmux/blob/v0.1.32/docs/user-guide.md#agents-dashboard) for hook setup and privacy controls.
-
-## Themed dialogs
-
-Close and quit confirmations now show reported work at risk. They share the active theme with the Agents invitation and Settings editors. Press Escape to cancel a close request.
+Fixes a macOS sidebar layout issue introduced in 0.1.32. The Agents button now sits below the close, minimize, and zoom controls, leaving the title bar available for dragging the window. The button stays in place when you open or close the dashboard.
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.32/rmux-0.1.32-macos-arm64.zip" length="9302484" type="application/octet-stream" sparkle:edSignature="WHwO6UaG1P9bJC5rfV4fzGQK9mQsm5E/os1NYfIwZUUsdGTAsNamlkgcTsB98R9xC08jSPldY02SixVKwZyfAg=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.33/rmux-0.1.33-macos-arm64.zip" length="9301946" type="application/octet-stream" sparkle:edSignature="6yE/1XssEZ4sqTgN4ySwW3qWpqTGGqyiie0vwg4VpTNKxrdsdJ51ZTf40P4cSD1Kc6nv8aUiSButynHprmSBAQ=="/>
         </item>
     </channel>
 </rss>
