@@ -87,6 +87,7 @@ commands! {
     LastTerminal => "Last Terminal",
     FocusBack => "Focus Back",
     FocusForward => "Focus Forward",
+    RenameTerminal => "Rename Terminal…",
     RenameTab => "Rename Tab…",
     NextTab => "Next Tab",
     ShowTabPicker => "Choose Terminal Tab",

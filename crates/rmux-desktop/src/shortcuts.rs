@@ -178,7 +178,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "merge_workspace" => Box::new(ShowWorkspaceMergePicker),
         "move_workspace_window_picker" => Box::new(ShowWorkspaceWindowPicker),
         "move_workspace_next_window" => Box::new(MoveWorkspaceToNextWindow),
-        "rename_tab" => Box::new(RenameTab), "rename_workspace" => Box::new(RenameWorkspace),
+        "rename_tab" => Box::new(RenameTab), "rename_terminal" => Box::new(RenameTerminal), "rename_workspace" => Box::new(RenameWorkspace),
         "toggle_workspace_pin" => Box::new(ToggleWorkspacePin),
         "edit_workspace_description" => Box::new(EditWorkspaceDescription),
         "edit_workspace_icon" => Box::new(EditWorkspaceIcon), "edit_workspace_color" => Box::new(EditWorkspaceColor),
@@ -273,6 +273,13 @@ pub fn refresh_agents(cx: &mut App) {
     }
 }
 
+pub(crate) fn title_defaults(mac: bool) -> [KeyBinding; 2] {
+    [
+        KeyBinding::new(if mac { "cmd-r" } else { "ctrl-f2" }, RenameTab, Some("Terminal")),
+        KeyBinding::new(if mac { "cmd-alt-r" } else { "ctrl-shift-f2" }, RenameTerminal, Some("Terminal")),
+    ]
+}
+
 pub(crate) fn mission_default(mac: bool) -> KeyBinding {
     KeyBinding::new(if mac { "cmd-shift-m" } else { "ctrl-alt-o" }, ToggleMissionControl, None)
 }
@@ -352,6 +359,25 @@ mod tests {
     use crate::{preferences::Preferences, ShowCommandPalette, ToggleSettings};
     use gpui::{KeyBinding, KeyContext, Keymap, Keystroke};
     fn settings(value: serde_json::Value) -> Preferences { serde_json::from_value(value).unwrap() }
+    #[test]
+    fn rename_shortcuts_are_distinct_and_terminal_only() {
+        for (mac, tab, pane) in [(true, "cmd-r", "cmd-alt-r"), (false, "ctrl-f2", "ctrl-shift-f2")] {
+            let mut defaults = super::title_defaults(mac).to_vec();
+            defaults.extend(crate::pane_shortcuts::splits(mac));
+            defaults.extend(super::agent_defaults(mac));
+            let map = Keymap::new(defaults);
+            for (key, action) in [(tab, Box::new(crate::RenameTab) as Box<dyn gpui::Action>),
+                                  (pane, Box::new(crate::RenameTerminal))] {
+                let stroke = [Keystroke::parse(key).unwrap()];
+                let (matches, _) = map.bindings_for_input(&stroke, &[KeyContext::parse("Terminal").unwrap()]);
+                assert_eq!(matches.len(), 1);
+                assert_eq!(matches[0].action().name(), action.name());
+                for scope in ["Browser", "TextInput", "MissionControl", "Agents"] {
+                    assert!(map.bindings_for_input(&stroke, &[KeyContext::parse(scope).unwrap()]).0.is_empty());
+                }
+            }
+        }
+    }
     #[test]
     fn overview_keycaps_match_the_bound_actions() {
         for (mac, agents, mission) in [(true, "⇧⌘A", "⇧⌘M"), (false, "Ctrl+Alt+A", "Ctrl+Alt+O")] {

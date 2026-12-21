@@ -56,6 +56,7 @@ pub(super) struct TextField {
     pointer_anchor: Option<usize>,
     history: edit_history::EditHistory,
     rejected_edit: bool,
+    _title_blur: Option<Subscription>,
     pub placeholder: Option<&'static str>,
 }
 impl EventEmitter<EditEvent> for TextField {}
@@ -81,6 +82,14 @@ impl TextField {
     pub fn is_composing(&self) -> bool {
         self.text.marked.is_some()
     }
+    pub fn title(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(text, cx);
+        field.placeholder = Some("Automatic title");
+        field._title_blur = Some(cx.on_blur(&field.focus, window, |_, _, cx| {
+            cx.emit(EditEvent::Cancelled);
+        }));
+        field
+    }
     pub fn new(text: &str, cx: &mut Context<Self>) -> Self {
         let mut document = composition::Composition::default();
         document.insert(None, text);
@@ -94,6 +103,7 @@ impl TextField {
             pointer_anchor: None,
             history: Default::default(),
             rejected_edit: false,
+            _title_blur: None,
             placeholder: None,
         }
     }

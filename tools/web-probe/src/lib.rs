@@ -513,11 +513,12 @@ impl InputProbe {
         };
         let id = tab.entity_id();
         let name = tab.read(cx).custom_title.clone().unwrap_or_default();
-        let input = cx.new(|cx| text_field::TextField::new(&name, cx));
+        let input = cx.new(|cx| text_field::TextField::title(&name, window, cx));
         cx.subscribe_in(
             &input,
             window,
-            move |this, _, event: &text_field::EditEvent, window, cx| {
+            move |this, source, event: &text_field::EditEvent, window, cx| {
+                if this.rename.as_ref() != Some(source) { return; }
                 match event {
                     text_field::EditEvent::Submitted { text, .. } => {
                         if rmux_core::tabs::custom_title_length(text)
@@ -538,9 +539,10 @@ impl InputProbe {
                         return;
                     }
                 }
+                let focused = source.read(cx).focus.is_focused(window);
                 this.rename = None;
                 this.tab_scroll.scroll_to_item(this.tabs.active_index());
-                this.focus_terminal(window, cx);
+                if focused { this.focus_terminal(window, cx); }
                 cx.notify();
             },
         )
@@ -1127,6 +1129,9 @@ impl Render for InputProbe {
                                 }))
                                 .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                                     let target = tab.entity_id();
+                                    if index == self.tabs.active_index() && let Some(input) = &self.rename {
+                                        return tab_presentation::editing_tab(("sample-tab", target), input.clone(), cx);
+                                    }
                                     let title: SharedString = tab.read(cx).tab_title(cx).into();
                                     tab_presentation::tab(
                                         ("sample-tab", target),
@@ -1235,12 +1240,6 @@ impl Render for InputProbe {
                                             else {
                                                 return;
                                             };
-                                            if index == this.tabs.active_index()
-                                                && let Some(input) = &this.rename
-                                            {
-                                                input.read(cx).focus.clone().focus(window, cx);
-                                                return;
-                                            }
                                             this.select_tab(index, window, cx);
                                             if matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count == 2)
                                             {
@@ -1332,9 +1331,6 @@ impl Render for InputProbe {
             })
             .when_some(self.menu.clone(), |root, menu| {
                 root.child(self.menu_element(menu, window, cx))
-            })
-            .when_some(self.rename.as_ref(), |root, input| {
-                root.child(tab_presentation::rename_editor(input.clone(), cx))
             })
             .when_some(self.feedback.clone().filter(|_| !self.palette_open), |root, message|
                 root.child(div().flex_shrink_0().px_3().py_2().text_sm().text_color(rgb(0xf0b85b)).child(message)))

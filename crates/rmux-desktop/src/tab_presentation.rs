@@ -44,35 +44,23 @@ pub(crate) fn tab_row(id: impl Into<ElementId>) -> Stateful<Div> {
     div().id(id).flex().flex_1().h_full().min_w_0().items_center().gap_1().px_1()
 }
 
+/// Replace the whole pill or split header so badges and controls cannot squeeze
+/// the field or intercept a text selection as a drag or double-click zoom.
+pub(crate) fn editing_tab(id: impl Into<ElementId>, input: Entity<crate::text_field::TextField>, cx: &App) -> Stateful<Div> {
+    div().id(id).flex_1().min_w(px(TAB_MIN_WIDTH)).cursor_text()
+        .child(rename_editor(input, cx))
+}
+
 pub(crate) fn rename_editor(input: Entity<crate::text_field::TextField>, cx: &App) -> Div {
     let count = rmux_core::tabs::custom_title_length(input.read(cx).value());
-    let too_long = count > rmux_core::tabs::CUSTOM_TITLE_LIMIT;
-    let save = input.clone();
-    let cancel = input.clone();
-    div().flex().flex_col().gap_2().px_3().py_2().bg(crate::chrome_style::elevated()).min_w_0()
-        .border_b_1().border_color(crate::chrome_style::border())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().flex().items_center().justify_between().gap_2().text_xs()
-            .child(div().text_color(crate::chrome_style::muted()).child("Rename tab"))
-            .child(div().text_color(if too_long { crate::chrome_style::danger() } else { crate::chrome_style::muted() })
-                .child(format!("{count}/{}", rmux_core::tabs::CUSTOM_TITLE_LIMIT))))
-        .child(div().flex().flex_wrap().items_center().gap_2().min_w_0()
-            .child(div().flex_1().min_w(px(80.)).max_w_full().px_2().py_1().rounded_sm()
-                .border_1().border_color(crate::chrome_style::selected_border()).bg(crate::chrome_style::background()).child(input))
-            .child(div().id("cancel-tab-rename").px_2().py_1().rounded_sm().text_xs().cursor_pointer()
-                .hover(|style| style.bg(crate::chrome_style::border()))
-                .on_click(move |event, _, cx| {
-                    cx.stop_propagation();
-                    if event.standard_click() { cancel.update(cx, |input, cx| input.cancel(cx)); }
-                }).child("Cancel"))
-            .child(div().id("save-tab-rename").when(too_long, |button| button.opacity(0.45)).px_2().py_1().rounded_sm().text_xs().cursor_pointer()
-                .bg(crate::chrome_style::selected()).border_1().border_color(crate::chrome_style::selected_border())
-                .hover(|style| style.bg(crate::chrome_style::selected_hover()))
-                .on_click(move |event, _, cx| {
-                    cx.stop_propagation();
-                    if event.standard_click() && !too_long { save.update(cx, |input, cx| input.submit(false, cx)); }
-                }).child("Save")))
-        .child(div().text_xs().text_color(crate::chrome_style::muted()).child(if too_long { div().child("Name is too long. Shorten it to 128 characters to save.") } else { crate::keycap::guide(&[("", "Leave empty for automatic title"), ("Enter", "Save"), ("Esc", "Cancel")]) }))
+    let invalid = count > rmux_core::tabs::CUSTOM_TITLE_LIMIT;
+    div().flex().items_center().w_full().min_w_0().h(px(24.)).overflow_hidden()
+        .bg(crate::chrome_style::background())
+        .border_1().rounded_sm()
+        .border_color(if invalid { crate::chrome_style::danger() } else { crate::chrome_style::accent() })
+        .child(div().flex_1().min_w_0().overflow_hidden().px_1().child(input))
+        .when(invalid, |row| row.child(div().text_xs().pr_1().text_color(crate::chrome_style::danger())
+            .child(format!("{count}/{}", rmux_core::tabs::CUSTOM_TITLE_LIMIT))))
 }
 
 pub(crate) fn title_frame(id: impl Into<ElementId>) -> Stateful<Div> {

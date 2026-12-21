@@ -668,6 +668,7 @@ impl CommandPalette {
         command!(FocusBack);
         command!(FocusForward);
         command!(RenameTab);
+        command!(RenameTerminal);
         command!(NextTab);
         command!(ShowTabPicker);
         command!(ShowTabMenu);

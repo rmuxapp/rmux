@@ -221,6 +221,7 @@ impl EventEmitter<MergeTabIntoPane> for TabView {}
 pub(super) struct TabView {
     pub workspace: EntityId,
     pub custom_title: Option<String>,
+    title_editor: Option<(EntityId, Entity<text_field::TextField>)>,
     pub tab_color: Option<u32>,
     pub pane_state: rmux_core::pane_commands::State<Entity<TerminalView>, EntityId>,
     pub split_drag: Option<split_view::SplitDrag>,
@@ -270,6 +271,7 @@ impl TabView {
                 .collect(),
             next_number: 2,
             last_terminal: Some(id),
+            title_editor: None,
             subscriptions: HashMap::new(),
             spawning_split: None,
             split_launch_canceled: None,
@@ -328,6 +330,7 @@ impl TabView {
             labels,
             next_number,
             last_terminal: active_id,
+            title_editor: None,
             subscriptions: HashMap::new(),
             spawning_split: None,
             split_launch_canceled: None,
@@ -384,12 +387,14 @@ impl TabView {
         }
         self.spawning_split = None;
         self.split_drag = None;
+        self.title_editor = None;
         self.close_prompt = None;
         self.drop_hint = None;
     }
 
     pub fn automation_busy(&self, cx: &App) -> bool {
         self.close_prompt.is_some()
+            || self.title_editor.is_some()
             || self.spawning_split.is_some()
             || self.split_drag.is_some()
             || self.terminals.iter().any(|terminal| {
@@ -474,6 +479,54 @@ impl TabView {
             .unwrap_or_else(|| "Terminal".into())
     }
 
+    fn rename_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.title_editor.is_some() || self.close_prompt.is_some() || self.benchmark {
+            return;
+        }
+        let index = self.focused_index(window, cx).unwrap_or_else(|| self.active_index());
+        let Some(terminal) = self.terminals.get(index) else { return };
+        let id = terminal.entity_id();
+        let name = terminal.read(cx).custom_title.clone().unwrap_or_default();
+        let input = cx.new(|cx| text_field::TextField::title(&name, window, cx));
+        cx.subscribe_in(&input, window, move |this, source, event: &text_field::EditEvent, window, cx| {
+            if !this.title_editor.as_ref().is_some_and(|(_, input)| input == source) {
+                return;
+            }
+            match event {
+                text_field::EditEvent::Submitted { text, .. } => {
+                    if rmux_core::tabs::custom_title_length(text) > rmux_core::tabs::CUSTOM_TITLE_LIMIT {
+                        return;
+                    }
+                    // A split may have moved or closed while its editor was open.
+                    let title = rmux_core::tabs::custom_title(text);
+                    if let Some(terminal) = this.terminals.iter().find(|t| t.entity_id() == id)
+                        && terminal.read(cx).custom_title != title
+                    {
+                        terminal.update(cx, |view, cx| {
+                            view.custom_title = title;
+                            cx.notify();
+                        });
+                        events::publish("surface.title_changed", id, None, cx);
+                        cx.emit(PaneMetadataChanged);
+                    }
+                }
+                text_field::EditEvent::Cancelled => {}
+                text_field::EditEvent::Changed(_) => {
+                    cx.notify();
+                    return;
+                }
+            }
+            this.title_editor = None;
+            if source.read(cx).focus.is_focused(window) {
+                this.focus_terminal(id, window, cx);
+            }
+            cx.notify();
+        }).detach();
+        input.read(cx).focus.focus(window);
+        self.title_editor = Some((id, input));
+        cx.notify();
+    }
+
     pub fn pane_title(&self, index: usize, cx: &App) -> String {
         let Some(entity) = self.terminals.get(index) else {
             return "Terminal".into();
@@ -521,6 +574,7 @@ impl TabView {
     /// Title exposed in `surface.list` and global search for `terminals[index]`.
     pub fn surface_title(&self, index: usize, cx: &App) -> String {
         if self.terminals.len() == 1
+            && self.terminals[0].read(cx).custom_title.is_none()
             && let Some(custom) = &self.custom_title
         {
             let view = self.terminals[0].read(cx);
@@ -561,7 +615,7 @@ impl TabView {
         }
         let base = self.terminal_search_title(self.active_index(), cx);
         if let Some(custom) = &self.custom_title
-            && self.terminals.len() > 1
+            && (self.terminals.len() > 1 || self.terminals[0].read(cx).custom_title.is_some())
         {
             format!("{custom} · {base}")
         } else {
@@ -1350,6 +1404,9 @@ impl TabView {
             .as_ref()
             .and_then(|tree| rmux_core::pane_commands::focus_after_close(tree, &self.terminals[index], None))
             .map(|t| t.entity_id());
+        if self.title_editor.as_ref().is_some_and(|(target, _)| *target == id) {
+            self.title_editor = None;
+        }
         let terminal = self.terminals.remove(index);
         self.subscriptions.remove(&id);
         self.pane_state.remove(&terminal);
@@ -1541,7 +1598,9 @@ impl TabView {
             return;
         };
         let closing = self.terminals[index].clone();
-        let was_focused = closing.read(cx).focus.contains_focused(window, cx);
+        let editor_focused = self.title_editor.take_if(|(target, _)| *target == id)
+            .is_some_and(|(_, input)| input.read(cx).focus.is_focused(window));
+        let was_focused = editor_focused || closing.read(cx).focus.contains_focused(window, cx);
         let other_focused = self
             .terminals
             .iter()
@@ -1725,6 +1784,11 @@ impl TabView {
             active_drag.and_then(|drag| self.pane_drop_zones(id, drag, current_hint, cx));
 
         let header = show_header.then(|| {
+            if let Some((target, input)) = &self.title_editor && *target == id {
+                return div().id(("split-header", id)).flex_shrink_0().w_full().min_w_0().cursor_text()
+                    .debug_selector(|| "inline-terminal-title".into())
+                    .child(crate::tab_presentation::rename_editor(input.clone(), cx));
+            }
             let view = terminal.read(cx);
             let scope = self.workspace;
             let container = cx.entity_id();
@@ -1807,6 +1871,7 @@ impl TabView {
             let finished = view.process_exit.is_some();
 
             crate::pane_presentation::split_header(("split-header", id), is_focused)
+                .debug_selector(move || format!("split-header-{index}"))
                 .group(group_name.clone())
                 .on_drag(
                     drag_item::DragItem {
@@ -2018,6 +2083,9 @@ impl Render for TabView {
         let show_headers =
             !self.benchmark && self.pane_state.zoomed.is_none() && self.terminals.len() >= 2;
 
+        // Solo and zoomed terminals have no header. Overlay the editor so
+        // editing a title does not resize the PTY or change zoom.
+        let floating_editor = self.title_editor.as_ref().filter(|_| !show_headers);
         div()
             .size_full()
             .relative()
@@ -2029,6 +2097,7 @@ impl Render for TabView {
             .min_h_0()
             .map(|root| crate::pane_actions::bind(root, cx))
             .on_action(cx.listener(|this, _: &CancelSplit, _, cx| this.cancel_split(cx)))
+            .on_action(cx.listener(|this, _: &RenameTerminal, window, cx| this.rename_terminal(window, cx)))
             .when(self.pane_state.zoomed.is_some(), |root| {
                 let focus = self
                     .terminals
@@ -2103,6 +2172,12 @@ impl Render for TabView {
                         }
                     }),
                 ))
+            })
+            .when_some(floating_editor, |root, (_, input)| {
+                root.child(div().id("terminal-title-editor").absolute().top(px(4.)).left(px(4.))
+                    .w(px(360.)).max_w(relative(0.95)).occlude().shadow_md()
+                    .debug_selector(|| "inline-terminal-title".into())
+                    .child(crate::tab_presentation::rename_editor(input.clone(), cx)))
             })
             .when(self.spawning_split.is_some(), |root| {
                 root.child(

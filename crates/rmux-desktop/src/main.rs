@@ -522,6 +522,7 @@ actions!(
         FocusBack,
         FocusForward,
         RenameTab,
+        RenameTerminal,
         ToggleWorkspacePin,
         NextUnreadTerminal,
         ToggleMissionControl,
@@ -4312,11 +4313,21 @@ impl Workspace {
             tab.read(cx).custom_title.clone().unwrap_or_default()
         };
         self.editing_tab_color = color;
-        let input = cx.new(|cx| text_field::TextField::new(&name, cx));
+        let input = cx.new(|cx| if color {
+            text_field::TextField::new(&name, cx)
+        } else {
+            text_field::TextField::title(&name, window, cx)
+        });
+        if !color {
+            self.tab_scroll.scroll_to_item(self.tabs.active_index());
+        }
         cx.subscribe_in(
             &input,
             window,
-            move |this, _, event: &text_field::EditEvent, window, cx| {
+            move |this, source, event: &text_field::EditEvent, window, cx| {
+                if !this.rename.as_ref().is_some_and(|(_, input)| input == source) {
+                    return;
+                }
                 match event {
                     text_field::EditEvent::Submitted { text, .. } => {
                         let tab_color = if color {
@@ -4372,7 +4383,9 @@ impl Workspace {
                 }
                 this.rename = None;
                 this.error = None;
-                this.focus(window, cx);
+                if color || source.read(cx).focus.is_focused(window) {
+                    this.focus(window, cx);
+                }
                 cx.notify();
             },
         )
@@ -4771,6 +4784,13 @@ impl Render for Workspace {
                                 .track_scroll(&self.tab_scroll)
                                 .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                                     let target = tab.entity_id();
+                                    if !self.editing_tab_color
+                                        && let Some((id, input)) = &self.rename
+                                        && *id == target
+                                    {
+                                        return crate::tab_presentation::editing_tab(("tab", target), input.clone(), cx)
+                                            .debug_selector(|| "inline-tab-title".into());
+                                    }
                                     let tab_read = tab.read(cx);
                                     let label: SharedString = tab_read.tab_title(cx).into();
                                     let display_title = label.clone();
@@ -4786,6 +4806,7 @@ impl Render for Workspace {
                                         focused,
                                         color,
                                     )
+                                    .debug_selector(move || format!("outer-tab-{index}"))
                                     .on_drag(
                                         drag_item::DragItem {
                                             kind: drag_item::DragKind::Tab,
@@ -5256,23 +5277,19 @@ impl Render for Workspace {
                     .relative()
                     .when_some(self.tabs.active().cloned(), |body, tab| body.child(tab)),
             )
-            .when_some(self.rename.as_ref(), |root, (_, input)| {
-                if self.editing_tab_color {
-                    root.child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .bg(crate::chrome_style::surface())
-                            .child(crate::metadata_presets::editor(
-                                input,
-                                "Tab color · #RRGGBB or empty for default",
-                                Some(false),
-                                cx,
-                            )),
-                    )
-                } else {
-                    root.child(crate::tab_presentation::rename_editor(input.clone(), cx))
-                }
+            .when_some(self.rename.as_ref().filter(|_| self.editing_tab_color), |root, (_, input)| {
+                root.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .bg(crate::chrome_style::surface())
+                        .child(crate::metadata_presets::editor(
+                            input,
+                            "Tab color · #RRGGBB or empty for default",
+                            Some(false),
+                            cx,
+                        )),
+                )
             })
             .when_some(self.error.clone(), |root, error| {
                 root.child(div_error(
@@ -5853,6 +5870,7 @@ fn main() {
                 KeyBinding::new("ctrl-shift-w", ClosePane, Some("Terminal")),
             ]);
         }
+        cx.bind_keys(shortcuts::title_defaults(cfg!(target_os = "macos")));
         cx.bind_keys(pane_shortcuts::splits(cfg!(target_os = "macos")));
         cx.bind_keys(pane_shortcuts::directions(cfg!(target_os = "macos")));
         cx.bind_keys(workspace_shortcuts::bindings(cfg!(target_os = "macos")));
@@ -6089,6 +6107,7 @@ fn main() {
                     MenuItem::action("Toggle Sidebar", ToggleSidebar),
                     MenuItem::action("Mission Control", ToggleMissionControl),
                     MenuItem::action("Rename Tab…", RenameTab),
+                    MenuItem::action("Rename Terminal…", RenameTerminal),
                     MenuItem::action("Pin / Unpin Workspace", ToggleWorkspacePin),
                     MenuItem::submenu(Menu {
                         name: "Workspace Icon".into(),

@@ -128,6 +128,8 @@ It excludes unbound commands and does not list every text-editing key.
 | Find in the current terminal | Cmd+F | Ctrl+Shift+F |
 | Paste | Cmd+V | Ctrl+Shift+V |
 | Close the focused terminal / split | Cmd+W | Ctrl+Shift+W |
+| Rename the active tab | Cmd+R | Ctrl+F2 |
+| Rename the focused terminal (split) | Cmd+Option+R | Ctrl+Shift+F2 |
 | Rename the workspace | Cmd+Shift+R | Ctrl+Shift+R |
 | Open Settings | Cmd+, | Ctrl+, |
 
@@ -154,6 +156,17 @@ grouping adds neutral outlines without moving the accent bar.
 - **Arrange sidebar rows:** drag a workspace onto another row to reorder it,
   or onto a group to join it. Drag a group header to move the group together.
   The browser demo uses these same interactions; its layout resets on reload.
+
+On desktop, choose **Rename Tab** from the tab menu or **Rename Terminal**
+from a terminal’s right-click menu. Both also appear in the command palette.
+Edit the name in place and press **Enter** to save. **Esc** or moving focus
+cancels. Submit an empty name to return to automatic titles. Double-clicking
+a tab or split header still toggles zoom.
+
+Mission Control shows and searches the workspace, tab and terminal names
+in Map, Rows and Focus. For example, name a tab “Payments” and its two
+terminals “API” and “Logs”. Search for “Logs” and press **Enter** to jump
+directly to that split.
 
 Moving a live tab or workspace preserves its processes. Restoring a saved layout
 starts new ones. Close confirmations depend on your configured close policy.

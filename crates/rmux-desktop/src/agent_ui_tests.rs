@@ -989,3 +989,134 @@ fn sidebar_overview_shortcuts_align_with_workspace_keys(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     cx.update(|_, cx| assert!(root.read(cx).dashboard.is_some()));
 }
+
+#[gpui::test]
+fn mission_inline_names_follow_the_exact_split(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        cx.bind_keys(crate::shortcuts::title_defaults(true));
+        cx.bind_keys(crate::pane_shortcuts::splits(true));
+    });
+    let (root, cx) = cx.add_window_view(workspace);
+    cx.run_until_parked();
+    let (tab, sibling) = cx.update(|window, cx| {
+        let ws = root.read(cx).workspace_state.entries[0].workspace.clone();
+        ws.update(cx, |ws, cx| {
+            let session = Session::command_in(&["/bin/cat".into()], 80, 24, None).unwrap();
+            let id = ws
+                .add_initial_seed(
+                    None,
+                    false,
+                    Some((TerminalSeed::Session(session), None)),
+                    window,
+                    cx,
+                )
+                .unwrap();
+            let tab = ws.active_tab().unwrap().clone();
+            tab.update(cx, |t, cx| assert!(t.focus_terminal(id, window, cx)));
+            (tab, id)
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-r");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("inline-tab-title").is_some());
+    cx.simulate_keystrokes("s e r v i c e enter cmd-alt-r");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("inline-terminal-title").is_some());
+    cx.simulate_keystrokes("l o g s enter");
+    cx.update(|w, cx| {
+        let t = tab.read(cx);
+        assert_eq!(t.tab_title(cx), "service");
+        assert_eq!(t.active_terminal_id(), Some(sibling));
+        assert!(t.is_focused(w, cx));
+        let saved = t.snapshot(cx).unwrap();
+        assert_eq!(saved.custom_title.as_deref(), Some("service"));
+        let crate::snapshot::Node::Split { children, .. } = saved.layout else {
+            panic!()
+        };
+        for (child, terminal) in children.iter().zip(&t.terminals) {
+            let crate::snapshot::Node::Pane { terminal: saved } = child else {
+                panic!()
+            };
+            assert_eq!(
+                saved.custom_title.as_deref(),
+                (terminal.entity_id() == sibling).then_some("logs")
+            );
+        }
+    });
+    for mode in ["1", "2", "3"] {
+        cx.simulate_keystrokes(&format!("ctrl-alt-o {mode} / l o g s"));
+        cx.update(|_, cx| {
+            assert_eq!(
+                root.read(cx).mission.as_ref().unwrap().selected,
+                Some(sibling)
+            )
+        });
+        cx.simulate_keystrokes("enter");
+    }
+    cx.simulate_keystrokes("ctrl-alt-o / s e r v i c e");
+    cx.update(|_, cx| {
+        let selected = root.read(cx).mission.as_ref().unwrap().selected.unwrap();
+        assert!(
+            tab.read(cx)
+                .terminals
+                .iter()
+                .any(|t| t.entity_id() == selected)
+        );
+    });
+    cx.update(|w, _| w.activate_window());
+    cx.simulate_keystrokes("enter cmd-alt-r x");
+    cx.run_until_parked();
+    cx.update(|w, _| assert!(w.is_window_active()));
+    cx.update(|w, cx| {
+        tab.update(cx, |t, cx| assert!(t.focus_terminal(sibling, w, cx)));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!tab.read(cx).automation_busy(cx), "editor still active"));
+    cx.update(|w, cx| {
+        let t = tab.read(cx);
+        assert_eq!(t.active_terminal_id(), Some(sibling));
+        assert!(t.is_focused(w, cx));
+        assert_eq!(t.pane_title(t.active_index(), cx), "logs");
+    });
+    for (selector, zoomed) in [("split-header-1", true), ("outer-tab-0", false)] {
+        let position = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(tab.read(cx).pane_state.zoomed, zoomed.then_some(sibling)));
+        cx.update(|_, cx| {
+            assert!(
+                !root.read(cx).workspace_state.entries[0]
+                    .workspace
+                    .read(cx)
+                    .automation_busy(cx)
+            )
+        });
+    }
+    cx.simulate_keystrokes("cmd-shift-enter cmd-alt-r x escape");
+    cx.update(|_, cx| {
+        let t = tab.read(cx);
+        assert_eq!(t.pane_state.zoomed, Some(sibling));
+        assert_eq!(t.pane_title(t.active_index(), cx), "logs");
+    });
+    cx.simulate_keystrokes("cmd-alt-r backspace enter cmd-shift-enter cmd-r backspace enter");
+    cx.update(|_, cx| {
+        let t = tab.read(cx);
+        assert!(t.pane_state.zoomed.is_none());
+        assert!(t.custom_title.is_none());
+        assert!(t.active_terminal().unwrap().read(cx).custom_title.is_none());
+    });
+}

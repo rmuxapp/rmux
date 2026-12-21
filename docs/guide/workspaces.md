@@ -99,7 +99,7 @@ Layout and workspace editing also support these action names:
 `equalize_panes`, `swap_pane_next`, `move_pane_to_new_tab` (alias `break_pane`),
 `break_tab_right`, `break_tab_down`, `break_tab_left`, `break_tab_up`,
 `move_tab_next_workspace`, `detach_tab`, `detach_workspace`,
-`move_workspace_next_window`, `move_workspace_window_picker`, `rename_tab`, `rename_workspace`,
+`move_workspace_next_window`, `move_workspace_window_picker`, `rename_tab`, `rename_terminal`, `rename_workspace`,
 `toggle_workspace_pin`, `edit_workspace_description`, `edit_workspace_icon`,
 and `edit_workspace_color`. These reuse menu handlers, preserving live terminal
 sessions during movement and existing split limits. They have no additional
@@ -431,8 +431,14 @@ Cmd+Shift+1–9 selects a tab directly within that pane (Ctrl+Shift+1–9 on
 Linux/Windows). Missing tab numbers do nothing; 9 selects the ninth tab.
 
 The palette also offers Select Tab 1–9, Next Tab and Previous Tab.
-Double-click a tab to rename it, hover its title to read the full label, or
-middle-click to close it using the configured close-confirmation policy.
+On desktop, **Rename Tab** (Cmd+R or Ctrl+F2) edits the tab label.
+**Rename Terminal** (Cmd+Option+R or Ctrl+Shift+F2) edits the focused
+split’s header. A single or zoomed terminal shows a temporary field above
+the terminal output. These shortcuts apply while a terminal has focus.
+Use up to 128 characters. Enter saves, Escape cancels, and submitting
+an empty field clears the custom name. Both names persist in saved layouts
+and are searchable in Mission Control. Double-click a tab or split header
+to toggle zoom. Middle-click a tab to close it using your close policy.
 
 ## Close terminals and tabs
 
