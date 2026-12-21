@@ -50,8 +50,10 @@ the [Codex](docs/user-guide.md#codex-status-and-notifications) or
 [Claude Code](docs/user-guide.md#claude-code-status-and-notifications) setup
 guide. Enabling Agents leaves provider settings and approval decisions with you.
 
-[See the Agents dashboard](https://rmux.app/ai-agent-harness/) ·
-[Read the keyboard and privacy guide](docs/user-guide.md#agents-dashboard)
+[![rmux Agents dashboard showing a Codex approval, a Claude Code question, a test run in progress and a completed build in sample workspaces](docs/images/agents.png)](docs/user-guide.md#agents-dashboard)
+
+[Dashboard shortcuts and privacy settings](docs/user-guide.md#agents-dashboard) ·
+[CLI examples](docs/guide/automation.md#find-agents-that-need-attention)
 
 ## Install
 
