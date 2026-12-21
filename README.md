@@ -55,6 +55,14 @@ guide. Enabling Agents leaves provider settings and approval decisions with you.
 [Dashboard shortcuts and privacy settings](docs/user-guide.md#agents-dashboard) ·
 [CLI examples](docs/guide/automation.md#find-agents-that-need-attention)
 
+## Mission Control
+
+Press **⌘⌥O** on macOS or **Ctrl+Alt+O** on Linux and Windows to see
+terminals across your rmux windows. **Map** shows nested splits, **Rows**
+fits more workspaces on screen, and **Focus** enlarges one workspace.
+Press **/** to find a pane and **Enter** to jump to it. [Mission Control](docs/user-guide.md#mission-control)
+works with Agents on or off.
+
 ## Install
 
 Download a preview from [Releases](https://github.com/rmuxapp/rmux/releases):

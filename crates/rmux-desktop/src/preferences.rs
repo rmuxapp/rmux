@@ -261,6 +261,9 @@ pub struct Preferences {
     pub cursor_blink: bool,
     pub controls_on_hover: bool,
     pub hide_top_bar: bool,
+    pub mission_control_sidebar: bool,
+    pub mission_control_previews: bool,
+    pub sidebar_shortcut_hints: bool,
     pub compact_sidebar: bool,
     pub agents_enabled: bool,
     pub agents_sidebar: bool,
@@ -320,6 +323,9 @@ impl Default for Preferences {
             cursor_blink: false,
             controls_on_hover: false,
             hide_top_bar: false,
+            mission_control_sidebar: true,
+            mission_control_previews: true,
+            sidebar_shortcut_hints: true,
             compact_sidebar: false,
             agents_enabled: false,
             agents_sidebar: true,
@@ -709,6 +715,9 @@ impl Preferences {
             && self.cursor_blink == other.cursor_blink
             && self.controls_on_hover == other.controls_on_hover
             && self.hide_top_bar == other.hide_top_bar
+            && self.mission_control_sidebar == other.mission_control_sidebar
+            && self.mission_control_previews == other.mission_control_previews
+            && self.sidebar_shortcut_hints == other.sidebar_shortcut_hints
             && self.compact_sidebar == other.compact_sidebar
             && self.cursor_opacity == other.cursor_opacity
             && self.selection_opacity == other.selection_opacity
@@ -737,6 +746,9 @@ impl Preferences {
         self.cursor_blink = baseline.cursor_blink;
         self.controls_on_hover = baseline.controls_on_hover;
         self.hide_top_bar = baseline.hide_top_bar;
+        self.mission_control_sidebar = baseline.mission_control_sidebar;
+        self.mission_control_previews = baseline.mission_control_previews;
+        self.sidebar_shortcut_hints = baseline.sidebar_shortcut_hints;
         self.compact_sidebar = baseline.compact_sidebar;
         self.cursor_opacity = baseline.cursor_opacity;
         self.selection_opacity = baseline.selection_opacity;
@@ -1894,6 +1906,14 @@ impl Preferences {
     #[cfg(all(test, unix, feature = "ui-tests"))]
     pub(crate) fn agent_test_profile(path: PathBuf) -> Self {
         Self { source: Some(path), ..Self::default() }
+    }
+
+    pub fn mission_view_path(&self) -> Option<PathBuf> {
+        self.source.as_ref().map(|p| p.with_file_name({
+            let mut name = p.file_name().unwrap_or_default().to_os_string();
+            name.push(".mission-view");
+            name
+        }))
     }
 
     pub fn offer_agents(&self) -> bool {

@@ -276,6 +276,20 @@ be combined with `--rpc-stdio-live`. Existing definitions without `mode` retain
 their terminal behavior. Standalone `--command` has no project identity, so
 commands using `{project_dir}` must be invoked inside rmux instead.
 
+## Mission Control
+
+Under **Settings → Workspaces**, choose which [Mission Control](../user-guide.md#mission-control)
+features to display. All three settings default to on.
+
+| JSON key | Purpose |
+| --- | --- |
+| `mission_control_sidebar` | Show Mission Control above Agents. Hiding it leaves the menu, palette and shortcut available. |
+| `mission_control_previews` | Show terminal excerpts. Agents privacy mode also hides these excerpts. Titles and status remain visible. |
+| `sidebar_shortcut_hints` | Show shortcut hints when hovering over Mission Control and Agents. |
+
+To remap Mission Control, add a window binding to the `keybindings` array.
+For example, use `{"key":"ctrl-alt-y","action":"toggle_mission_control","context":"window"}`.
+
 ## Agents (Preview)
 
 Enable the [Agents dashboard](../user-guide.md#agents-dashboard) in Settings
@@ -445,7 +459,7 @@ Supported action names: `new_workspace`, `new_window`, `new_tab`, `new_local_tab
 `find_older`, `find_newer`, `increase_font_size`, `decrease_font_size`,
 `reset_font_size`, `use_configured_font`,
 `palette`, `toggle_zoom`, `toggle_sidebar`, `settings`, `notifications`,
-`next_unread`, `toggle_agent_dashboard`, `show_agents`, `next_agent_attention`, `mark_all_read`, `find`, `reload_settings`, and `disabled`. Graphical binding editing,
+`next_unread`, `toggle_mission_control`, `toggle_agent_dashboard`, `show_agents`, `next_agent_attention`, `mark_all_read`, `find`, `reload_settings`, and `disabled`. Graphical binding editing,
 complete upstream shortcut coverage remain pending. Invalid custom bindings identify
 their zero-based `keybindings` array index and context. Duplicate and chord-prefix
 errors also identify the conflicting entry; bindings in different scopes remain

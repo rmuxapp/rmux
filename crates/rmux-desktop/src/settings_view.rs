@@ -18,7 +18,7 @@ const CATEGORY_ICONS: [&str; CATEGORIES.len()] = ["palette", "terminal", "sideba
 pub const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("Appearance", "Make rmux feel at home.", &["theme", "import_theme", "font_family", "font", "padding", "opacity", "blur", "selection_opacity", "foreground_color", "background_color", "selection_background", "selection_foreground", "ansi_palette"]),
     ("Terminal", "Text input, cursor behavior, and output history.", &["focused_cursor", "cursor", "cursor_blink", "cursor_opacity", "copy", #[cfg(target_os = "macos")] "option_as_alt", "scrollback", "cursor_color", "cursor_text"]),
-    ("Workspaces", "Arrange your workspace and keep navigation comfortable.", &["workspace_placement", "group_placement", "close", "controls_on_hover", "hide_top_bar", "compact_sidebar", "layout_presets", "restore_session"]),
+    ("Workspaces", "Arrange your workspace and keep navigation comfortable.", &["workspace_placement", "group_placement", "close", "controls_on_hover", "hide_top_bar", "mission_control_sidebar", "mission_control_previews", "sidebar_shortcut_hints", "compact_sidebar", "layout_presets", "restore_session"]),
     ("Notifications", "Choose when rmux should get your attention.", &["native_notifications", "notification_focus"]),
     ("Agents", "Preview · Monitor coding agents across windows.", &["agents_enabled", "agents_sidebar", #[cfg(target_os = "macos")] "agents_menu_bar", "agents_count", "agents_previews", "agents_notifications", "agents_completed", "agents_startup", "agents_privacy"]),
     ("Advanced", "External tools and experimental session features.", &["file_editor", "editor_example", "editor_fallback", "shell_history", "commands", "keybindings", "session_file", "socket_directory"]),
@@ -44,7 +44,7 @@ pub fn next_visible(visible: &[usize], selected: usize, key: &str, shift: bool) 
 
 pub const KEYS: &[&str] = &["font", "padding", "theme", "focused_cursor", "cursor_opacity", "cursor", "copy", "close", "group_placement", "scrollback", "native_notifications", "notification_focus", "font_family", "opacity", "blur", "workspace_placement",
     #[cfg(target_os = "macos")] "option_as_alt",
-    "selection_opacity", "import_theme", "file_editor", "editor_example", "editor_fallback", "shell_history", "cursor_blink", "controls_on_hover", "hide_top_bar", "compact_sidebar", "commands", "layout_presets", "keybindings", "restore_session", "session_file", "socket_directory", "foreground_color", "background_color", "cursor_color", "cursor_text", "selection_background", "selection_foreground", "ansi_palette",
+    "selection_opacity", "import_theme", "file_editor", "editor_example", "editor_fallback", "shell_history", "cursor_blink", "controls_on_hover", "hide_top_bar", "mission_control_sidebar", "mission_control_previews", "sidebar_shortcut_hints", "compact_sidebar", "commands", "layout_presets", "keybindings", "restore_session", "session_file", "socket_directory", "foreground_color", "background_color", "cursor_color", "cursor_text", "selection_background", "selection_foreground", "ansi_palette",
     "agents_enabled", "agents_sidebar", #[cfg(target_os = "macos")] "agents_menu_bar", "agents_count", "agents_previews", "agents_notifications", "agents_completed", "agents_startup", "agents_privacy",
 ];
 pub const FOOTER_KEYS: &[&str] = &["save_settings", "open_settings", "reload_settings", "keyboard_shortcuts", "revert_settings", "undo_settings_save"];
@@ -92,6 +92,9 @@ pub fn adjust(settings: &mut Preferences, key: &str, delta: i32) {
         "cursor_blink" => settings.cursor_blink = !settings.cursor_blink,
         "controls_on_hover" => settings.controls_on_hover = !settings.controls_on_hover,
         "hide_top_bar" => settings.hide_top_bar = !settings.hide_top_bar,
+        "mission_control_sidebar" => settings.mission_control_sidebar = !settings.mission_control_sidebar,
+        "mission_control_previews" => settings.mission_control_previews = !settings.mission_control_previews,
+        "sidebar_shortcut_hints" => settings.sidebar_shortcut_hints = !settings.sidebar_shortcut_hints,
         "compact_sidebar" => settings.compact_sidebar = !settings.compact_sidebar,
         "agents_enabled" => settings.agents_enabled = !settings.agents_enabled,
         "agents_sidebar" => settings.agents_sidebar = !settings.agents_sidebar,
@@ -163,6 +166,9 @@ pub fn reset(settings: &mut Preferences, key: &str) -> bool {
         "cursor_blink" => settings.cursor_blink = defaults.cursor_blink,
         "controls_on_hover" => settings.controls_on_hover = defaults.controls_on_hover,
         "hide_top_bar" => settings.hide_top_bar = defaults.hide_top_bar,
+        "mission_control_sidebar" => settings.mission_control_sidebar = defaults.mission_control_sidebar,
+        "mission_control_previews" => settings.mission_control_previews = defaults.mission_control_previews,
+        "sidebar_shortcut_hints" => settings.sidebar_shortcut_hints = defaults.sidebar_shortcut_hints,
         "compact_sidebar" => settings.compact_sidebar = defaults.compact_sidebar,
         "agents_enabled" => settings.agents_enabled = defaults.agents_enabled,
         "agents_sidebar" => settings.agents_sidebar = defaults.agents_sidebar,
@@ -187,7 +193,7 @@ pub fn reset(settings: &mut Preferences, key: &str) -> bool {
     true
 }
 fn resettable(key: &str) -> bool {
-    settings_editor::field(key).is_some() || matches!(key, "restore_session" | "font" | "font_family" | "padding" | "opacity" | "blur" | "selection_opacity" | "cursor_opacity" | "cursor" | "focused_cursor" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_completed" | "agents_startup" | "agents_privacy" | "option_as_alt" | "scrollback" | "copy" | "native_notifications" | "notification_focus" | "workspace_placement" | "group_placement" | "theme" | "close")
+    settings_editor::field(key).is_some() || matches!(key, "restore_session" | "font" | "font_family" | "padding" | "opacity" | "blur" | "selection_opacity" | "cursor_opacity" | "cursor" | "focused_cursor" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "mission_control_sidebar" | "mission_control_previews" | "sidebar_shortcut_hints" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_completed" | "agents_startup" | "agents_privacy" | "option_as_alt" | "scrollback" | "copy" | "native_notifications" | "notification_focus" | "workspace_placement" | "group_placement" | "theme" | "close")
 }
 fn reset_button(key: &'static str) -> impl IntoElement {
     div().id(SharedString::from(format!("{key}-reset"))).size(px(24.)).flex_shrink_0()
@@ -239,7 +245,7 @@ fn row_with_detail(label: &'static str, key: &'static str, value: String, steppe
                     .px_2().py_1().text_size(px(12.)).text_color(crate::chrome_style::muted())
                     .tooltip(|_, cx| cx.new(|_| pane_view::ControlHint("Controlled by RMUX_CONFIRM_CLOSE. Remove the override and restart rmux to edit this policy here.".into())).into())
                     .child(value).into_any_element()
-            } else if matches!(key, "restore_session" | "copy" | "native_notifications" | "blur" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_completed" | "agents_startup" | "agents_privacy") {
+            } else if matches!(key, "restore_session" | "copy" | "native_notifications" | "blur" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "mission_control_sidebar" | "mission_control_previews" | "sidebar_shortcut_hints" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_completed" | "agents_startup" | "agents_privacy") {
                 let on = value == "On";
                 div().id(SharedString::from(format!("{key}-toggle"))).w(px(32.)).h(px(18.)).rounded_full().relative().cursor_pointer()
                     .bg(if on { chrome_style::accent() } else { chrome_style::hover_strong() })
@@ -438,6 +444,9 @@ fn setting_element(key: &str, settings: &Preferences, state: &State, busy: bool)
         "agents_completed" => row("Show completed agents", "agents_completed", if settings.agents_completed { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_completed"), false).into_any_element(),
         "agents_startup" => row("Open dashboard on startup", "agents_startup", if settings.agents_startup { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_startup"), false).into_any_element(),
         "agents_privacy" => row("Privacy mode", "agents_privacy", if settings.agents_privacy { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_privacy"), false).into_any_element(),
+        "mission_control_sidebar" => row("Show Mission Control in sidebar", "mission_control_sidebar", if settings.mission_control_sidebar { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("mission_control_sidebar"), false).into_any_element(),
+        "mission_control_previews" => row("Mission Control previews", "mission_control_previews", if settings.mission_control_previews { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("mission_control_previews"), false).into_any_element(),
+        "sidebar_shortcut_hints" => row("Show shortcut hints on hover", "sidebar_shortcut_hints", if settings.sidebar_shortcut_hints { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("sidebar_shortcut_hints"), false).into_any_element(),
         "compact_sidebar" => (row("Compact sidebar", "compact_sidebar", if settings.compact_sidebar { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("compact_sidebar"), false)).into_any_element(),
         "native_notifications" => (div().child(row("Desktop notifications", "native_notifications", if settings.native_notifications { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("native_notifications"), false))
                 ).into_any_element(),

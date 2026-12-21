@@ -114,7 +114,7 @@ Source and archive layout follow the [official Ghostty installation documentatio
 
 On macOS or Linux, run `mise run test-agent-ui` after preparing the terminal
 library. This enables GPUI test support and uses a virtual display with
-`/bin/cat` fixture terminals. The tests cover the command palette, filtered
+`/bin/cat` fixture terminals. The tests cover Mission Control layouts and privacy, the command palette, filtered
 status updates, custom tab names, switching windows, keyboard focus, stale
 selections and cancellation of close prompts.
 The task enables runtime shaders so it can run without the standalone Metal

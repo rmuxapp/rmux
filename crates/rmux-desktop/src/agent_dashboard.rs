@@ -53,7 +53,7 @@ pub(super) struct Dashboard {
     _refresh: Task<()>,
 }
 
-fn preview(text: &str) -> Vec<String> {
+pub(super) fn preview(text: &str) -> Vec<String> {
     let mut lines = text
         .lines()
         .rev()
@@ -132,6 +132,7 @@ impl WorkspaceWindow {
             self.leave_dashboard(window, cx);
             return;
         }
+        self.mission = None;
         self.remember_focus(window, cx);
         let focus = cx.focus_handle();
         focus.focus(window);
@@ -338,11 +339,30 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    pub(super) fn agent_button(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.dashboard.is_some();
+    pub(super) fn overview_button(
+        &self,
+        agents: bool,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (id, icon, title, active) = if agents {
+            (
+                "agents-sidebar",
+                "agents",
+                "Agents",
+                self.dashboard.is_some(),
+            )
+        } else {
+            (
+                "mission-sidebar",
+                "mission",
+                "Mission Control",
+                self.mission.is_some(),
+            )
+        };
         div()
-            .id("agents-sidebar")
-            .debug_selector(|| "agents-sidebar".into())
+            .id(id)
+            .debug_selector(|| id.into())
             .mx_1()
             .mt_1()
             .h(px(36.))
@@ -365,12 +385,28 @@ impl WorkspaceWindow {
             })
             .cursor_pointer()
             .hover(|s| s.bg(color::selected_hover()))
-            .on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
+            .when(cx.global::<Preferences>().sidebar_shortcut_hints, |b| {
+                b.tooltip(move |w, cx| {
+                    let action: &dyn Action = if agents {
+                        &ToggleAgentDashboard
+                    } else {
+                        &ToggleMissionControl
+                    };
+                    let hint = w.focused(cx).and_then(|f| shortcuts::hint(action, &f, w));
+                    let text = hint.map_or_else(|| title.to_string(), |s| format!("{title}  {s}"));
+                    cx.new(|_| pane_view::ControlHint(text.into())).into()
+                })
+            })
+            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 if e.standard_click() {
-                    this.toggle_dashboard(w, cx)
+                    if agents {
+                        this.toggle_dashboard(w, cx)
+                    } else {
+                        this.toggle_mission(w, cx)
+                    }
                 }
             }))
-            .child(icons::icon("agents"))
+            .child(icons::icon(icon))
             .child(
                 div()
                     .flex_1()
@@ -378,7 +414,7 @@ impl WorkspaceWindow {
                     .truncate()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Agents"),
+                    .child(title),
             )
             .when(count > 0 && cx.global::<Preferences>().agents_count, |d| {
                 d.child(

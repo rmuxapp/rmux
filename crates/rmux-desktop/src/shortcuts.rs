@@ -201,6 +201,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "close_workspace" => Box::new(CloseWorkspace),
         "use_current_directory_for_group" => Box::new(UseCurrentDirectoryForGroup),
         "reset_group_directory" => Box::new(ResetGroupDirectory),
+        "toggle_mission_control" => Box::new(ToggleMissionControl),
         "toggle_agent_dashboard" => Box::new(ToggleAgentDashboard),
         "show_agents" => Box::new(ShowAgents),
         "next_agent_attention" => Box::new(NextAgentAttention),

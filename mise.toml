@@ -12,8 +12,8 @@ _.path = ["{{config_root}}/.deps/ghostty-vt/bin"]
 run = "cargo check --workspace"
 
 [tasks.test-agent-ui]
-description = "Exercise agent navigation in isolated GPUI test windows on Unix"
-run = "cargo test --locked -p rmux-desktop --features ui-tests,gpui/runtime_shaders agent_"
+description = "Exercise Mission Control and agent navigation in isolated GPUI test windows on Unix"
+run = "cargo test --locked -p rmux-desktop --features ui-tests,gpui/runtime_shaders -- --test-threads=1 mission_ agent_"
 
 [tasks.smoke-agents]
 description = "Verify agent launchers, terminal status and notifications in isolated Unix PTYs"

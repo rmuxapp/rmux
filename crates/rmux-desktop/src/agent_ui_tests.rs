@@ -77,6 +77,7 @@ fn setup(cx: &mut gpui::TestAppContext) {
             KeyBinding::new("ctrl-p", super::ShowCommandPalette, None),
             KeyBinding::new("ctrl-alt-j", NextAgentAttention, None),
             KeyBinding::new("ctrl-alt-a", super::ToggleAgentDashboard, None),
+            KeyBinding::new("ctrl-alt-o", super::ToggleMissionControl, None),
         ]);
     });
 }
@@ -669,4 +670,201 @@ fn agent_sidebar_clears_native_window_controls(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, cx| assert!(root.read(cx).dashboard.is_none()));
     assert_eq!(cx.debug_bounds("agents-sidebar"), Some(button));
+}
+
+#[gpui::test]
+fn mission_modes_selection_and_temporary_focus(cx: &mut gpui::TestAppContext) {
+    use super::mission_control::Mode;
+    setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+    let state = prefs.mission_view_path().unwrap();
+    cx.update(|cx| cx.set_global(prefs));
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    let check = |cx: &mut gpui::TestAppContext, mode, index| {
+        h.update(cx, |root, _, cx| {
+            let board = root.mission.as_ref().unwrap();
+            assert_eq!(board.mode, mode);
+            assert_eq!(board.selected, Some(pane(root, index, cx).entity_id()));
+        })
+        .unwrap()
+    };
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-o");
+    check(cx, Mode::Map, 0);
+    cx.simulate_keystrokes(h.into(), "end 2");
+    check(cx, Mode::Rows, 1);
+    cx.simulate_keystrokes(h.into(), "space");
+    check(cx, Mode::Focus, 1);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), "Rows");
+    cx.simulate_keystrokes(h.into(), "escape tab");
+    check(cx, Mode::Focus, 1);
+    cx.simulate_keystrokes(h.into(), "tab");
+    check(cx, Mode::Map, 1);
+    cx.simulate_keystrokes(h.into(), "shift-tab");
+    check(cx, Mode::Focus, 1);
+    cx.simulate_keystrokes(h.into(), "enter");
+    h.update(cx, |root, w, cx| assert_focused(root, 1, w, cx))
+        .unwrap();
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-o");
+    check(cx, Mode::Focus, 1);
+    cx.simulate_keystrokes(h.into(), "1 home escape");
+    h.update(cx, |root, w, cx| assert_focused(root, 1, w, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn mission_search_cross_window_and_stale(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let other = cx.add_window(workspace);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    other
+        .update(cx, |root, _, _| {
+            root.workspace_state.entries[1].name = "Zebra".into()
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-o / z e b r a");
+    let target = other
+        .update(cx, |root, _, cx| pane(root, 1, cx).entity_id())
+        .unwrap();
+    h.update(cx, |root, _, _| {
+        assert_eq!(root.mission.as_ref().unwrap().selected, Some(target))
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "enter");
+    other
+        .update(cx, |root, w, cx| assert_focused(root, 1, w, cx))
+        .unwrap();
+    other.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(550));
+    cx.run_until_parked();
+    h.update(cx, |root, _, _| {
+        assert!(root.mission.as_ref().unwrap().stale)
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "escape escape");
+    h.update(cx, |root, w, cx| assert_focused(root, 0, w, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn mission_sidebar_and_agents_are_independent(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let (root, cx) = cx.add_window_view(workspace);
+    cx.run_until_parked();
+    let mission = cx.debug_bounds("mission-sidebar").unwrap();
+    let agents = cx.debug_bounds("agents-sidebar").unwrap();
+    assert!(mission.bottom() <= agents.top());
+    if cfg!(target_os = "macos") {
+        assert!(mission.top() >= gpui::px(36.));
+    }
+    cx.simulate_click(mission.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(root.read(cx).mission.is_some()));
+    cx.simulate_click(agents.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(root.read(cx).mission.is_none());
+        assert!(root.read(cx).dashboard.is_some());
+        let mut prefs = cx.global::<Preferences>().clone();
+        prefs.mission_control_sidebar = false;
+        prefs.agents_enabled = false;
+        cx.set_global(prefs);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    // GPUI retains debug bounds for removed elements. Check the new header position.
+    assert_eq!(
+        cx.debug_bounds("workspace-header").unwrap().top(),
+        gpui::px(0.)
+    );
+    cx.simulate_keystrokes("ctrl-alt-o");
+    cx.update(|_, cx| assert!(root.read(cx).mission.is_some()));
+}
+
+#[gpui::test]
+fn mission_palette_privacy_and_stale_replacement(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.into(), "ctrl-p m i s s i o n enter");
+    h.update(cx, |root, _, cx| {
+        assert!(root.mission.as_ref().unwrap().has_cached_preview());
+        let mut prefs = cx.global::<Preferences>().clone();
+        prefs.agents_privacy = true;
+        cx.set_global(prefs);
+        cx.refresh_windows();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    h.update(cx, |root, _, _| {
+        assert!(!root.mission.as_ref().unwrap().has_cached_preview())
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "pagedown");
+    h.update(cx, |root, _, cx| {
+        assert_eq!(
+            root.mission.as_ref().unwrap().selected,
+            Some(pane(root, 1, cx).entity_id())
+        );
+        root.workspace_state.entries.pop();
+    })
+    .unwrap();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(550));
+    cx.run_until_parked();
+    h.update(cx, |root, _, _| {
+        assert!(root.mission.as_ref().unwrap().stale)
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "enter");
+    h.update(cx, |root, _, _| {
+        assert!(!root.mission.as_ref().unwrap().stale)
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "enter");
+    h.update(cx, |root, w, cx| assert_focused(root, 0, w, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn mission_click_opens_exact_split(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let (root, cx) = cx.add_window_view(workspace);
+    cx.run_until_parked();
+    let sibling = cx.update(|window, cx| {
+        let ws = root.read(cx).workspace_state.entries[0].workspace.clone();
+        ws.update(cx, |ws, cx| {
+            let session = Session::command_in(&["/bin/cat".into()], 80, 24, None).unwrap();
+            ws.add_initial_seed(
+                None,
+                false,
+                Some((TerminalSeed::Session(session), None)),
+                window,
+                cx,
+            )
+            .unwrap()
+        })
+    });
+    cx.simulate_keystrokes("ctrl-alt-o home right");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            root.read(cx).mission.as_ref().unwrap().selected,
+            Some(sibling)
+        )
+    });
+    let card = cx.debug_bounds("mission-selected").unwrap();
+    cx.simulate_keystrokes("home");
+    cx.simulate_click(card.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let root = root.read(cx);
+        assert!(root.mission.is_none());
+        assert_eq!(pane(root, 0, cx).entity_id(), sibling);
+        assert_focused(root, 0, w, cx);
+    });
 }

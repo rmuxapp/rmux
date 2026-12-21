@@ -523,6 +523,7 @@ actions!(
         RenameTab,
         ToggleWorkspacePin,
         NextUnreadTerminal,
+        ToggleMissionControl,
         ToggleAgentDashboard,
         ShowAgents,
         NextAgentAttention,
@@ -5797,6 +5798,7 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-p", ShowCommandPalette, None),
+                KeyBinding::new("cmd-alt-o", ToggleMissionControl, None),
                 KeyBinding::new("cmd-o", OpenFolder, None),
                 KeyBinding::new("cmd-shift-f", ShowTerminalSearch, None),
                 KeyBinding::new("cmd-shift-n", NewWindow, None),
@@ -5834,6 +5836,7 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-q", Quit, None),
                 KeyBinding::new("ctrl-shift-p", ShowCommandPalette, None),
+                KeyBinding::new("ctrl-alt-o", ToggleMissionControl, None),
                 KeyBinding::new("ctrl-shift-o", OpenFolder, None),
                 KeyBinding::new("ctrl-alt-shift-f", ShowTerminalSearch, None),
                 KeyBinding::new("ctrl-alt-n", NewWindow, None),
@@ -6101,6 +6104,7 @@ fn main() {
                     MenuItem::action("Keyboard Shortcuts…", ShowKeyboardShortcuts),
                     MenuItem::action("Toggle Pane Zoom", TogglePaneZoom),
                     MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                    MenuItem::action("Mission Control", ToggleMissionControl),
                     MenuItem::action("Rename Tab…", RenameTab),
                     MenuItem::action("Pin / Unpin Workspace", ToggleWorkspacePin),
                     MenuItem::submenu(Menu {

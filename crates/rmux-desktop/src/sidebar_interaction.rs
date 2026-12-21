@@ -33,8 +33,10 @@ pub(crate) fn drag_capture<H: SidebarHost>(cx: &Context<H>) -> impl IntoElement 
         });
     }).absolute().size_full()
 }
+pub(crate) const DIVIDER_WIDTH: f32 = 5.;
+
 pub(crate) fn divider<H: SidebarHost>(width: f32, cx: &Context<H>) -> Stateful<Div> {
-    div().id("sidebar-divider").w(px(5.)).h_full().flex_shrink_0()
+    div().id("sidebar-divider").w(px(DIVIDER_WIDTH)).h_full().flex_shrink_0()
         .bg(crate::chrome_style::surface()).border_l_1().border_color(crate::chrome_style::border()).cursor(CursorStyle::ResizeLeftRight)
         .hover(|style| style.bg(crate::chrome_style::accent()))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {

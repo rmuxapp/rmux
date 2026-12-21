@@ -657,6 +657,7 @@ impl CommandPalette {
         #[cfg(all(target_os = "macos", feature = "browser"))]
         command!(NewBrowserWindow);
         command!(ToggleSidebar);
+        command!(ToggleMissionControl);
         command!(RenameWorkspace);
         command!(EditWorkspaceIcon);
         command!(EditWorkspaceColor);

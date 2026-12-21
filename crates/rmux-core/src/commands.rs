@@ -95,6 +95,7 @@ commands! {
     PreviousTab => "Previous Tab",
     ToggleWorkspacePin => "Pin / Unpin Workspace",
     PreviousWorkspace => "Previous Workspace",
+    ToggleMissionControl => "Toggle Mission Control",
     ToggleAgentDashboard => "Toggle Agents Dashboard",
     ShowAgents => "Show Agents",
     NextAgentAttention => "Next Agent Needing Attention",

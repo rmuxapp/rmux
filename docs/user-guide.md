@@ -20,6 +20,7 @@ and scripting instructions have their own pages.
 - [Connect over SSH](#connect-over-ssh)
 - [Save and restore your layout](#save-and-restore-your-layout)
 - [Customize rmux](#customize-rmux)
+- [Mission Control](#mission-control)
 - [Agents dashboard](#agents-dashboard)
 - [Notifications and diagnostics](#notifications-and-diagnostics)
 - [Help and feedback](#help-and-feedback)
@@ -220,6 +221,35 @@ applies edits. No configuration file is created automatically.
 
 [Settings and custom shortcuts →](guide/settings.md) ·
 [Shell selection and integration →](guide/shells.md)
+
+## Mission Control
+
+Choose **Mission Control** at the top left, **View → Mission Control**,
+or **Toggle Mission Control** in the command palette. The shortcut is
+**⌘⌥O** on macOS and **Ctrl+Alt+O** on Linux and Windows. It opens with
+your current terminal selected. Click any preview to jump to that pane.
+
+| Key | Action |
+| --- | --- |
+| **1** | Map groups panes by workspace and tab. It preserves split proportions where space allows and wraps tiny panes in reading order. |
+| **2** | Rows packs each workspace into a horizontal strip. |
+| **3** | Focus enlarges the selected workspace. Click a workspace name to switch. |
+| **Tab** or **Shift+Tab** | Cycle views while keeping your selection. |
+| **Space** | Temporarily focus a workspace from Map or Rows. Press again to return. |
+| **Arrows** or **Home** and **End** | Move between panes or select the first or last visible result. |
+| **Page Up** or **Page Down** | Switch workspaces, including in Focus. |
+| **/** | Search workspace, branch, tab, pane, app or status. Use Up or Down to return to navigation. |
+| **Enter** | Open the selected pane. If the selected pane disappeared, confirm the replacement first. |
+| **Esc** | Leave search, temporary Focus or a filter, then return to the terminal. |
+
+Switch **All windows** to **This window** to narrow the results. Click the
+waiting count to see blocked or failed tasks. Ordinary shells appear even
+without Agents enabled. Visible previews show recent text and refresh every
+half second. Search skips terminal output. The last explicitly chosen view
+is saved beside your config in a file ending in `.mission-view`.
+
+See [Mission Control settings](guide/settings.md#mission-control) to hide
+previews before screen sharing or change the shortcut.
 
 ## Agents dashboard
 

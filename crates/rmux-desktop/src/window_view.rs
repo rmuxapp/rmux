@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "agent_dashboard.rs"]
 mod agent_dashboard;
+#[path = "mission_control.rs"]
+mod mission_control;
 #[path = "agent_invitation.rs"]
 mod agent_invitation;
 #[cfg(target_os = "macos")]
@@ -71,7 +73,7 @@ pub(super) fn terminal_is_visible(terminal: EntityId, cx: &mut App) -> bool {
     cx.windows().into_iter().any(|handle| {
         let Some(handle) = handle.downcast::<WorkspaceWindow>() else { return false; };
         handle.update(cx, |root, window, cx| {
-            if root.dashboard.is_some() || !window.is_window_active() { return false; }
+            if root.dashboard.is_some() || root.mission.is_some() || !window.is_window_active() { return false; }
             let Some(entry) = root.workspace_state.entries.get(root.workspace_state.active) else { return false; };
             let workspace = entry.workspace.read(cx);
             let Some(tab) = workspace.active_tab() else { return false; };
@@ -167,6 +169,7 @@ pub(super) struct WorkspaceWindow {
     memory_rows: Option<Vec<memory_view::Row>>,
     memory_scroll: ListState,
     dashboard: Option<agent_dashboard::Dashboard>,
+    mission: Option<mission_control::Overview>,
     memory_focus: Option<FocusHandle>,
     memory_previous_focus: Option<FocusHandle>,
     memory_selected: usize,
@@ -2916,6 +2919,7 @@ impl WorkspaceWindow {
     }
     fn activate_workspace(&mut self, index: usize) {
         self.dashboard = None;
+        self.mission = None;
         self.workspace_state.select(index, |entry| entry.workspace.entity_id(),
         );
     }
@@ -4075,6 +4079,7 @@ impl WorkspaceWindow {
             memory_rows: None,
             memory_scroll: ListState::new(0, ListAlignment::Top, px(80.)),
             dashboard: None,
+            mission: None,
             memory_focus: None,
             memory_previous_focus: None,
             memory_selected: 0,
@@ -4273,6 +4278,7 @@ impl WorkspaceWindow {
             memory_rows: None,
             memory_scroll: ListState::new(0, ListAlignment::Top, px(80.)),
             dashboard: None,
+            mission: None,
             memory_focus: None,
             memory_previous_focus: None,
             memory_selected: 0,
@@ -4955,6 +4961,8 @@ impl Render for WorkspaceWindow {
             self.close_handler_installed = true;
         }
 
+        let show_mission = cx.global::<Preferences>().mission_control_sidebar;
+        let in_workspace = self.dashboard.is_none() && self.mission.is_none();
         let show_agents = cx.global::<Preferences>().agents_enabled && cx.global::<Preferences>().agents_sidebar;
         let sidebar_width = crate::sidebar_interaction::visible_width(self.sidebar_width, window);
         let overlay_inspector = chrome_style::overlay_inspector(f32::from(window.viewport_size().width), if self.sidebar { sidebar_width } else { 0. });
@@ -5117,6 +5125,7 @@ impl Render for WorkspaceWindow {
             .on_action(cx.listener(|this, action: &SetWorkspaceColor, _, cx| this.set_workspace_color(action.color, cx)))
             .on_action(cx.listener(|this, action: &SetWorkspaceIcon, _, cx| this.set_workspace_icon(action.icon.clone(), cx)))
             .on_action(cx.listener(|this, _: &MoveTabNextWorkspace, window, cx| this.move_tab_next_workspace(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMissionControl, window, cx| this.toggle_mission(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleAgentDashboard, window, cx| this.toggle_dashboard(window, cx)))
             .on_action(cx.listener(|this, _: &ShowAgents, window, cx| this.show_agents(window, cx)))
             .on_action(cx.listener(|this, _: &NextAgentAttention, window, cx| this.next_agent_attention(window, cx)))
@@ -5129,18 +5138,19 @@ impl Render for WorkspaceWindow {
                 div.child(
                     crate::sidebar_presentation::sidebar(sidebar_width)
                         // AppKit overlays the traffic lights. Reserve the whole titlebar
-                        // above the Agents hit target, including its selection border.
-                        .when(show_agents && cfg!(target_os = "macos"), |sidebar| sidebar.child(
+                        // above both sidebar buttons, including their selection borders.
+                        .when((show_mission || show_agents) && cfg!(target_os = "macos"), |sidebar| sidebar.child(
                             gpui::div().id("sidebar-titlebar").h(px(36.)).flex_shrink_0()
                                 .on_mouse_down(MouseButton::Left, |event, window, _| {
                                     if event.click_count == 2 { window.zoom_window(); }
                                     else { window_geometry::drag_titlebar(window); }
                                 })
                         ))
-                        .when(show_agents, |sidebar| sidebar.child(self.agent_button(agent_attention, cx)))
+                        .when(show_mission, |sidebar| sidebar.child(self.overview_button(false, 0, cx)))
+                        .when(show_agents, |sidebar| sidebar.child(self.overview_button(true, agent_attention, cx)))
                         .child(
-                            crate::sidebar_presentation::header().group("sidebar-controls")
-                                .when(!show_agents && cfg!(target_os = "macos"), |header| header.pl(px(80.)))
+                            crate::sidebar_presentation::header().debug_selector(|| "workspace-header".into()).group("sidebar-controls")
+                                .when(!show_mission && !show_agents && cfg!(target_os = "macos"), |header| header.pl(px(80.)))
                                  .child(gpui::div().id("sidebar-title-drag").flex_1().min_w_0().truncate().text_xs().text_color(crate::chrome_style::muted())
                                     .on_mouse_down(MouseButton::Left, |event, window, _| { if cfg!(target_os = "macos") { if event.click_count == 2 { window.zoom_window(); } else { window_geometry::drag_titlebar(window); } } })
                                     .child(if self.workspace_state.sidebar_selection.len() > 1 { format!("{} selected", self.workspace_state.sidebar_selection.len()) } else { "Workspaces".into() }))
@@ -5189,7 +5199,7 @@ impl Render for WorkspaceWindow {
                                     let container = cx.entity_id();
                                     let target = entry.workspace.entity_id();
                                     let menu_group = header.map(|group| group.id);
-                                    let selected = self.workspace_state.sidebar_selection.contains(&target) || self.dashboard.is_none() && index == self.workspace_state.active || self.dashboard.is_none() && header.is_some_and(|group| group.collapsed && self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| group.members.contains(&entry.workspace.entity_id())));
+                                    let selected = self.workspace_state.sidebar_selection.contains(&target) || in_workspace && index == self.workspace_state.active || in_workspace && header.is_some_and(|group| group.collapsed && self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| group.members.contains(&entry.workspace.entity_id())));
                                     let drop_owner = cx.weak_entity();
                                     let hover_owner = drop_owner.clone();
                                     crate::sidebar_presentation::row(("workspace", entry.workspace.entity_id()), selected, header.map(|group| group.color).unwrap_or(entry.color))
@@ -5362,8 +5372,9 @@ impl Render for WorkspaceWindow {
                     .min_w_0()
                     .h_full()
                     .relative().flex().flex_col()
+                    .when(self.mission.is_some(), |body| body.child(self.mission_view(sidebar_width, window, cx)))
                     .when(self.dashboard.is_some(), |body| body.child(self.dashboard_view(sidebar_width, window, cx)))
-                    .when_some(self.workspace_state.entries.get(self.workspace_state.active).filter(|_| self.dashboard.is_none()), |div, entry| {
+                    .when_some(self.workspace_state.entries.get(self.workspace_state.active).filter(|_| in_workspace), |div, entry| {
                         div.when(hide_top_bar && !self.sidebar && cfg!(target_os = "macos"), |div| div.child(
                             gpui::div().id("minimal-titlebar").h(px(36.)).flex_shrink_0()
                                 .on_mouse_down(MouseButton::Left, |event, window, _| {
