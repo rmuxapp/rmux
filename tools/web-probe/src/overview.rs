@@ -10,6 +10,9 @@ use rmux_core::{
     layout::{Axis as SplitAxis, PaneTree},
     sample_session::DemoTask,
 };
+#[path = "../../../crates/rmux-desktop/src/agent_filters.rs"]
+mod filters;
+use filters::Filter;
 #[path = "../../../crates/rmux-desktop/src/mission_layout.rs"]
 mod geometry;
 use geometry::{Plan, Rect};
@@ -69,6 +72,11 @@ impl Overview {
     }
     fn agents(&self) -> bool {
         self.mode == Mode::Agents
+    }
+    fn select_filter(&mut self, filter: Filter) {
+        self.filter = filter as usize;
+        self.selected = None;
+        self.reveal = true;
     }
     fn matches(&self, task: Option<DemoTask>) -> bool {
         if !self.agents() {
@@ -520,6 +528,14 @@ impl BrowserHost {
         {
             return;
         }
+        if b.agents()
+            && let Some(filter) = Filter::shortcut(&k.key, k.modifiers.shift, b.filter, true)
+        {
+            b.select_filter(filter);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match k.key.as_str() {
             "escape" => self.leave(w, cx),
             "enter" => {
@@ -601,21 +617,19 @@ impl BrowserHost {
             );
         let mut tools = div().flex().items_center().flex_shrink_0().gap_1().pb_2();
         if agents {
-            for (i, label) in ["All", "Needs attention", "Working", "Done"]
-                .iter()
-                .enumerate()
-            {
-                let label = if i == 1 && narrow { "Waiting" } else { *label };
-                tools = tools.child(button(("filter", i), label, b.filter == i).on_click(
-                    cx.listener(move |this, _, w, cx| {
-                        if let Some(b) = &mut this.overview {
-                            b.filter = i;
-                            b.focus.focus(w, cx);
-                            b.reveal = true;
-                            cx.notify();
-                        }
-                    }),
-                ));
+            for (i, (filter, label)) in Filter::OPTIONS.into_iter().enumerate() {
+                let label = if i == 1 && narrow { "Waiting" } else { label };
+                tools = tools.child(
+                    button(("filter", i), label, b.filter == i)
+                        .when(!narrow, |d| d.child(keycap::cap((i + 1).to_string())))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if let Some(b) = &mut this.overview {
+                                b.select_filter(filter);
+                                b.focus.focus(w, cx);
+                                cx.notify();
+                            }
+                        })),
+                );
             }
         } else {
             for (i, (mode, label)) in [
@@ -889,6 +903,7 @@ impl BrowserHost {
                     .text_color(color::muted())
                     .when(!narrow, |d| {
                         d.child(keycap::guide(&[
+                            ("Tab", if agents { "Filter" } else { "View" }),
                             ("↑↓←→", "Navigate"),
                             ("Enter", "Open"),
                             ("/", "Search"),

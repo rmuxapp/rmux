@@ -294,6 +294,12 @@ move with the arrow keys and press Enter to open the actual terminal.
 Space expands a preview. Escape collapses it or returns to your workspace.
 If a selected report disappears, confirm the replacement before opening it.
 
+While Agents has focus, press **1** for All, **2** for Needs attention,
+**3** for Working, or **4** for Done. **Tab** and **Shift+Tab** cycle through
+the visible filters. If completed agents are hidden, cycling skips Done and
+**4** has no effect. Press **W** to switch between This window and All windows
+without changing the status filter.
+
 | Action | macOS | Linux and Windows |
 | --- | --- | --- |
 | Toggle dashboard | ⇧⌘A | Ctrl+Alt+A |

@@ -400,6 +400,71 @@ fn agent_palette_keeps_selection_across_remote_pane_swap(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn agent_dashboard_scope_and_hidden_done_shortcuts(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let mut prefs = cx.global::<Preferences>().clone();
+        prefs.agents_completed = false;
+        cx.set_global(prefs);
+    });
+    let other = cx.add_window(workspace);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    other.update(cx, |root, _, cx| {
+        report(pane(root, 0, cx), "Codex", State::Working, cx);
+    }).unwrap();
+    h.update(cx, |root, _, cx| {
+        report(pane(root, 1, cx), "Claude", State::Blocked, cx);
+    }).unwrap();
+    for (keys, count) in [
+        ("ctrl-alt-a 4", 2),
+        ("shift-tab", 1),
+        ("w", 0),
+        ("tab", 1),
+        ("w", 2),
+    ] {
+        cx.simulate_keystrokes(h.into(), keys);
+        h.update(cx, |root, _, _| {
+            assert_eq!(root.agent_previews_for_test().unwrap().len(), count, "{keys}");
+        })
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn agent_dashboard_filter_shortcuts(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    h.update(cx, |root, _, cx| {
+        report(pane(root, 0, cx), "Codex", State::Working, cx);
+        report(pane(root, 1, cx), "Claude", State::Blocked, cx);
+    })
+    .unwrap();
+    for (keys, count) in [
+        ("ctrl-alt-a 4", 0),
+        ("tab", 2),
+        ("shift-tab", 0),
+        ("3", 1),
+        ("1", 2),
+        ("2", 1),
+    ] {
+        cx.simulate_keystrokes(h.into(), keys);
+        h.update(cx, |root, _, _| {
+            assert_eq!(
+                root.agent_previews_for_test().unwrap().len(),
+                count,
+                "{keys}"
+            );
+        })
+        .unwrap();
+    }
+    cx.simulate_keystrokes(h.into(), "enter");
+    h.update(cx, |root, window, cx| assert_focused(root, 1, window, cx))
+        .unwrap();
+}
+
+#[gpui::test]
 fn agent_dashboard_navigates_expands_and_restores_focus(cx: &mut gpui::TestAppContext) {
     setup(cx);
     let handle = cx.add_window(workspace);

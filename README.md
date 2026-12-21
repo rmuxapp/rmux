@@ -35,7 +35,7 @@ See [performance measurements and remaining work](docs/performance.md) for curre
 ## An AI agent harness for the terminal
 
 Enable **Settings → Agents** to see which agents are working, waiting for
-input, or finished across projects. Filter by **Needs attention** and press
+input, or finished across projects. Press **2** for **Needs attention**, then
 **Enter** to open the selected pane. On macOS, the menu bar also lets you
 jump directly to a waiting agent. Hide terminal previews in Settings when
 sharing your screen.

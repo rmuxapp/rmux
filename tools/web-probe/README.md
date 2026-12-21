@@ -9,6 +9,9 @@ navigation code with four sample projects. Select **2 waiting**, open Checkout,
 and approve the simulated test run. Find the remaining question in Agents,
 choose Python, and return to the map. Search for Logs to open a nested pane.
 Try changing its name from the terminal menu and searching for the new name.
+In Agents, press **1** for All, **2** for Needs attention, **3** for Working,
+or **4** for Done. Use Tab or Shift+Tab to cycle filters, then the arrow keys
+and Enter to open a session. Numbers typed in search stay in the query.
 Reload to reset. These tasks and statuses are local fixtures. There are no
 provider requests, real shell processes, or credentials.
 

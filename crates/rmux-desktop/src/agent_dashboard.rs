@@ -7,13 +7,10 @@ pub(super) fn needs_attention(state: State) -> bool {
     matches!(state, State::Blocked | State::Error)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Filter {
-    All,
-    Attention,
-    Working,
-    Done,
-}
+#[path = "agent_filters.rs"]
+mod filters;
+use filters::Filter;
+
 impl Filter {
     fn accepts(self, state: State) -> bool {
         match self {
@@ -78,6 +75,14 @@ impl Dashboard {
         self.cards
             .iter()
             .filter(|c| (!self.local || c.window.is_none()) && self.filter.accepts(c.state))
+    }
+    fn set_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.choose_first();
+    }
+    fn toggle_scope(&mut self) {
+        self.local = !self.local;
+        self.choose_first();
     }
     fn choose_first(&mut self) {
         let id = self.visible().next().map(|c| c.id);
@@ -285,7 +290,22 @@ impl WorkspaceWindow {
             return;
         };
         let key = &event.keystroke;
-        if key.modifiers.modified() {
+        let m = key.modifiers;
+        if m.platform || m.control || m.alt {
+            return;
+        }
+        if let Some(filter) = Filter::shortcut(
+            &key.key,
+            m.shift,
+            board.filter as usize,
+            cx.global::<Preferences>().agents_completed,
+        ) {
+            board.set_filter(filter);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if m.modified() {
             return;
         }
         let ids = board.visible().map(|c| c.id).collect::<Vec<_>>();
@@ -294,6 +314,7 @@ impl WorkspaceWindow {
             .position(|id| Some(*id) == board.selected)
             .unwrap_or(0);
         match key.key.as_str() {
+            "w" => board.toggle_scope(),
             "escape" if board.expanded => {
                 board.expanded = false;
                 board.scroll.scroll_to_item(pos / board.columns);
@@ -488,15 +509,7 @@ impl WorkspaceWindow {
             .px_3()
             .pb_2()
             .flex_shrink_0();
-        for (index, (filter, label)) in [
-            (Filter::All, "All"),
-            (Filter::Attention, "Needs attention"),
-            (Filter::Working, "Working"),
-            (Filter::Done, "Done"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, (filter, label)) in Filter::OPTIONS.into_iter().enumerate() {
             if filter == Filter::Done && !completed {
                 continue;
             }
@@ -509,6 +522,9 @@ impl WorkspaceWindow {
             filters = filters.child(
                 div()
                     .id(("agents-filter", index))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .px_2()
                     .py_1()
                     .text_size(px(13.))
@@ -529,13 +545,13 @@ impl WorkspaceWindow {
                         if e.standard_click()
                             && let Some(board) = this.dashboard.as_mut()
                         {
-                            board.filter = filter;
-                            board.choose_first();
+                            board.set_filter(filter);
                             board.focus.focus(w);
                             cx.notify();
                         }
                     }))
-                    .child(format!("{label}  {count}")),
+                    .child(format!("{label}  {count}"))
+                    .child(crate::keycap::cap((index + 1).to_string())),
             );
         }
         let mut grid = div()
@@ -728,6 +744,9 @@ impl WorkspaceWindow {
                     .child(
                         div()
                             .id("agent-scope")
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .text_sm()
                             .rounded_md()
                             .bg(color::elevated())
@@ -740,12 +759,12 @@ impl WorkspaceWindow {
                             } else {
                                 "All windows ⇄"
                             })
+                            .child(crate::keycap::cap("W"))
                             .on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
                                 if e.standard_click()
                                     && let Some(board) = this.dashboard.as_mut()
                                 {
-                                    board.local = !board.local;
-                                    board.choose_first();
+                                    board.toggle_scope();
                                     board.focus.focus(w);
                                     cx.notify();
                                 }
@@ -790,6 +809,7 @@ impl WorkspaceWindow {
                             ]
                         } else if previews {
                             &[
+                                ("Tab", "Filter"),
                                 ("↑↓←→", "Navigate"),
                                 ("Enter", "Open terminal"),
                                 ("Space", "Expand"),
