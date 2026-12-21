@@ -1521,8 +1521,7 @@ impl CommandPalette {
             )
             .when_some(self.commands[command].shortcut.clone(), |row, shortcut| {
                 row.child(
-                    palette_view::shortcut(shortcut.clone()).id(("command-shortcut", command))
-                        .tooltip({ let hint: SharedString = shortcut.clone().into(); move |_, cx| cx.new(|_| pane_view::ControlHint(hint.clone())).into() }),
+                    crate::keycap::binding(("command-shortcut", command), shortcut).max_w(relative(0.4)),
                 )
             }).into_any_element();
         if let Some(label) = self.terminal_headings.get(&command) {
@@ -1715,23 +1714,23 @@ impl Render for CommandPalette {
         let has_preview_file = self.selected_preview_file().is_some();
         let preview_shortcuts = if self.preview_navigation.is_some() {
             [(&RefreshFilePreview as &dyn Action, "refresh"), (&PreviewDirectory as &dyn Action, "directory"), (&SwitchPreviewMode as &dyn Action, "text/hex"), (&ToggleMarkdownPreview as &dyn Action, "Markdown/source"), (&EditSelectedFile as &dyn Action, "edit")]
-                .into_iter().filter_map(|(action, label)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| format!("{key} {label}")))
-                .collect::<Vec<_>>().join(" · ")
+                .into_iter().filter_map(|(action, label)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| crate::keycap::pair(key, label)))
+                .collect::<Vec<_>>()
         } else if self.folder_navigation.is_some() {
             [(&FileBrowserBack as &dyn Action, "back"), (&FileBrowserForward as &dyn Action, "forward"), (&FileBrowserParent as &dyn Action, "parent"), (&RefreshFileBrowser as &dyn Action, "refresh"), (&FileBrowserLocation as &dyn Action, "location"), (&EditSelectedFile as &dyn Action, "edit")]
-                .into_iter().filter_map(|(action, label)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| format!("{key} {label}")))
-                .collect::<Vec<_>>().join(" · ")
-        } else { String::new() };
+                .into_iter().filter_map(|(action, label)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| crate::keycap::pair(key, label)))
+                .collect::<Vec<_>>()
+        } else { Vec::new() };
         let link_hints = if self.preview_navigation.is_some() { [(&NextPreviewLink as &dyn Action, "next"), (&PreviousPreviewLink as &dyn Action, "previous"), (&OpenPreviewLink as &dyn Action, "open")]
-            .into_iter().filter_map(|(action, label)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| format!(" · {key} {label}"))).collect::<String>() } else { String::new() };
+            .into_iter().filter_map(|(action, label)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| crate::keycap::pair(key, label))).collect::<Vec<_>>() } else { Vec::new() };
         let wrap_hint = (self.preview_navigation.is_some() && !self.hex_preview)
             .then(|| shortcuts::hint(&TogglePreviewWrap, &self.input.read(cx).focus, window)).flatten();
         let block_scroll_hint = self.selected_block_scroll().map(|(_, code)| {
             [(&ScrollPreviewLeft as &dyn Action, "left", true), (&ScrollPreviewRight as &dyn Action, "right", true),
              (&ScrollPreviewUp as &dyn Action, "up", code), (&ScrollPreviewDown as &dyn Action, "down", code)]
                 .into_iter().filter(|(_, _, enabled)| *enabled)
-                .filter_map(|(action, label, _)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| format!("{key} {label}")))
-                .collect::<Vec<_>>().join(" · ")
+                .filter_map(|(action, label, _)| shortcuts::hint(action, &self.input.read(cx).focus, window).map(|key| crate::keycap::pair(key, label)))
+                .collect::<Vec<_>>()
         }).filter(|hint| !hint.is_empty());
         let copy_hint = has_search_excerpt
             .then(|| shortcuts::hint(&CopySearchExcerpt, &self.input.read(cx).focus, window)).flatten();
@@ -1828,7 +1827,7 @@ impl Render for CommandPalette {
                         Some(if self.markdown_preview { Box::new(PreviewMarkdownFile { path: path.clone() }) } else if *hex { Box::new(PreviewHexFile { path: path.clone() }) } else { Box::new(PreviewLocalFile { path: path.clone() }) }), cx))
             ))
             .when(!preview_shortcuts.is_empty(), |palette| palette.child(
-                div().flex_shrink_0().px_3().pt_2().text_xs().text_color(crate::chrome_style::muted()).child(preview_shortcuts)
+                crate::keycap::strip().flex_shrink_0().px_3().pt_2().children(preview_shortcuts)
             ))
             .when(self.preview_navigation.is_some() && !self.hex_preview, |palette| palette.child(
                 div().px_3().pt_2().flex_shrink_0().flex().items_center().gap_2()
@@ -1838,16 +1837,15 @@ impl Render for CommandPalette {
                         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                             if event.standard_click() { this.toggle_preview_wrap(cx); }
                         }))
-                        .tooltip({ let hint: SharedString = format!("Toggle wrapped excerpts{} · Copy retains the full captured line", wrap_hint.as_ref().map(|hint| format!(" · {hint}")).unwrap_or_default()).into();
-                            move |_, cx| cx.new(|_| pane_view::ControlHint(hint.clone())).into() })
+                        .tooltip(move |_, cx| crate::keycap::tooltip("Toggle wrapped excerpts · Copy retains the full captured line", wrap_hint.clone(), cx))
                         .child(if self.wrap_preview { "Single-line excerpts" } else { "Wrap excerpts" }))
                     .when(self.wrap_preview, |bar| bar.child(div().text_xs().text_color(crate::chrome_style::muted()).child("Up to 4 visual lines")))
             ))
             .when_some(block_scroll_hint, |palette, hint| palette.child(
-                div().px_3().pt_2().text_xs().text_color(crate::chrome_style::muted()).child(format!("Scroll selected block · {hint}"))))
+                crate::keycap::strip().px_3().pt_2().child("Scroll selected block").children(hint)))
             .when_some(self.preview_link_target(), |palette, (index, count, url)| palette.child(
                 div().px_3().py_2().flex_shrink_0().flex().flex_col().gap_1()
-                    .child(div().text_xs().text_color(crate::chrome_style::muted()).child(format!("Link {}/{count}{link_hints}", index + 1)))
+                    .child(crate::keycap::strip().child(format!("Link {}/{count}", index + 1)).children(link_hints))
                     .child(div().id("preview-link-target").truncate().text_sm().text_color(crate::chrome_style::accent()).cursor_pointer()
                         .tooltip({ let url = url.clone(); move |_, cx| cx.new(|_| pane_view::ControlHint(url.clone().into())).into() })
                         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| { if event.standard_click() { cx.stop_propagation(); this.open_preview_link(cx); } }))
@@ -1868,7 +1866,7 @@ impl Render for CommandPalette {
             .when(self.buffer_rename.is_some() || self.directory_input || self.terminal_search_input || self.ssh_input, |palette| palette.child(
                 div().flex_shrink_0().px_3().py_2().flex().flex_wrap().items_center().gap_2()
                     .child(div().flex_1().min_w_0().text_xs().text_color(crate::chrome_style::muted())
-                        .child(if self.ssh_input { "Enter connects · Escape cancels" } else if self.terminal_search_input { "Enter searches · Escape cancels" } else if self.directory_input { "Enter opens · Escape cancels" } else { "Enter saves · Escape cancels" }))
+                        .child(crate::keycap::guide(&[("Enter", if self.ssh_input { "Connect" } else if self.terminal_search_input { "Search" } else if self.directory_input { "Open" } else { "Save" }), ("Esc", "Cancel")])))
                     .child(div().id("buffer-rename-cancel").px_3().py_1().rounded_sm()
                         .text_sm().cursor_pointer().bg(crate::chrome_style::hover()).hover(|style| style.bg(crate::chrome_style::hover_strong()))
                         .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
@@ -1895,7 +1893,7 @@ impl Render for CommandPalette {
                                 if !event.standard_click() { return; }
                                 this.preview_selected_hex(cx);
                                 cx.stop_propagation();
-                            })).child("Preview as Hex · Shift+Enter")
+                            })).child(crate::keycap::pair("Shift+Enter", "Preview as Hex"))
                     ))
                     .when(has_preview_file, |footer| footer.child(
                         div().id("edit-selected-file").px_2().py_1().rounded_sm().cursor_pointer().text_color(crate::chrome_style::foreground()).bg(crate::chrome_style::hover())
@@ -1912,7 +1910,7 @@ impl Render for CommandPalette {
                                 if !event.standard_click() { return; }
                                 this.edit_selected_ssh(cx);
                                 cx.stop_propagation();
-                            })).child("Edit destination · Shift+Enter")
+                            })).child(crate::keycap::pair("Shift+Enter", "Edit destination"))
                     ))
                     .when(has_search_excerpt, |footer| footer.child(
                         div().id("copy-search-excerpt").px_2().py_1().rounded_sm()
@@ -1924,7 +1922,7 @@ impl Render for CommandPalette {
                                 this.copy_search_excerpt(cx);
                                 cx.stop_propagation();
                             }))
-                            .child(copy_hint.map_or_else(|| "Copy excerpt".to_owned(), |hint| format!("Copy excerpt · {hint}")))
+                            .flex().items_center().gap_1().child("Copy excerpt").when_some(copy_hint, |d, key| d.child(crate::keycap::cap(key)))
                     )),
             ))
     }

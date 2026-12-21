@@ -485,7 +485,7 @@ impl Render for BrowserView {
                 .child(pane_view::action_control("browser-find", "Find in Page", FindInPage, focus.clone()).child("⌕")
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))))
                 .child(pane_view::control_button("browser-go").child("→")
-                    .tooltip(|_, cx| cx.new(|_| pane_view::ControlHint("Go to address · Enter".into())).into())
+                    .tooltip(|_, cx| crate::keycap::tooltip("Go to address", Some("Enter".into()), cx))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let text = this.input.read(cx).value().to_owned();
                         this.submit(&text, window, cx);
@@ -509,7 +509,7 @@ impl Render for BrowserView {
                     .when(!find_enabled, |button| button.opacity(0.4).cursor_default())
                     .on_click(cx.listener(|this, _, _, cx| this.find_page(false, cx))))
                 .child(pane_view::control_button("browser-find-close").child("×")
-                    .tooltip(|_, cx| cx.new(|_| pane_view::ControlHint("Close Find · Escape".into())).into())
+                    .tooltip(|_, cx| crate::keycap::tooltip("Close Find", Some("Escape".into()), cx))
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))))))
             .child(div().h(px(24.)).flex_shrink_0().px_3().flex().items_center().gap_2().text_xs()
                 .child(div().id("browser-status").flex_1().min_w_0().truncate()

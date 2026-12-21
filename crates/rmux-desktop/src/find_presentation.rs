@@ -42,9 +42,9 @@ fn history_key<V: FindHost>(this: &mut V, event: &KeyDownEvent, _: &mut Window, 
     }
     cx.stop_propagation();
 }
-fn control(id: &'static str, hint: &'static str) -> Stateful<Div> {
+fn control(id: &'static str, hint: &'static str, key: &'static str) -> Stateful<Div> {
     crate::pane_presentation::control_button(id)
-        .tooltip(move |_, cx| cx.new(|_| crate::control_hint::ControlHint(hint.into())).into())
+        .tooltip(move |_, cx| crate::keycap::tooltip(hint, Some(key.into()), cx))
 }
 pub(crate) fn bar<V: FindHost>(input: Entity<TextField>, status: String, status_error: bool, cx: &mut Context<V>) -> Div {
         let has_query = !input.read(cx).value().is_empty();
@@ -77,7 +77,7 @@ pub(crate) fn bar<V: FindHost>(input: Entity<TextField>, status: String, status_
                 .flex().items_center().gap_1().px_2().rounded_sm().border_1()
                 .border_color(if status_error { crate::chrome_style::danger() } else { crate::chrome_style::selected_border() })
                 .bg(crate::chrome_style::background())
-                .tooltip(|_, cx| cx.new(|_| crate::control_hint::ControlHint("Find in terminal · Enter / Shift+Enter navigates matches · Alt+Up/Down recalls queries".into())).into())
+                .tooltip(|_, cx| crate::keycap::help(&[("Enter / Shift+Enter", "Navigate matches"), ("Alt+↑↓", "Recall queries")], cx))
                 .child(div().flex_1().min_w_0().child(input))
                 .when(can_clear, |field| field.child(div().id("find-clear").flex_shrink_0()
                     .px_1().text_xs().text_color(crate::chrome_style::muted()).cursor_pointer()
@@ -96,17 +96,17 @@ pub(crate) fn bar<V: FindHost>(input: Entity<TextField>, status: String, status_
                     .truncate()
                     .tooltip({ let status: SharedString = status.clone().into(); move |_, cx| cx.new(|_| crate::control_hint::ControlHint(status.clone())).into() })
                     .child(if has_query || status_error { status.clone() } else { String::new() }))
-                .child(control("find-older", "Older match · Enter")
+                .child(control("find-older", "Older match", "Enter")
                     .when(!can_navigate, |control| control.opacity(0.35).cursor_default())
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         if can_navigate && event.standard_click() { this.navigate_find(true, cx); }
                     })).child(crate::icons::icon("chevron-up")))
-                .child(control("find-newer", "Newer match · Shift+Enter")
+                .child(control("find-newer", "Newer match", "Shift+Enter")
                     .when(!can_navigate, |control| control.opacity(0.35).cursor_default())
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         if can_navigate && event.standard_click() { this.navigate_find(false, cx); }
                     })).child(crate::icons::icon("chevron-down")))
-                .child(control("find-close", "Close Find · Escape")
+                .child(control("find-close", "Close Find", "Esc")
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         if event.standard_click() { this.close_find(cx); }
                     })).child(crate::icons::icon("close"))))

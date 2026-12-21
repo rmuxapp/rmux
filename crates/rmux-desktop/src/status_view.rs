@@ -217,6 +217,6 @@ pub fn panel(records: &[Record], loading: bool, ended: bool, state: &State, wind
                         })
                 })),
         )
-        .child(div().flex_shrink_0().px_2().py_1().text_xs().text_color(crate::chrome_style::muted()).child("↑↓ / Tab Select · C Copy · Esc Close"))
+        .child(div().flex_shrink_0().px_2().py_1().text_xs().text_color(crate::chrome_style::muted()).child(crate::keycap::guide(&[("↑↓ / Tab", "Select"), ("C", "Copy"), ("Esc", "Close")])))
         .into_any_element()
 }

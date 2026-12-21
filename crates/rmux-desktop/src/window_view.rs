@@ -328,9 +328,7 @@ impl WorkspaceWindow {
                         }))
                         .child(div().flex_1().min_w_0().truncate().child(label))
                         .when_some(hints[index].clone(), |row, hint| row.child(
-                            div().id(("workspace-menu-shortcut", index)).max_w(px(120.)).flex_shrink_0().truncate().text_xs().text_color(crate::chrome_style::muted())
-                                .tooltip({ let hint = hint.clone(); move |_, cx| cx.new(|_| pane_view::ControlHint(hint.clone().into())).into() })
-                                .child(hint)
+                            crate::keycap::binding(("workspace-menu-shortcut", index), hint)
                         ))
                 })))
         )).with_priority(2).into_any_element()
@@ -2913,8 +2911,8 @@ impl WorkspaceWindow {
             )
             .child(div().flex_shrink_0().px_3().py_2().border_t_1().border_color(crate::chrome_style::border())
                 .text_xs().text_color(crate::chrome_style::muted())
-                .child("↑↓ / Tab select · Home/End first/last · Enter open")
-                .child(div().mt_1().child("U filter · R mark read · E expand · Delete dismiss · Esc close")))
+                .child(crate::keycap::guide(&[("↑↓ / Tab", "Select"), ("Home / End", "First / last"), ("Enter", "Open")]))
+                .child(div().mt_1().child(crate::keycap::guide(&[("U", "Filter"), ("R", "Mark read"), ("E", "Expand"), ("Delete", "Dismiss"), ("Esc", "Close")]))))
             .into_any_element()
     }
     fn activate_workspace(&mut self, index: usize) {
@@ -5161,14 +5159,9 @@ impl Render for WorkspaceWindow {
                                     .when(hover_controls, |button| button.invisible().group_hover("sidebar-controls", |style| style.visible()))
                                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| { if event.standard_click() { this.start_workspace(None, window, cx); } })).child(icons::icon("plus")))
                                 .tooltip(|window, cx| {
-                                    let selection = if cfg!(target_os = "macos") { "⌘-click to select · Shift-click for range" }
-                                        else { "Ctrl-click to select · Shift-click for range" };
                                     let group = window.focused(cx).and_then(|focus| shortcuts::hint(&GroupSelectedWorkspaces, &focus, window));
-                                    let text = match group {
-                                        Some(key) => format!("{selection} · {key} to group"),
-                                        None => format!("{selection} · Group Selected Workspaces in the command palette"),
-                                    };
-                                    cx.new(|_| pane_view::ControlHint(text.into())).into()
+                                    let label = if group.is_some() { "Group selected workspaces" } else { "Group selected workspaces in the command palette" };
+                                    crate::keycap::combined(label, group, &[(if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }, "Click to select"), ("Shift", "Click for range")], cx)
                                 }),
                         )
                         .child(
@@ -5323,10 +5316,7 @@ impl Render for WorkspaceWindow {
                                                     .when(!compact && (position < 8 || position + 1 == self.workspace_state.entries.len()), |row| {
                                                         let number = if position < 8 { position + 1 } else { 9 };
                                                         row.when_some(sidebar_shortcuts[number - 1].clone(), |row, hint| row.child(
-                                                            gpui::div().id(("workspace-shortcut", target)).flex_shrink_0().max_w(px(64.)).truncate().text_xs()
-                                                                .text_color(if selected { crate::chrome_style::selected_detail() } else { crate::chrome_style::muted() })
-                                                                .tooltip({ let hint = hint.clone(); move |_, cx| cx.new(|_| pane_view::ControlHint(hint.clone().into())).into() })
-                                                                .child(hint)))
+                                                            crate::keycap::binding(("workspace-shortcut", target), hint).max_w(px(64.))))
                                                     }))
                                                         .when_some(workspace_statuses.get(&target).and_then(|status| status.badge()), |column, (text, tint)| {
                                                             column.child(gpui::div().id(("workspace-status", target)).text_xs().text_color(chrome_style::sidebar_status(tint)).truncate()
@@ -5405,7 +5395,9 @@ impl Render for WorkspaceWindow {
                 div().absolute().bottom(px(8.)).right(px(8.)).max_w(relative(0.8))
                     .px_3().py_2().rounded_md().border_1().border_color(crate::chrome_style::border())
                     .bg(crate::chrome_style::elevated()).text_color(crate::chrome_style::foreground()).text_size(px(12.)).shadow_md()
-                    .child(format!("{}  ·  Waiting for next key…", keys.iter().map(shortcuts::key_label).collect::<Vec<_>>().join(" ")))
+                    .flex().flex_wrap().items_center().gap_1()
+                    .children(keys.iter().map(|key| crate::keycap::cap(shortcuts::key_label(key))))
+                    .child("Waiting for next key…")
             ))
             .when_some(self.workspace_menu.clone(), |root, menu| root.child(self.workspace_menu_element(menu, window, cx)))
             .when(self.notification_navigation.is_some(), |root| root.child(self.notification_panel(overlay_inspector, cx)))

@@ -65,7 +65,7 @@ pub(crate) fn editor(input: &Entity<TextField>, label: impl Into<SharedString>, 
         .child(div().w_full().min_w_0().px_2().py_1().rounded_sm().border_1()
             .border_color(crate::chrome_style::selected_border()).bg(crate::chrome_style::background()).child(input.clone()))
         .when_some(presets, |editor, icons| editor.child(render(input, icons, cx)))
-        .child(div().text_xs().text_color(crate::chrome_style::muted()).child("Enter saves · Esc cancels"))
+        .child(div().text_xs().text_color(crate::chrome_style::muted()).child(crate::keycap::guide(&[("Enter", "Save"), ("Esc", "Cancel")])))
         .child(div().flex().flex_wrap().items_center().justify_end().gap_2()
             .child(div().id("cancel-metadata-edit").px_2().py_1().rounded_sm().text_xs().cursor_pointer()
                 .hover(|style| style.bg(crate::chrome_style::selected_hover()))

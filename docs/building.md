@@ -110,6 +110,15 @@ Supported source-build targets are x86_64/aarch64 Linux GNU and Windows GNU. Out
 
 Source and archive layout follow the [official Ghostty installation documentation](https://lib.ghostty.org/vt/installing.html). Checksums were pinned from the versioned [release checksum manifest](https://release.files.ghostty.org/libghostty-vt/1.0.1/SHA256SUMS). The scripts verify SHA-256; they do not claim a separate minisign verification.
 
+## Keyboard shortcut displays
+
+Use the shared `crates/rmux-desktop/src/keycap.rs` controls for desktop and
+browser shortcuts. Use `cap` for a short key inside a button, `binding` for
+bounded menu and palette labels with hover help, and `guide` for keyboard
+instructions. Resolve configurable shortcuts in the target focus context
+before rendering them. Omit disabled bindings. Keep counts, status labels
+and user content outside keycaps. OS menus retain native shortcut styling.
+
 ## Agent workflow checks
 
 On macOS or Linux, run `mise run test-agent-ui` after preparing the terminal

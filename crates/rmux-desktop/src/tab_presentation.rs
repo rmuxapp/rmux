@@ -72,7 +72,7 @@ pub(crate) fn rename_editor(input: Entity<crate::text_field::TextField>, cx: &Ap
                     cx.stop_propagation();
                     if event.standard_click() && !too_long { save.update(cx, |input, cx| input.submit(false, cx)); }
                 }).child("Save")))
-        .child(div().text_xs().text_color(crate::chrome_style::muted()).child(if too_long { "Name is too long. Shorten it to 128 characters to save." } else { "Leave empty for automatic title · Enter saves · Esc cancels" }))
+        .child(div().text_xs().text_color(crate::chrome_style::muted()).child(if too_long { div().child("Name is too long. Shorten it to 128 characters to save.") } else { crate::keycap::guide(&[("", "Leave empty for automatic title"), ("Enter", "Save"), ("Esc", "Cancel")]) }))
 }
 
 pub(crate) fn title_frame(id: impl Into<ElementId>) -> Stateful<Div> {

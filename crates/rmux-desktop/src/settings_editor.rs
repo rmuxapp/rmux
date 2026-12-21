@@ -88,7 +88,7 @@ pub fn panel(editor: Editor) -> impl IntoElement {
             )))
             .when(field.restart, |root| root.child(div().text_xs().text_color(chrome_style::accent()).child("Save and restart rmux to apply this change.")))
             .when_some(editor.error, |root, error| root.child(div().text_sm().text_color(chrome_style::danger()).child(error)))
-            .child(div().text_xs().text_color(chrome_style::muted()).child("Enter to apply · Esc to cancel"));
+            .child(div().text_xs().text_color(chrome_style::muted()).child(crate::keycap::guide(&[("Enter", "Apply"), ("Esc", "Cancel")])));
     let actions = div().flex().flex_wrap().items_center().gap_2()
         .when(field.path, |row| row.child(action("browse-setting-path", "Browse…", Role::Quiet, BrowseSettingPath)))
         .when(field.config != "font_family", |row| row.child(action("default-setting-value", "Use default", Role::Quiet, SetSettingDraft { value: String::new() })))

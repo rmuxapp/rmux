@@ -7,8 +7,7 @@ pub(crate) fn action_control(id: impl Into<ElementId>, label: &'static str, acti
         let focus = focus.clone().or_else(|| window.focused(cx));
         let hint = focus.as_ref().and_then(|focus|
             crate::shortcut_label::binding_hint(action.as_ref(), focus, window, mac));
-        let text = hint.map_or_else(|| label.to_owned(), |hint| format!("{label}  {hint}"));
-        cx.new(|_| crate::control_hint::ControlHint(text.into())).into()
+        crate::keycap::tooltip(label, hint, cx)
     })
 }
 pub(crate) fn frame(benchmark: bool, attention: bool) -> Div {

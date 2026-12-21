@@ -383,8 +383,7 @@ impl WorkspaceWindow {
                         &ToggleMissionControl
                     };
                     let hint = w.focused(cx).and_then(|f| shortcuts::hint(action, &f, w));
-                    let text = hint.map_or_else(|| title.to_string(), |s| format!("{title}  {s}"));
-                    cx.new(|_| pane_view::ControlHint(text.into())).into()
+                    crate::keycap::tooltip(title, hint, cx)
                 })
             })
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
@@ -758,15 +757,34 @@ impl WorkspaceWindow {
                     })
                     .border_t_1()
                     .border_color(color::border())
-                    .child(if board.stale {
-                        "Selection changed · Choose a card or press Enter to confirm"
-                    } else if expanded {
-                        "← →  Navigate     Enter  Open terminal     Esc  Collapse"
-                    } else if previews {
-                        "↑ ↓ ← →  Navigate     Enter  Open terminal     Space  Expand     Esc  Back"
-                    } else {
-                        "Previews hidden     Enter  Open terminal     Esc  Back"
-                    }),
+                    .child(
+                        crate::keycap::guide(if board.stale {
+                            &[
+                                ("", "Selection changed"),
+                                ("Enter", "Confirm highlighted card"),
+                            ]
+                        } else if expanded {
+                            &[
+                                ("←→", "Navigate"),
+                                ("Enter", "Open terminal"),
+                                ("Esc", "Collapse"),
+                            ]
+                        } else if previews {
+                            &[
+                                ("↑↓←→", "Navigate"),
+                                ("Enter", "Open terminal"),
+                                ("Space", "Expand"),
+                                ("Esc", "Back"),
+                            ]
+                        } else {
+                            &[
+                                ("", "Previews hidden"),
+                                ("Enter", "Open terminal"),
+                                ("Esc", "Back"),
+                            ]
+                        })
+                        .when(board.stale, |d| d.text_color(color::warning())),
+                    ),
             )
             .into_any_element()
     }

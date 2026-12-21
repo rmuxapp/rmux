@@ -308,11 +308,7 @@ pub fn panel(state: State, window: &Window, cx: &mut Context<window_view::Worksp
     let settings = cx.global::<Preferences>();
     let busy = cx.global::<preferences::ReloadState>().0;
     let unsaved = cx.global::<preferences::AppearanceBaseline>().has_changes(settings);
-    let save_label = if busy { "Working…".to_owned() } else {
-        shortcuts::hint(&SaveAppearanceSettings, &state.focus, window)
-            .map(|key| format!("Save · {key}"))
-            .unwrap_or_else(|| "Save".into())
-    };
+    let save_key = shortcuts::hint(&SaveAppearanceSettings, &state.focus, window);
     div().w_full().flex_1().min_h_0().flex().flex_col().bg(chrome_style::surface()).track_focus(&state.focus).key_context("Settings")
         .on_mouse_down(MouseButton::Left, { let focus = state.focus.clone(); move |_, window, _| { focus.focus(window); } })
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.settings_key(event, window, cx)))
@@ -337,7 +333,7 @@ pub fn panel(state: State, window: &Window, cx: &mut Context<window_view::Worksp
                         })).child(icons::icon(CATEGORY_ICONS[index]).size(px(16.)).text_color(if state.query.is_empty() && index == state.category { chrome_style::accent() } else { chrome_style::muted() })).child(*label)
                 }))
                 .child(div().flex_1())
-                .child(div().px_3().py_2().text_xs().text_color(chrome_style::muted()).child("Search across all settings.\nEnter to browse results.")))
+                .child(div().px_3().py_2().text_xs().text_color(chrome_style::muted()).child("Search across all settings.").child(crate::keycap::pair("Enter", "Browse results"))))
         .child(div().id("settings-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&state.scroll).px_6().pb_4()
             .child(div().pt_4().pb_3().child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(if state.query.is_empty() { CATEGORIES[state.category].0.to_owned() } else { "Search results".into() })).child(div().mt_2().min_w_0().truncate().text_size(px(12.)).text_color(chrome_style::muted()).child(if state.query.is_empty() { CATEGORIES[state.category].1.to_owned() } else { format!("{} {} matching “{}”", state.visible.len(), if state.visible.len() == 1 { "setting" } else { "settings" }, state.query) })))
 
@@ -350,21 +346,21 @@ pub fn panel(state: State, window: &Window, cx: &mut Context<window_view::Worksp
 
         .child(div().flex_shrink_0().px_4().py_2().border_t_1().border_color(chrome_style::border()).flex().flex_col().gap_2()
             .child(div().flex().items_center().gap_1()
-                .children([1, 2, 3].into_iter().map(|index| footer_button(index, &state, busy, unsaved, cx.global::<preferences::LastSettingsSave>().0.is_some(), &save_label)))
+                .children([1, 2, 3].into_iter().map(|index| footer_button(index, &state, busy, unsaved, cx.global::<preferences::LastSettingsSave>().0.is_some(), save_key.as_deref())))
                 .child(div().flex_1())
                 .child(div().id("settings-keyboard-help").text_size(px(11.)).text_color(chrome_style::muted())
-                    .tooltip(|_, cx| cx.new(|_| pane_view::ControlHint("Tab / ↑↓ select · ←→ change · Backspace reset · Ctrl+Tab category · Cmd/Ctrl+F search · Esc clear search or close".into())).into())
+                    .tooltip(|_, cx| crate::keycap::help(&[("Tab / ↑↓", "Select"), ("←→", "Change"), ("Backspace", "Reset"), ("Ctrl+Tab", "Category"), (if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" }, "Search"), ("Esc", "Clear search or close")], cx))
                     .child("Keyboard help")))
             .child(div().flex().items_center().gap_2()
                 .child(div().flex_1().text_size(px(12.)).text_color(if unsaved { chrome_style::warning() } else { chrome_style::muted() })
                     .child(if busy { "Working…" } else if unsaved { "Unsaved changes" } else { "No unsaved changes" }))
-                .children([5, 4, 0].into_iter().map(|index| footer_button(index, &state, busy, unsaved, cx.global::<preferences::LastSettingsSave>().0.is_some(), &save_label)))))
+                .children([5, 4, 0].into_iter().map(|index| footer_button(index, &state, busy, unsaved, cx.global::<preferences::LastSettingsSave>().0.is_some(), save_key.as_deref())))))
 
         .into_any_element()
 }
 
-fn footer_button(index: usize, state: &State, busy: bool, unsaved: bool, can_undo: bool, save_label: &str) -> AnyElement {
-    let labels = [save_label, "Open JSON", "Reload", "Shortcuts…", "Revert", "Undo save"];
+fn footer_button(index: usize, state: &State, busy: bool, unsaved: bool, can_undo: bool, save_key: Option<&str>) -> AnyElement {
+    let labels = [if busy { "Working…" } else { "Save" }, "Open JSON", "Reload", "Shortcuts…", "Revert", "Undo save"];
     let hints = ["Save current settings", "Open settings in your configured editor", "Reload settings from the saved file", "Find keyboard shortcuts", "Revert unsaved changes", "Undo the last save while preserving later file edits"];
     let enabled = footer_enabled(index, busy, unsaved, can_undo);
     let selected = state.selected == KEYS.len() + index;
@@ -377,7 +373,9 @@ fn footer_button(index: usize, state: &State, busy: bool, unsaved: bool, can_und
         .tooltip(move |_, cx| cx.new(|_| pane_view::ControlHint(hint.into())).into())
         .on_mouse_down(MouseButton::Left, move |_, window, cx| { if enabled { window.dispatch_action(Box::new(SelectSetting { key: FOOTER_KEYS[index].into() }), cx); } })
         .on_click(move |event, window, cx| { if enabled && event.standard_click() { if let Some(action) = footer_action(index) { window.dispatch_action(action, cx); } } })
-        .child(labels[index].to_owned()).into_any_element()
+        .child(labels[index]).when(index == 0 && !busy, |button| button.gap_2()
+            .when_some(save_key, |button, key| button.child(crate::keycap::cap(key.to_owned()).max_w(px(120.)))))
+        .into_any_element()
 }
 
 fn setting_element(key: &str, settings: &Preferences, state: &State, busy: bool) -> AnyElement {

@@ -219,6 +219,6 @@ pub(super) fn panel(state: &State, window: &Window, cx: &mut Context<TerminalVie
                             .on_click(move |event, _, cx| { if event.standard_click() { clipboard::write(ClipboardItem::new_string(address.clone()), cx); } })
                             .child(icons::icon("copy")))
                 }))))
-        .child(div().px_2().py_1().text_xs().text_color(crate::chrome_style::muted()).child("↑↓ / Tab Select · Enter Copy · O Open HTTP · R Refresh · Esc Close"))
+        .child(div().px_2().py_1().text_xs().text_color(crate::chrome_style::muted()).child(crate::keycap::guide(&[("↑↓ / Tab", "Select"), ("Enter", "Copy"), ("O", "Open HTTP"), ("R", "Refresh"), ("Esc", "Close")])))
         .into_any_element()
 }

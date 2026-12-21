@@ -1385,7 +1385,7 @@ impl Render for InputProbe {
                                             palette_match::highlights(subtitle, this.input.read(cx).value()).into_iter().map(|range| (range,
                                                 HighlightStyle { color: Some(rgb_to_hsla(rgb(0xffffff))), background_color: Some(rgb_to_hsla(rgb(0x41638c))), ..Default::default() })))))))
                                 .when_some(this.result_hints.get(index).cloned().flatten(), |row, hint| row.child(
-                                    palette_view::shortcut(hint)))
+                                    crate::keycap::cap(hint).max_w(relative(0.4))))
                                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                     if event.standard_click() { this.selected = row; this.choose(window, cx); }
                                 })).into_any_element()
@@ -1510,6 +1510,8 @@ mod list_navigation;
 #[path = "../../../crates/rmux-desktop/src/split_interaction.rs"]
 mod split_interaction;
 
+#[path = "../../../crates/rmux-desktop/src/keycap.rs"]
+mod keycap;
 #[path = "../../../crates/rmux-desktop/src/shortcut_label.rs"]
 mod shortcut_label;
 

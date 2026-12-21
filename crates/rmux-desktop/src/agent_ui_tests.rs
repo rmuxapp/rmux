@@ -902,3 +902,26 @@ fn sidebar_active_bar_tracks_navigation_independently_of_batch_selection(
     cx.run_until_parked();
     assert!(cx.debug_bounds("sidebar-active-bar").unwrap().top() > first.bottom());
 }
+
+#[gpui::test]
+fn mission_keycaps_switch_modes_and_leave_shortcuts_working(cx: &mut gpui::TestAppContext) {
+    use super::mission_control::Mode;
+    setup(cx);
+    let (root, cx) = cx.add_window_view(workspace);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-o");
+    cx.run_until_parked();
+    for (id, mode) in [
+        ("mission-key-2", Mode::Rows),
+        ("mission-key-3", Mode::Focus),
+        ("mission-key-1", Mode::Map),
+    ] {
+        let cap = cx.debug_bounds(id).unwrap();
+        assert!(cap.size.width >= gpui::px(18.));
+        cx.simulate_click(cap.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(root.read(cx).mission.as_ref().unwrap().mode, mode));
+    }
+    cx.simulate_keystrokes("2");
+    cx.update(|_, cx| assert_eq!(root.read(cx).mission.as_ref().unwrap().mode, Mode::Rows));
+}

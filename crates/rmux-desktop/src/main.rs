@@ -49,6 +49,7 @@ mod settings_search;
 mod settings_editor;
 mod dialog;
 mod shortcuts;
+mod keycap;
 mod shortcut_label;
 use rmux_core::focus_trail;
 mod process_metrics;
@@ -4021,25 +4022,7 @@ impl Workspace {
                                             hints.get(index).cloned().flatten(),
                                             |row, hint| {
                                                 row.child(
-                                                    div()
-                                                        .id(("tab-menu-shortcut", index))
-                                                        .max_w(px(120.))
-                                                        .flex_shrink_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(crate::chrome_style::muted())
-                                                        .tooltip({
-                                                            let hint = hint.clone();
-                                                            move |_, cx| {
-                                                                cx.new(|_| {
-                                                                    pane_view::ControlHint(
-                                                                        hint.clone().into(),
-                                                                    )
-                                                                })
-                                                                .into()
-                                                            }
-                                                        })
-                                                        .child(hint),
+                                                    crate::keycap::binding(("tab-menu-shortcut", index), hint),
                                                 )
                                             },
                                         )
@@ -5464,7 +5447,7 @@ impl Render for Workspace {
                                     .child(
                                         crate::palette_view::footer()
                                             .justify_between()
-                                            .child("↑↓ choose · Enter open · Esc close")
+                                            .child(crate::keycap::guide(&[("↑↓","Choose"),("Enter","Open"),("Esc","Close")]))
                                             .child(crate::palette_view::result_position(
                                                 selected_row,
                                                 count,

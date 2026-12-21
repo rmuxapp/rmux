@@ -289,13 +289,7 @@ impl InputProbe {
                                         .child(div().flex_1().min_w_0().truncate().child(*label))
                                         .when_some(menu.hints[index].clone(), |row, hint| {
                                             row.child(
-                                                div()
-                                                    .max_w(px(120.))
-                                                    .flex_shrink_0()
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .text_color(rgb(0xa0a0a0))
-                                                    .child(hint),
+                                                crate::keycap::binding(("tab-menu-shortcut", index), hint),
                                             )
                                         })
                                     },

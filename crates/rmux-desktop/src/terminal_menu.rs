@@ -159,9 +159,7 @@ impl TerminalView {
                         .when_some(destination, |row, target| row.tooltip(move |_, cx| cx.new(|_| pane_view::ControlHint(target.clone().into())).into()))
                         .child(div().flex_1().min_w_0().truncate().child(*label))
                         .when_some(hints[index].clone(), |row, hint| row.child(
-                            div().id(("terminal-menu-shortcut", index)).max_w(px(120.)).flex_shrink_0().truncate().text_xs().text_color(crate::chrome_style::muted())
-                                .tooltip({ let hint = hint.clone(); move |_, cx| cx.new(|_| pane_view::ControlHint(hint.clone().into())).into() })
-                                .child(hint)
+                            crate::keycap::binding(("terminal-menu-shortcut", index), hint)
                         ))
                 })))
         )).with_priority(2).into_any_element()

@@ -495,19 +495,19 @@ impl Render for CopyMode {
                     .child(icons::icon("close"))))
             .child(div().px_3().py_1().text_xs().child(self.message.clone()))
             .when_some(self.buffer_name.clone(), |root, input| root.child(div().px_3().py_2()
-                .child(div().text_xs().mb_1().child("Buffer name · Enter saves/replaces · Esc cancels · Kept until app quits"))
+                .child(div().text_xs().mb_1().child(crate::keycap::guide(&[("", "Buffer name"), ("Enter", "Save or replace"), ("Esc", "Cancel"), ("", "Kept until app quits")])))
                 .child(input)))
             .when_some(self.search.clone(), |root, search| root.child(div().px_3().py_2()
-                .child(div().text_xs().mb_1().child("Search snapshot · Enter to search · Shift-Enter previous"))
+                .child(div().text_xs().mb_1().child(crate::keycap::guide(&[("", "Search snapshot"), ("Enter", "Search"), ("Shift+Enter", "Previous")])))
                 .child(search)))
             .when(!self.search_message.is_empty(), |root| root.child(div().px_3().py_1().text_xs().child(self.search_message.clone())))
             .child(list(self.scroll.clone(), move |index, _, cx| entity.update(cx, |this, cx| this.row(index, cx)))
                 .flex_1().min_h_0().w_full())
             .when_some(self.copy_message.clone(), |root, message| root.child(div().px_3().py_1().text_xs().text_color(crate::chrome_style::success()).child(message)))
             .child(div().px_3().py_2().text_xs().border_t_1().border_color(crate::chrome_style::border())
-                .child(if self.rectangular { "Rectangle mode · Arrows move · Shift / Space select · r characters · Enter copy · Esc close" }
-                    else if self.characters { "Character mode · ←→ / h l move · Shift / Space select · r rectangle · c lines · Enter copy · Esc close" }
-                    else { "Line mode · ↑↓ move · Shift / Space select · c characters · Enter copy · / search · Esc close" }))
+                .child(if self.rectangular { crate::keycap::guide(&[("", "Rectangle mode"), ("↑↓←→", "Move"), ("Shift / Space", "Select"), ("R", "Characters"), ("Enter", "Copy"), ("Esc", "Close")]) }
+                    else if self.characters { crate::keycap::guide(&[("", "Character mode"), ("←→ / H L", "Move"), ("Shift / Space", "Select"), ("R", "Rectangle"), ("C", "Lines"), ("Enter", "Copy"), ("Esc", "Close")]) }
+                    else { crate::keycap::guide(&[("", "Line mode"), ("↑↓", "Move"), ("Shift / Space", "Select"), ("C", "Characters"), ("Enter", "Copy"), ("/", "Search"), ("Esc", "Close")]) }))
     }
 }
 

@@ -254,12 +254,12 @@ impl InputProbe {
                                     )
                                     .child(div().min_w_0().flex_1().truncate().child(title))
                                     .when(panes > 1, |row| {
-                                        row.child(crate::palette_view::shortcut(format!(
+                                        row.child(div().text_xs().text_color(crate::chrome_style::muted()).child(format!(
                                             "{panes} splits"
                                         )))
                                     })
                                     .when(index == self.tabs.active_index(), |row| {
-                                        row.child(crate::palette_view::shortcut("Active"))
+                                        row.child(div().text_xs().text_color(crate::chrome_style::muted()).child("Active"))
                                     })
                                     .on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {

@@ -333,14 +333,19 @@ impl WorkspaceWindow {
         }
         let mut modes = div().flex().items_center().gap_1().flex_wrap();
         for (i, mode) in Mode::ALL.into_iter().enumerate() {
-            let title = if width < 410. {
-                mode.name().into()
-            } else {
-                format!("{}  {}", mode.name(), i + 1)
-            };
+            let key = i + 1;
             modes = modes.child(
-                control(("mission-mode", i), title, mode == board.mode).on_click(cx.listener(
-                    move |root, e: &ClickEvent, w, cx| {
+                control(("mission-mode", i), mode.name(), mode == board.mode)
+                    .when(width >= 410., |button| {
+                        button.gap(px(6.)).child(
+                            crate::keycap::cap(key.to_string())
+                                .debug_selector(move || format!("mission-key-{key}")),
+                        )
+                    })
+                    .tooltip(move |_, cx| {
+                        crate::keycap::tooltip(mode.name(), Some(key.to_string()), cx)
+                    })
+                    .on_click(cx.listener(move |root, e: &ClickEvent, w, cx| {
                         if e.standard_click()
                             && let Some(m) = root.mission.as_mut()
                         {
@@ -348,8 +353,7 @@ impl WorkspaceWindow {
                             m.focus.focus(w);
                             cx.notify();
                         }
-                    },
-                )),
+                    })),
             );
         }
         let waiting = board.panes().filter(|p| p.waiting).count();
@@ -509,17 +513,35 @@ impl WorkspaceWindow {
             header = header.child(search.take().unwrap());
         }
         let header = header.child(scope).child(close);
-        let foot = if board.stale {
-            "Selection changed · Enter to confirm the new pane"
+        let foot = crate::keycap::guide(if board.stale {
+            &[("", "Selection changed"), ("Enter", "Confirm new pane")]
         } else if !previews {
-            "Previews hidden · Enter to open · Esc to return"
+            &[("", "Previews hidden"), ("Enter", "Open"), ("Esc", "Back")]
         } else if board.mode == Mode::Focus && width >= 620. {
-            "PgUp / PgDn  Workspace     Arrows  Navigate     Enter  Open     Tab  Views     Esc  Back"
+            &[
+                ("PgUp / PgDn", "Workspace"),
+                ("↑↓←→", "Navigate"),
+                ("Enter", "Open"),
+                ("Tab", "Views"),
+                ("Esc", "Back"),
+            ]
         } else if width < 620. {
-            "Tab  Views     /  Search     Enter  Open     Esc  Back"
+            &[
+                ("Tab", "Views"),
+                ("/", "Search"),
+                ("Enter", "Open"),
+                ("Esc", "Back"),
+            ]
         } else {
-            "↑ ↓ ← →  Navigate     Enter  Open pane     Space  Focus     Tab  Cycle views     /  Search     Esc  Back"
-        };
+            &[
+                ("↑↓←→", "Navigate"),
+                ("Enter", "Open pane"),
+                ("Space", "Focus"),
+                ("Tab", "Cycle views"),
+                ("/", "Search"),
+                ("Esc", "Back"),
+            ]
+        });
         div()
             .size_full()
             .flex()
@@ -539,17 +561,9 @@ impl WorkspaceWindow {
                 |d, delta| d.opacity(0.68 + delta * 0.32),
             ))
             .child(
-                div()
-                    .py_2()
-                    .text_xs()
-                    .truncate()
+                foot.py_2()
                     .flex_shrink_0()
-                    .text_color(if board.stale {
-                        color::warning()
-                    } else {
-                        color::muted()
-                    })
-                    .child(foot),
+                    .when(board.stale, |d| d.text_color(color::warning())),
             )
             .into_any_element()
     }
