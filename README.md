@@ -2,15 +2,15 @@
 
 <img src="docs/brand/rmux.svg" width="72" height="72" alt="rmux: split panes and a terminal prompt">
 
-**A native terminal workspace built for responsiveness.**
+**A native terminal workspace and AI agent harness for Codex and Claude Code.**
 
 rmux combines Ghostty terminals with project workspaces, split panes, and
 keyboard-first navigation. Built in Rust with a GPU-rendered interface, it puts
 input latency, idle CPU, and memory use at the center of development.
 
-Keep your shells and coding agents together without losing sight of what is
-running. See the [performance measurements and remaining work](docs/performance.md)
-for the current evidence; cross-platform performance acceptance is still in progress.
+Run coding agents alongside your shells and dev servers. When an agent needs
+approval, jump to its terminal, review the request, and decide there.
+See [performance measurements and remaining work](docs/performance.md) for current results.
 
 ![rmux with project workspaces and split terminals](docs/images/rmux.png)
 
@@ -27,13 +27,31 @@ for the current evidence; cross-platform performance acceptance is still in prog
   command palette, and configure shortcuts for common actions and commands.
 - **Keep track of background work.** In-app notifications and unread indicators
   help you find terminals that need attention.
-- **Follow coding agents.** Enable the [Agents dashboard](docs/user-guide.md#agents-dashboard) for live previews and a macOS menu bar queue. See [Codex](docs/user-guide.md#codex-status-and-notifications)
-  and [Claude Code](docs/user-guide.md#claude-code-status-and-notifications)
-  progress and jump to a pane that needs approval from the command palette.
 - **Make it yours.** Adjust text size, padding, terminal colors, cursor behavior,
   and copy-on-select from Settings or the configuration file.
 - **Automate your workspace.** The optional local socket and bundled `rmuxctl`
   let scripts create workspaces, send input, read terminal output, and notify you.
+
+## An AI agent harness for the terminal
+
+Enable **Settings → Agents** to see which agents are working, waiting for
+input, or finished across projects. Filter by **Needs attention** and press
+**Enter** to open the selected pane. On macOS, the menu bar also lets you
+jump directly to a waiting agent. Hide terminal previews in Settings when
+sharing your screen.
+
+- Toggle the dashboard with **⌘⌥A** on macOS or **Ctrl+Alt+A** on Linux and Windows.
+- Jump to the next agent needing attention in this window with **⌘⌥J** or **Ctrl+Alt+J**.
+- With [Unix socket automation](docs/guide/automation.md#unix-socket-automation)
+  configured, follow requests with `rmuxctl list-agents --attention --text --follow`.
+
+The dashboard uses status reports from your tools. On macOS and Linux, follow
+the [Codex](docs/user-guide.md#codex-status-and-notifications) or
+[Claude Code](docs/user-guide.md#claude-code-status-and-notifications) setup
+guide. Enabling Agents leaves provider settings and approval decisions with you.
+
+[See the Agents dashboard](https://rmux.app/ai-agent-harness/) ·
+[Read the keyboard and privacy guide](docs/user-guide.md#agents-dashboard)
 
 ## Install
 
