@@ -983,6 +983,8 @@ fn sidebar_overview_shortcuts_align_with_workspace_keys(cx: &mut gpui::TestAppCo
         assert_eq!(key.right(), ws.right());
     }
     let key = cx.debug_bounds("agents-sidebar-shortcut").unwrap();
+    assert_eq!(key.size, cx.debug_bounds("mission-sidebar-shortcut").unwrap().size);
+    assert_eq!(key.size.height, ws.size.height);
     cx.simulate_click(key.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     cx.update(|_, cx| assert!(root.read(cx).dashboard.is_some()));

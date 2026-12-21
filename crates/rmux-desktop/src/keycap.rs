@@ -4,8 +4,18 @@
 use crate::chrome_style as color;
 use gpui::{prelude::*, *};
 
+// Match AppKit's monospacedSystemFont. The browser bundles Fira Mono.
+const KEY_FONT: &str = if cfg!(target_os = "macos") {
+    ".AppleSystemUIFontMonospaced"
+} else if cfg!(target_arch = "wasm32") {
+    "Fira Mono"
+} else {
+    crate::FONT_FAMILY
+};
+
 pub(crate) fn cap(key: impl Into<SharedString>) -> Div {
-    div()
+    let key = key.into();
+    let cap = div()
         .flex_shrink_0()
         .min_w(px(18.))
         .h(px(19.))
@@ -16,12 +26,25 @@ pub(crate) fn cap(key: impl Into<SharedString>) -> Div {
         .border_color(color::border())
         .bg(color::surface())
         .text_color(color::foreground())
+        .font_family(KEY_FONT)
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(11.))
         .line_height(px(16.))
         .text_center()
-        .truncate()
-        .child(key.into())
+        .truncate();
+
+    // Use a small visual gap instead of full-width spaces in the shortcut text.
+    // Keep multi-stroke bindings in one text run for normal ellipsis handling.
+    let suffix = key.trim_start_matches(['⌃', '⌥', '⇧', '⌘']);
+    if suffix.len() == key.len() || suffix.is_empty() || key.contains(char::is_whitespace) {
+        return cap.child(key);
+    }
+    let modifiers = &key[..key.len() - suffix.len()];
+    cap.flex()
+        .justify_center()
+        .gap(px(2.5))
+        .children(modifiers.chars().map(|c| div().flex_shrink_0().child(c.to_string())))
+        .child(div().min_w_0().truncate().child(suffix.to_owned()))
 }
 
 /// Bounded menu, palette and sidebar labels keep the full binding on hover.

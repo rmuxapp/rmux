@@ -5781,7 +5781,7 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-p", ShowCommandPalette, None),
-                KeyBinding::new("cmd-alt-o", ToggleMissionControl, None),
+                shortcuts::mission_default(true),
                 KeyBinding::new("cmd-o", OpenFolder, None),
                 KeyBinding::new("cmd-shift-f", ShowTerminalSearch, None),
                 KeyBinding::new("cmd-shift-n", NewWindow, None),
@@ -5819,7 +5819,7 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-q", Quit, None),
                 KeyBinding::new("ctrl-shift-p", ShowCommandPalette, None),
-                KeyBinding::new("ctrl-alt-o", ToggleMissionControl, None),
+                shortcuts::mission_default(false),
                 KeyBinding::new("ctrl-shift-o", OpenFolder, None),
                 KeyBinding::new("ctrl-alt-shift-f", ShowTerminalSearch, None),
                 KeyBinding::new("ctrl-alt-n", NewWindow, None),

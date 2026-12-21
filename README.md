@@ -40,7 +40,7 @@ input, or finished across projects. Filter by **Needs attention** and press
 jump directly to a waiting agent. Hide terminal previews in Settings when
 sharing your screen.
 
-- Toggle the dashboard with **⌘⌥A** on macOS or **Ctrl+Alt+A** on Linux and Windows.
+- Toggle the dashboard with **⇧⌘A** on macOS or **Ctrl+Alt+A** on Linux and Windows.
 - Jump to the next agent needing attention in this window with **⌘⌥J** or **Ctrl+Alt+J**.
 - With [Unix socket automation](docs/guide/automation.md#unix-socket-automation)
   configured, follow requests with `rmuxctl list-agents --attention --text --follow`.
@@ -57,7 +57,7 @@ guide. Enabling Agents leaves provider settings and approval decisions with you.
 
 ## Mission Control
 
-Press **⌘⌥O** on macOS or **Ctrl+Alt+O** on Linux and Windows to see
+Press **⇧⌘M** on macOS or **Ctrl+Alt+O** on Linux and Windows to see
 terminals across your rmux windows. **Map** shows nested splits, **Rows**
 fits more workspaces on screen, and **Focus** enlarges one workspace.
 Press **/** to find a pane and **Enter** to jump to it. [Mission Control](docs/user-guide.md#mission-control)

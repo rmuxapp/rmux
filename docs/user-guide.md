@@ -229,7 +229,7 @@ applies edits. No configuration file is created automatically.
 
 Choose **Mission Control** at the top left, **View → Mission Control**,
 or **Toggle Mission Control** in the command palette. The shortcut is
-**⌘⌥O** on macOS and **Ctrl+Alt+O** on Linux and Windows. It opens with
+**⇧⌘M** on macOS and **Ctrl+Alt+O** on Linux and Windows. It opens with
 your current terminal selected. Click any preview to jump to that pane.
 
 | Key | Action |
@@ -272,7 +272,7 @@ If a selected report disappears, confirm the replacement before opening it.
 
 | Action | macOS | Linux and Windows |
 | --- | --- | --- |
-| Toggle dashboard | ⌘⌥A | Ctrl+Alt+A |
+| Toggle dashboard | ⇧⌘A | Ctrl+Alt+A |
 | Next agent needing attention in this window | ⌘⌥J | Ctrl+Alt+J |
 | Notifications | ⌘⌥N | Ctrl+Alt+Shift+N |
 | Program status in a terminal | ⌘⌥S | Ctrl+Alt+S |

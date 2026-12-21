@@ -273,9 +273,13 @@ pub fn refresh_agents(cx: &mut App) {
     }
 }
 
+pub(crate) fn mission_default(mac: bool) -> KeyBinding {
+    KeyBinding::new(if mac { "cmd-shift-m" } else { "ctrl-alt-o" }, ToggleMissionControl, None)
+}
+
 pub(crate) fn agent_defaults(mac: bool) -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new(if mac { "cmd-alt-a" } else { "ctrl-alt-a" }, ToggleAgentDashboard, None),
+        KeyBinding::new(if mac { "cmd-shift-a" } else { "ctrl-alt-a" }, ToggleAgentDashboard, None),
         KeyBinding::new(if mac { "cmd-alt-j" } else { "ctrl-alt-j" }, NextAgentAttention, None),
         KeyBinding::new(if mac { "cmd-alt-n" } else { "ctrl-alt-shift-n" }, ToggleNotifications, None),
         KeyBinding::new(if mac { "cmd-alt-s" } else { "ctrl-alt-s" }, ToggleProgramStatus, Some("Terminal")),
@@ -349,10 +353,23 @@ mod tests {
     use gpui::{KeyBinding, KeyContext, Keymap, Keystroke};
     fn settings(value: serde_json::Value) -> Preferences { serde_json::from_value(value).unwrap() }
     #[test]
+    fn overview_keycaps_match_the_bound_actions() {
+        for (mac, agents, mission) in [(true, "⇧⌘A", "⇧⌘M"), (false, "Ctrl+Alt+A", "Ctrl+Alt+O")] {
+            let mut defaults = super::agent_defaults(mac);
+            defaults.push(super::mission_default(mac));
+            let map = Keymap::new(defaults);
+            let label = |action: &dyn gpui::Action| {
+                crate::shortcut_label::binding_label(map.bindings_for_action(action).last().unwrap(), mac)
+            };
+            assert_eq!(label(&crate::ToggleAgentDashboard), agents);
+            assert_eq!(label(&crate::ToggleMissionControl), mission);
+        }
+    }
+    #[test]
     fn agent_shortcuts_match_their_actions_on_both_platforms() {
         for mac in [true,false] {
             let map=Keymap::new(super::agent_defaults(mac));
-            let keys = if mac {["cmd-alt-a","cmd-alt-j","cmd-alt-n","cmd-alt-s"]} else {["ctrl-alt-a","ctrl-alt-j","ctrl-alt-shift-n","ctrl-alt-s"]};
+            let keys = if mac {["cmd-shift-a","cmd-alt-j","cmd-alt-n","cmd-alt-s"]} else {["ctrl-alt-a","ctrl-alt-j","ctrl-alt-shift-n","ctrl-alt-s"]};
             let expected: [Box<dyn gpui::Action>;4]=[Box::new(crate::ToggleAgentDashboard),Box::new(crate::NextAgentAttention),Box::new(crate::ToggleNotifications),Box::new(crate::ToggleProgramStatus)];
             for (key,action) in keys.into_iter().zip(expected) {
                 let (bindings,_)=map.bindings_for_input(&[Keystroke::parse(key).unwrap()], &[KeyContext::parse("Terminal").unwrap()]);

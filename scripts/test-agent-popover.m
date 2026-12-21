@@ -49,8 +49,8 @@ int main(void) {
                 @"detail" : @"Claude Code · Release",
                 @"status" : @"Done"
             } ],
-            @"agents_key" : @"⌥⌘A",
-            @"mission_key" : @"⌥⌘O"
+            @"agents_key" : @"⇧⌘A",
+            @"mission_key" : @"⇧⌘M"
         };
         NSData *payload = [NSJSONSerialization dataWithJSONObject:@{
             @"menu" : menu,

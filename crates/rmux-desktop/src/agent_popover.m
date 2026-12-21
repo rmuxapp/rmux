@@ -151,16 +151,33 @@ static void ring(NSPoint center, CGFloat radius, CGFloat fraction, NSColor *colo
         text(self.title, NSMakeRect(39, mid - 9, w - 194, 19), 13, NSFontWeightMedium, NSColor.labelColor,
              NSTextAlignmentLeft);
         if (self.key.length) {
-            CGFloat size = MIN(
-                134, ceil([self.key sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}]
-                              .width) +
-                         12);
-            NSRect box = NSMakeRect(w - size - 10, mid - 10, size, 20);
+            NSFont *font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightMedium];
+            NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+            style.alignment = NSTextAlignmentCenter;
+            style.lineBreakMode = NSLineBreakByTruncatingTail;
+            NSMutableAttributedString *label = [[NSMutableAttributedString alloc]
+                initWithString:self.key
+                    attributes:@{
+                        NSFontAttributeName : font,
+                        NSForegroundColorAttributeName : NSColor.labelColor,
+                        NSParagraphStyleAttributeName : style
+                    }];
+            // Match the modifier gap in keycap.rs without changing the binding.
+            NSCharacterSet *modifiers = [NSCharacterSet characterSetWithCharactersInString:@"⌃⌥⇧⌘"];
+            if ([self.key rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location ==
+                NSNotFound) {
+                NSUInteger n = 0;
+                while (n + 1 < self.key.length && [modifiers characterIsMember:[self.key characterAtIndex:n]])
+                    n++;
+                if (n)
+                    [label addAttribute:NSKernAttributeName value:@2.5 range:NSMakeRange(0, n)];
+            }
+            CGFloat size = MIN(134, MAX(18, ceil(label.size.width) + 10));
+            NSRect box = NSMakeRect(w - size - 10, mid - 9.5, size, 19);
             fill(box, 4, NSColor.separatorColor);
-            fill(NSMakeRect(box.origin.x + 1, box.origin.y + 1, size - 2, 17), 3,
+            fill(NSMakeRect(box.origin.x + 1, box.origin.y + 1, size - 2, 16), 3,
                  NSColor.controlBackgroundColor);
-            text(self.key, NSOffsetRect(box, 0, 2), 12, NSFontWeightMedium, NSColor.labelColor,
-                 NSTextAlignmentCenter);
+            [label drawInRect:NSInsetRect(NSOffsetRect(box, 0, 2), 4, 0)];
         }
     }
 }
