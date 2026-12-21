@@ -277,9 +277,10 @@ If a selected report disappears, confirm the replacement before opening it.
 | Notifications | ⌘⌥N | Ctrl+Alt+Shift+N |
 | Program status in a terminal | ⌘⌥S | Ctrl+Alt+S |
 
-On macOS the optional **rmux** menu bar item counts requests and failures
-with **!** and completed reports with **✓**. Open its menu to jump to a
-terminal in any window. It lists up to twelve entries per section. The
+On macOS the optional **rmux** menu bar icon shows the highest-priority
+agent status in its lower-right pane. **!** means a request or failure needs
+attention, **✓** means work completed, and three bars mean work is running.
+Hover for counts or open the menu to jump to a terminal in any window. It lists up to twelve entries per section. The
 menu contains workspace, tab, app and status labels. Terminal text stays out
 of that menu. Opening a terminal can acknowledge a completion or error.
 It never answers an agent or approves a command.

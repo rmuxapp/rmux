@@ -28,20 +28,84 @@ struct Menu {
     running: Vec<(String, u64)>,
     idle: usize,
 }
-impl Menu {
-    fn title(&self) -> String {
-        let mut title = "rmux".to_string();
-        if !self.pending.is_empty() {
-            title.push_str(&format!("  {}!", self.pending.len()));
-        }
-        if !self.done.is_empty() {
-            title.push_str(&format!("  {}✓", self.done.len()));
-        }
-        if self.pending.is_empty() && self.done.is_empty() && !self.running.is_empty() {
-            title.push_str(&format!("  {} running", self.running.len()));
-        }
-        title
+// The lower-right pane carries the highest priority status. The silhouette
+// and width stay constant so changes never push other menu items around.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Icon {
+    Idle,
+    Working,
+    Done,
+    Attention,
+}
+
+impl Icon {
+    fn svg(self) -> String {
+        let mark = match self {
+            Self::Idle => r#"<rect x="10" y="9" width="8" height="7" rx="1"/>"#,
+            Self::Working => r#"<path d="M10 11h2v4h-2zM13 9h2v6h-2zM16 12h2v3h-2z"/>"#,
+            Self::Done => {
+                r#"<path d="m11 12.5 2 2 4-5" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+            }
+            Self::Attention => {
+                r#"<rect x="13" y="8" width="2" height="5" rx="1"/><circle cx="14" cy="15" r="1"/>"#
+            }
+        };
+        // Use a transparent cutout for the prompt so AppKit can tint the
+        // entire template, including while the dropdown is highlighted.
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="16" viewBox="0 0 18 16">
+            <path fill-rule="evenodd" d="M1 0h6q1 0 1 1v14q0 1-1 1H1q-1 0-1-1V1q0-1 1-1zM2 5l2.2 3L2 11l1.4 1L6.5 8 3.4 4z"/>
+            <rect x="10" y="0" width="8" height="6" rx="1"/>{mark}</svg>"#
+        )
     }
+
+    fn image(self) -> *mut Object {
+        let svg = self.svg();
+        unsafe {
+            let data: *mut Object =
+                msg_send![class!(NSData), dataWithBytes:svg.as_ptr() length:svg.len()];
+            let image: *mut Object = msg_send![class!(NSImage), alloc];
+            let image: *mut Object = msg_send![image, initWithData:data];
+            if image.is_null() {
+                return msg_send![class!(NSImage), imageWithSystemSymbolName:string("terminal") accessibilityDescription:string("rmux Agents")];
+            }
+            let _: () = msg_send![image, setTemplate:YES];
+            msg_send![image, autorelease]
+        }
+    }
+}
+
+impl Menu {
+    fn icon(&self) -> Icon {
+        if !self.pending.is_empty() {
+            Icon::Attention
+        } else if !self.done.is_empty() {
+            Icon::Done
+        } else if !self.running.is_empty() {
+            Icon::Working
+        } else {
+            Icon::Idle
+        }
+    }
+
+    fn summary(&self) -> String {
+        let mut parts = vec!["rmux Agents".to_owned()];
+        for (count, label) in [
+            (self.pending.len(), "needing attention"),
+            (self.done.len(), "completed"),
+            (self.running.len(), "working"),
+            (self.idle, "idle"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {label}"));
+            }
+        }
+        if parts.len() == 1 {
+            parts.push("No active reports".into());
+        }
+        parts.join(" · ")
+    }
+
     fn snapshot(cx: &App) -> Option<Self> {
         let prefs = cx.global::<Preferences>();
         if !prefs.agents_enabled || !prefs.agents_menu_bar {
@@ -134,6 +198,7 @@ struct Item {
     bar: *mut Object,
     status: *mut Object,
     target: *mut Object,
+    icon: Option<Icon>,
 }
 impl Drop for Item {
     fn drop(&mut self) {
@@ -172,13 +237,21 @@ impl Item {
                 bar,
                 status,
                 target,
+                icon: None,
             })
         }
     }
-    fn show(&self, data: &Menu) {
+    fn show(&mut self, data: &Menu) {
         unsafe {
             let button: *mut Object = msg_send![self.status, button];
-            let _: () = msg_send![button,setTitle:string(&data.title())];
+            let icon = data.icon();
+            if self.icon != Some(icon) {
+                let _: () = msg_send![button, setImage:icon.image()];
+                self.icon = Some(icon);
+            }
+            let summary = string(&data.summary());
+            let _: () = msg_send![button, setToolTip:summary];
+            let _: () = msg_send![button, setAccessibilityLabel:summary];
             let menu: *mut Object = msg_send![class!(NSMenu), new];
             let _: () = msg_send![menu,setAutoenablesItems:NO];
             let add = |text: &str, tag: Option<u64>| {
@@ -258,7 +331,7 @@ pub(crate) fn install(cx: &mut App) {
                         if item.is_none() {
                             item = Item::new();
                         }
-                        if let Some(handle) = &item {
+                        if let Some(handle) = &mut item {
                             handle.show(data);
                         }
                     } else {
@@ -294,14 +367,25 @@ pub(crate) fn install(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::Menu;
+    use super::{Icon, Menu};
     #[test]
-    fn agent_menu_prioritizes_pending_and_done_counts() {
+    fn agent_menu_icon_prioritizes_attention_and_preserves_counts() {
         let mut menu = Menu::default();
+        assert_eq!(menu.icon(), Icon::Idle);
+        assert_eq!(menu.summary(), "rmux Agents · No active reports");
         menu.running.push(("private".into(), 1));
-        assert_eq!(menu.title(), "rmux  1 running");
-        menu.pending.push(("question".into(), 2));
+        assert_eq!(menu.icon(), Icon::Working);
         menu.done.push(("done".into(), 3));
-        assert_eq!(menu.title(), "rmux  1!  1✓");
+        assert_eq!(menu.icon(), Icon::Done);
+        menu.pending.push(("question".into(), 2));
+        menu.pending.push(("error".into(), 4));
+        menu.idle = 1;
+        assert_eq!(menu.icon(), Icon::Attention);
+        assert_eq!(
+            menu.summary(),
+            "rmux Agents · 2 needing attention · 1 completed · 1 working · 1 idle"
+        );
+        menu.pending.clear();
+        assert_eq!(menu.icon(), Icon::Done);
     }
 }
