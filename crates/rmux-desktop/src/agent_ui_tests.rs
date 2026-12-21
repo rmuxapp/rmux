@@ -647,3 +647,26 @@ fn themed_dialog_explicit_confirmation_returns_original_index(cx: &mut gpui::Tes
         .update(cx, |root, w, cx| assert_focused(root, 0, w, cx))
         .unwrap();
 }
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn agent_sidebar_clears_native_window_controls(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let (root, cx) = cx.add_window_view(|w, cx| {
+        let mut root = workspace(w, cx);
+        root.sidebar_width = 160.;
+        root
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("agents-sidebar").unwrap();
+    assert!(button.origin.y >= gpui::px(36.));
+    assert!(button.origin.x < gpui::px(10.));
+    cx.simulate_click(button.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(root.read(cx).dashboard.is_some()));
+    assert_eq!(cx.debug_bounds("agents-sidebar"), Some(button));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(root.read(cx).dashboard.is_none()));
+    assert_eq!(cx.debug_bounds("agents-sidebar"), Some(button));
+}

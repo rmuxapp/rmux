@@ -342,12 +342,12 @@ impl WorkspaceWindow {
         let active = self.dashboard.is_some();
         div()
             .id("agents-sidebar")
+            .debug_selector(|| "agents-sidebar".into())
             .mx_1()
             .mt_1()
             .h(px(36.))
             .px_3()
             .flex_shrink_0()
-            .when(cfg!(target_os = "macos"), |d| d.pl(px(78.)))
             .flex()
             .items_center()
             .gap_2()

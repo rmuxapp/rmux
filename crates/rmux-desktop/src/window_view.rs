@@ -4955,6 +4955,7 @@ impl Render for WorkspaceWindow {
             self.close_handler_installed = true;
         }
 
+        let show_agents = cx.global::<Preferences>().agents_enabled && cx.global::<Preferences>().agents_sidebar;
         let sidebar_width = crate::sidebar_interaction::visible_width(self.sidebar_width, window);
         let overlay_inspector = chrome_style::overlay_inspector(f32::from(window.viewport_size().width), if self.sidebar { sidebar_width } else { 0. });
         div()
@@ -5127,10 +5128,19 @@ impl Render for WorkspaceWindow {
             .when(self.sidebar, |div| {
                 div.child(
                     crate::sidebar_presentation::sidebar(sidebar_width)
-                        .when(cx.global::<Preferences>().agents_enabled && cx.global::<Preferences>().agents_sidebar, |sidebar| sidebar.child(self.agent_button(agent_attention, cx)))
+                        // AppKit overlays the traffic lights. Reserve the whole titlebar
+                        // above the Agents hit target, including its selection border.
+                        .when(show_agents && cfg!(target_os = "macos"), |sidebar| sidebar.child(
+                            gpui::div().id("sidebar-titlebar").h(px(36.)).flex_shrink_0()
+                                .on_mouse_down(MouseButton::Left, |event, window, _| {
+                                    if event.click_count == 2 { window.zoom_window(); }
+                                    else { window_geometry::drag_titlebar(window); }
+                                })
+                        ))
+                        .when(show_agents, |sidebar| sidebar.child(self.agent_button(agent_attention, cx)))
                         .child(
                             crate::sidebar_presentation::header().group("sidebar-controls")
-                                .when(cfg!(target_os = "macos"), |header| header.pl(px(80.)))
+                                .when(!show_agents && cfg!(target_os = "macos"), |header| header.pl(px(80.)))
                                  .child(gpui::div().id("sidebar-title-drag").flex_1().min_w_0().truncate().text_xs().text_color(crate::chrome_style::muted())
                                     .on_mouse_down(MouseButton::Left, |event, window, _| { if cfg!(target_os = "macos") { if event.click_count == 2 { window.zoom_window(); } else { window_geometry::drag_titlebar(window); } } })
                                     .child(if self.workspace_state.sidebar_selection.len() > 1 { format!("{} selected", self.workspace_state.sidebar_selection.len()) } else { "Workspaces".into() }))
