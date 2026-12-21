@@ -138,7 +138,10 @@ without requiring a shortcut.
 ## Arrange workspaces, tabs, and panes
 
 Use the sidebar to switch workspaces. Pin frequently used ones, add a color or
-description, and organize related workspaces into groups.
+description, and organize related workspaces into groups. A thin accent bar
+marks the open workspace, Mission Control, or Agents. A dot beside a name
+shows its custom workspace or group color. Selecting several workspaces for
+grouping adds neutral outlines without moving the accent bar.
 
 - **Resize a split:** drag its divider. Double-click to balance adjacent panes.
 - **Focus one pane:** use **Toggle Pane Zoom** (or double-click a split pane's slim header), then toggle it again to return to the layout.

@@ -4963,6 +4963,9 @@ impl Render for WorkspaceWindow {
 
         let show_mission = cx.global::<Preferences>().mission_control_sidebar;
         let in_workspace = self.dashboard.is_none() && self.mission.is_none();
+        let active_sidebar_workspace = self.workspace_state.entries.get(self.workspace_state.active)
+            .filter(|_| in_workspace)
+            .map(|entry| self.workspace_state.groups.visible_workspace(entry.workspace.entity_id()));
         let show_agents = cx.global::<Preferences>().agents_enabled && cx.global::<Preferences>().agents_sidebar;
         let sidebar_width = crate::sidebar_interaction::visible_width(self.sidebar_width, window);
         let overlay_inspector = chrome_style::overlay_inspector(f32::from(window.viewport_size().width), if self.sidebar { sidebar_width } else { 0. });
@@ -5199,10 +5202,12 @@ impl Render for WorkspaceWindow {
                                     let container = cx.entity_id();
                                     let target = entry.workspace.entity_id();
                                     let menu_group = header.map(|group| group.id);
-                                    let selected = self.workspace_state.sidebar_selection.contains(&target) || in_workspace && index == self.workspace_state.active || in_workspace && header.is_some_and(|group| group.collapsed && self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| group.members.contains(&entry.workspace.entity_id())));
+                                    let selected = active_sidebar_workspace == Some(target);
+                                    let marked = self.workspace_state.sidebar_selection.contains(&target);
+                                    let row_color = header.map_or(entry.color, |group| group.color);
                                     let drop_owner = cx.weak_entity();
                                     let hover_owner = drop_owner.clone();
-                                    crate::sidebar_presentation::row(("workspace", entry.workspace.entity_id()), selected, header.map(|group| group.color).unwrap_or(entry.color))
+                                    crate::sidebar_presentation::row(("workspace", target), selected, marked)
                                         .group("workspace-controls")
                                         .when(compact, |row| row.py(px(1.)).px_2())
                                         .when(group.is_some() && header.is_none(), |row| row.ml(px(20.)))
@@ -5284,7 +5289,8 @@ impl Render for WorkspaceWindow {
                                                     ))
                                                         .child(gpui::div().flex_1().min_w_0().flex().items_center().gap_1()
                                                             .when_some(sidebar_presentation::workspace_icon(header.map(|group| group.icon.clone()).unwrap_or_else(|| entry.icon.clone()), header.is_some(), selected), |row, icon| row.child(icon))
-                                                            .child(sidebar_presentation::title_frame(("workspace-name", target))
+                                                            .when_some(row_color, |row, color| row.child(sidebar_presentation::color_dot(color)))
+                                                            .child(sidebar_presentation::title_frame(("workspace-name", target), selected)
                                                                 .tooltip({
                                                                     let root = cx.weak_entity();
                                                                     let fallback = display_name.clone();
@@ -5323,7 +5329,7 @@ impl Render for WorkspaceWindow {
                                                                 .child(hint)))
                                                     }))
                                                         .when_some(workspace_statuses.get(&target).and_then(|status| status.badge()), |column, (text, tint)| {
-                                                            column.child(gpui::div().id(("workspace-status", target)).text_xs().text_color(rgb(tint)).truncate()
+                                                            column.child(gpui::div().id(("workspace-status", target)).text_xs().text_color(chrome_style::sidebar_status(tint)).truncate()
                                                                 .tooltip({ let text = text.clone(); move |_, cx| cx.new(|_| pane_view::ControlHint(text.clone().into())).into() })
                                                                 .child(text))
                                                         })

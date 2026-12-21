@@ -1,5 +1,6 @@
 //! Workspace sidebar geometry and selection styling shared by both hosts.
 use gpui::{prelude::*, *};
+use crate::chrome_style as color;
 
 /// Compact project context prioritizes the working folder, not its ancestors.
 /// Full paths remain available in the row tooltip. Remote context includes
@@ -21,14 +22,26 @@ pub(crate) fn header() -> Stateful<Div> {
     div().h(px(36.)).flex_shrink_0().px_3().flex().items_center().border_b_1()
         .border_color(crate::chrome_style::border()).text_sm().id("workspace-list-header")
 }
-pub(crate) fn row(id: impl Into<ElementId>, selected: bool, color: Option<u32>) -> Stateful<Div> {
-    div().id(id).mx_1().mb(px(2.)).px_3().py_2().rounded(px(5.)).text_size(px(13.)).cursor_pointer()
+/// The rail marks the open destination only. Its absolute position keeps
+/// titles and hit targets stationary as focus moves between rows.
+pub(crate) fn destination(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    div().id(id).relative().mx_1().px_3().rounded(px(5.)).cursor_pointer()
         .border_1().border_color(gpui::transparent_black())
-        .when(selected, |row| row.bg(crate::chrome_style::selected()).border_color(crate::chrome_style::selected_border()).text_color(crate::chrome_style::selected_text()))
-        .when_some(color, |row, color| row.bg(crate::chrome_style::custom_fill(color, selected, false))
-            .when(selected, |row| row.border_color(crate::chrome_style::custom_border(color))))
-        .hover(move |style| style.bg(color.map(|color| crate::chrome_style::custom_fill(color, selected, true))
-            .unwrap_or_else(|| if selected {crate::chrome_style::selected_hover()} else {crate::chrome_style::hover()})))
+        .when(active, |row| row.child(
+            div().absolute().left(px(0.)).top(px(5.)).bottom(px(5.))
+                .w(px(3.)).rounded_full().bg(color::accent()).debug_selector(|| "sidebar-active-bar".into())
+        ))
+}
+
+pub(crate) fn row(id: impl Into<ElementId>, active: bool, marked: bool) -> Stateful<Div> {
+    destination(id, active).mb(px(2.)).py_2().text_size(px(13.))
+        // Modifier-click selects workspaces for a batch action without opening them.
+        .when(marked, |row| row.bg(color::hover()).border_color(color::border()))
+        .hover(move |style| style.bg(if marked { color::hover_strong() } else { color::hover() }))
+}
+
+pub(crate) fn color_dot(rgb: u32) -> Div {
+    div().size(px(8.)).flex_shrink_0().rounded_full().bg(color::custom_border(rgb))
 }
 
 pub(crate) fn group_toggle(id: impl Into<ElementId>, collapsed: bool) -> Stateful<Div> {
@@ -58,14 +71,15 @@ pub(crate) fn workspace_icon(custom: Option<String>, group: bool, selected: bool
 }
 
 /// Shared title geometry and full-label access in compact sidebars.
-pub(crate) fn title_frame(id: impl Into<ElementId>) -> Stateful<Div> {
+pub(crate) fn title_frame(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     div().id(id).flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD)
+        .when(active, |title| title.text_color(color::accent()).font_weight(FontWeight::BOLD))
 }
 // Browser preview uses plain titles; native rows compose their own title content.
 #[cfg(target_family = "wasm")]
-pub(crate) fn title(id: impl Into<ElementId>, text: SharedString) -> Stateful<Div> {
+pub(crate) fn title(id: impl Into<ElementId>, text: SharedString, active: bool) -> Stateful<Div> {
     let hint = text.clone();
-    title_frame(id)
+    title_frame(id, active)
         .tooltip(move |_, cx| cx.new(|_| crate::control_hint::ControlHint(hint.clone())).into())
         .child(text)
 }

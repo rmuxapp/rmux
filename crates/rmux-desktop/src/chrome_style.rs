@@ -57,7 +57,7 @@ impl Default for Palette {
     fn default() -> Self { Self::new(0x12141a, 0xdcdfe6, 0xa99be8, 0xf0b85b, 0xf18a8a, 0x9fceb0) }
 }
 thread_local! { static CURRENT: Cell<Palette> = Cell::new(Palette::default()); }
-thread_local! { static CUSTOM: RefCell<Vec<(u32, [Rgba; 4])>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static CUSTOM: RefCell<Vec<(u32, [Rgba; 5])>> = const { RefCell::new(Vec::new()) }; }
 pub(crate) fn set_palette(palette: Palette) {
     CURRENT.with(|current| current.set(palette));
     CUSTOM.with(|cache| cache.borrow_mut().clear());
@@ -66,7 +66,6 @@ macro_rules! colors {
     ($($name:ident),+ $(,)?) => { $(pub(crate) fn $name() -> Rgba { CURRENT.with(|current| gpui::rgb(current.get().$name)) })+ };
 }
 colors!(background, surface, elevated, hover, foreground, muted, border, accent, selected, selected_hover, selected_border, warning, danger, success, on_accent, hover_strong);
-pub(crate) fn selected_text() -> Rgba { foreground() }
 pub(crate) fn selected_detail() -> Rgba { foreground() }
 
 /// Keep a useful terminal width when an inspector is open. Narrow windows
@@ -122,12 +121,14 @@ fn derive_custom_fill(color: u32, selected: bool, hovered: bool) -> Rgba {
         gpui::rgb(palette.background)
     })
 }
-fn custom_paints(color: u32) -> [Rgba; 4] {
+fn custom_paints(color: u32) -> [Rgba; 5] {
     CUSTOM.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some((_, colors)) = cache.iter().find(|(key, _)| *key == color) { return *colors; }
         let colors = [derive_custom_fill(color, false, false), derive_custom_fill(color, true, false),
-            derive_custom_fill(color, true, true), CURRENT.with(|current| gpui::rgb(readable(color, current.get().background, 3.)))];
+            derive_custom_fill(color, true, true),
+            CURRENT.with(|current| gpui::rgb(readable(color, current.get().background, 3.))),
+            CURRENT.with(|current| gpui::rgb(readable(color, current.get().hover, 4.5)))];
         // Bound user-controlled custom colors; recompute only after a theme change
         // or cache eviction, never do contrast math on every animation frame.
         if cache.len() >= 128 { cache.clear(); }
@@ -139,3 +140,5 @@ pub(crate) fn custom_fill(color: u32, selected: bool, hovered: bool) -> Rgba {
     custom_paints(color)[if hovered { 2 } else { usize::from(selected) }]
 }
 pub(crate) fn custom_border(color: u32) -> Rgba { custom_paints(color)[3] }
+/// Keep status hues distinct from selection while making pale badges legible on light themes.
+pub(crate) fn sidebar_status(color: u32) -> Rgba { custom_paints(color)[4] }

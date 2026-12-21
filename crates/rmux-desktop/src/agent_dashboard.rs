@@ -360,31 +360,21 @@ impl WorkspaceWindow {
                 self.mission.is_some(),
             )
         };
-        div()
-            .id(id)
+        let tint = if active {
+            color::accent()
+        } else {
+            color::muted()
+        };
+        crate::sidebar_presentation::destination(id, active)
             .debug_selector(|| id.into())
-            .mx_1()
+            .hover(|style| style.bg(color::hover()))
             .mt_1()
             .h(px(36.))
-            .px_3()
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap_2()
-            .rounded_md()
-            .border_1()
-            .bg(if active {
-                color::selected()
-            } else {
-                color::elevated()
-            })
-            .border_color(if active {
-                color::selected_border()
-            } else {
-                color::border()
-            })
-            .cursor_pointer()
-            .hover(|s| s.bg(color::selected_hover()))
+            .text_color(tint)
             .when(cx.global::<Preferences>().sidebar_shortcut_hints, |b| {
                 b.tooltip(move |w, cx| {
                     let action: &dyn Action = if agents {
@@ -406,14 +396,18 @@ impl WorkspaceWindow {
                     }
                 }
             }))
-            .child(icons::icon(icon))
+            .child(icons::icon(icon).text_color(tint))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .child(title),
             )
             .when(count > 0 && cx.global::<Preferences>().agents_count, |d| {

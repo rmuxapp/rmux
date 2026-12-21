@@ -868,3 +868,37 @@ fn mission_click_opens_exact_split(cx: &mut gpui::TestAppContext) {
         assert_focused(root, 0, w, cx);
     });
 }
+
+#[gpui::test]
+fn sidebar_active_bar_tracks_navigation_independently_of_batch_selection(
+    cx: &mut gpui::TestAppContext,
+) {
+    setup(cx);
+    let (root, cx) = cx.add_window_view(workspace);
+    cx.run_until_parked();
+    let first = cx.debug_bounds("sidebar-active-bar").unwrap();
+    assert_eq!(first.size.width, gpui::px(3.));
+    assert!(first.top() > cx.debug_bounds("workspace-header").unwrap().bottom());
+    cx.update(|_, cx| {
+        root.update(cx, |root, cx| {
+            let second = &mut root.workspace_state.entries[1];
+            second.color = Some(0x71cbaa);
+            let target = second.workspace.entity_id();
+            root.extend_sidebar_selection(target, true, cx);
+            assert_eq!(root.workspace_state.sidebar_selection.len(), 2);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("sidebar-active-bar"), Some(first));
+    for name in ["mission-sidebar", "agents-sidebar"] {
+        let bounds = cx.debug_bounds(name).unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let bar = cx.debug_bounds("sidebar-active-bar").unwrap();
+        assert!(bar.top() > bounds.top() && bar.bottom() < bounds.bottom());
+        assert_eq!(bar.left(), first.left());
+    }
+    cx.update(|w, cx| root.update(cx, |root, cx| root.select(1, w, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-active-bar").unwrap().top() > first.bottom());
+}

@@ -378,13 +378,14 @@ impl Render for BrowserHost {
                         let (name, entity, pinned, metadata) = &self.workspace_state.entries[index];
                         let group = self.workspace_state.groups.containing(entity.entity_id());
                         let header = group.filter(|group| group.members.first() == Some(&entity.entity_id()));
-                        let selected = self.workspace_state.sidebar_selection.contains(&entity.entity_id()) || index == self.workspace_state.active || self.workspace_state.groups.visible_workspace(
+                        let marked = self.workspace_state.sidebar_selection.contains(&entity.entity_id());
+                        let selected = self.workspace_state.groups.visible_workspace(
                             self.workspace_state.entries[self.workspace_state.active].1.entity_id()) == entity.entity_id();
                         let target = entity.entity_id();
                         let container = cx.entity_id();
                         let menu_group = header.map(|group| group.id);
                         let drop_owner = cx.weak_entity();
-                        sidebar_presentation::row(("workspace",target),selected,header.map_or(metadata.color, |group| group.color))
+                        sidebar_presentation::row(("workspace",target),selected,marked)
                             .when(self.rename.is_none(), |row| row
                                 .on_drag(crate::drag_item::DragItem { kind: crate::drag_item::DragKind::Workspace, scope: container, container, item: target, label: header.map_or_else(|| name.clone(), |group| group.name.clone()).into() }, |item, _, _, cx| crate::drag_item::begin(item, cx))
                                 .can_drop(move |item, _, cx| item.downcast_ref::<crate::drag_item::DragItem>().is_some_and(|item| drop_owner.upgrade().is_some_and(|owner| {
@@ -416,7 +417,8 @@ impl Render for BrowserHost {
                                         })))
                                 })
                                 .when_some(sidebar_presentation::workspace_icon(header.map(|group| group.icon.clone()).unwrap_or_else(|| metadata.icon.clone()), header.is_some(), selected), |row, icon| row.child(icon))
-                                .child(sidebar_presentation::title(("workspace-name", target), header.map(|group| group.name.clone()).unwrap_or_else(|| name.clone()).into()))
+                                .when_some(header.map_or(metadata.color, |group| group.color), |row, color| row.child(sidebar_presentation::color_dot(color)))
+                                .child(sidebar_presentation::title(("workspace-name", target), header.map(|group| group.name.clone()).unwrap_or_else(|| name.clone()).into(), selected))
                                 .when(header.map_or(*pinned, |group| group.pinned), |row| row.child(
                                     sidebar_presentation::pin(("workspace-pin", entity.entity_id()), selected, header.is_some())))
                                 .when(header.is_some(), |row| row.child(sidebar_presentation::group_add(("group-add", target))
