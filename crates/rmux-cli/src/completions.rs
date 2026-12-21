@@ -18,6 +18,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("list-windows", &[]),
     ("list-workspaces", &["--window"]),
     ("list-panes", &["--window", "--workspace"]),
+    ("list-agents", &["--window", "--workspace", "--attention", "--names", "--text", "--follow"]),
     ("list-panels", &["--window", "--workspace"]),
     ("select-workspace", &["--workspace", "--activate"]),
     ("rename-workspace", &["--workspace"]),
@@ -39,6 +40,8 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("set-pane-zoom", &["--pane", "--zoomed"]),
     ("completions", &[]),
     ("claude", &[]),
+    ("codex", &[]),
+    ("codex-hooks", &["--check", "--merge", "--remove"]),
 ];
 
 pub fn script(shell: &str) -> Result<&'static str, String> {
@@ -85,7 +88,7 @@ pub fn candidates(args: &[OsString]) -> Vec<&'static str> {
     }
     let options = match command {
         None => return COMMANDS.iter().map(|(name, _)| *name)
-            .filter(|name| !explicit_socket || *name != "completions")
+            .filter(|name| !explicit_socket || !matches!(*name, "completions" | "claude" | "codex" | "codex-hooks"))
             .chain(["help", "--help"])
             .chain(["--socket", "--version"].into_iter().filter(|_| !explicit_socket))
             .filter(|name| name.starts_with(current)).collect(),
@@ -103,6 +106,7 @@ pub fn candidates(args: &[OsString]) -> Vec<&'static str> {
         },
     };
     let initial = previous.len() == 0;
+    if command.is_some_and(|arg| arg == "codex-hooks") && !initial { return Vec::new(); }
     let mut used = Vec::new();
     let mut used_kinds = Vec::new();
     let mut value_for = None;
@@ -116,7 +120,7 @@ pub fn candidates(args: &[OsString]) -> Vec<&'static str> {
         if options.contains(&word) {
             used.push(word);
             if !matches!(word, "--activate" | "--paste" | "--scrollback" | "--selection"
-                | "--follow" | "--json" | "--preserve-wraps" | "--bracketed") {
+                | "--follow" | "--attention" | "--names" | "--text" | "--json" | "--preserve-wraps" | "--bracketed") {
                 value_for = Some(word);
             }
         }
@@ -146,6 +150,10 @@ mod tests {
     fn switches_do_not_consume_values_and_event_kinds_remain_repeatable() {
         for (command, switch, next) in [
             ("read-events", "--follow", "--workspace"),
+            ("list-agents", "--attention", "--follow"),
+            ("list-agents", "--follow", "--workspace"),
+            ("list-agents", "--names", "--attention"),
+            ("list-agents", "--text", "--names"),
             ("pipe-pane", "--json", "--command"),
             ("read-screen", "--preserve-wraps", "--selection"),
             ("paste-buffer", "--bracketed", "--name"),
@@ -163,6 +171,11 @@ mod tests {
     }
     #[test]
     fn completion_respects_command_values_and_literal_text() {
+        assert_eq!(complete(&["codex-hooks", "--m"]), ["--merge"]);
+        assert!(complete(&["codex-hooks", "--check", ""]).is_empty());
+        assert!(complete(&["codex-hooks", "--merge", "file", "--"]).is_empty());
+        assert_eq!(complete(&["cod"]), ["codex", "codex-hooks"]);
+        assert!(complete(&["--socket", "/tmp/rpc", "cod"]).is_empty());
         assert!(complete(&["new-"]).contains(&"new-workspace"));
         assert!(complete(&["--socket", "/tmp/rmux socket", "send", "--"]).contains(&"--paste"));
         assert!(complete(&["--socket", ""]).is_empty());

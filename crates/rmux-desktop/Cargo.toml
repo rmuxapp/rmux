@@ -45,6 +45,7 @@ wry = { version = "=0.57.3", default-features = false, features = ["os-webview",
 libc = "=0.2.191"
 
 [features]
+ui-tests = ["gpui/test-support"]
 browser = ["dep:wry", "dep:block2", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit"]
 browser-probe = ["browser"]
 

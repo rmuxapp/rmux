@@ -110,6 +110,36 @@ Supported source-build targets are x86_64/aarch64 Linux GNU and Windows GNU. Out
 
 Source and archive layout follow the [official Ghostty installation documentation](https://lib.ghostty.org/vt/installing.html). Checksums were pinned from the versioned [release checksum manifest](https://release.files.ghostty.org/libghostty-vt/1.0.1/SHA256SUMS). The scripts verify SHA-256; they do not claim a separate minisign verification.
 
+## Agent workflow checks
+
+On macOS or Linux, run `mise run test-agent-ui` after preparing the terminal
+library. This enables GPUI test support and uses a virtual display with
+`/bin/cat` fixture terminals. The tests cover the command palette, filtered
+status updates, custom tab names, switching windows, keyboard focus, stale
+selections and cancellation of close prompts.
+The task enables runtime shaders so it can run without the standalone Metal
+compiler on macOS.
+
+On Unix the following batch builds both debug executables, checks each provider
+in a PTY, then follows two simulated Codex sessions and a Claude session in
+a native rmux process. It checks notification routing, live pane transfers
+and cleanup on exit. No provider account or API key is needed.
+
+```sh
+mise run smoke-agents
+mise exec -- python scripts/smoke-events.py
+```
+
+To check idle recovery, keep the same three sessions and CLI watcher open
+across multiple long polls. Each cycle moves the approval queue between
+panes and checks the live stream against a fresh query. For example, run
+`mise exec -- python scripts/smoke-agents.py --cycles 5 --idle-seconds 10`
+after the debug build.
+
+For a manual preview, run `mise exec -- python scripts/preview-workspace.py --scene agents`
+after the build and click **Agents** in the sidebar. The isolated profile enables
+the dashboard. The reports are synthetic.
+
 ## Validation status
 
 macOS workspace builds, terminal tests and native smoke checks have run. Windows archive checksum and layout were inspected on macOS, but the PowerShell scripts and application have not run on Windows. Full Linux/Windows runtime checks, IME, DPI, output pressure and teardown are still required before P0 can pass.

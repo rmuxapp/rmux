@@ -2,6 +2,7 @@
 use gpui::{prelude::*, *};
 use std::borrow::Cow;
 const ASSETS: &[(&str, &[u8])] = &[
+    ("icons/warning.svg", include_bytes!("../assets/icons/warning.svg")),
     ("icons/check.svg", include_bytes!("../assets/icons/check.svg")),
     ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
     ("icons/sliders.svg", include_bytes!("../assets/icons/sliders.svg")),
@@ -22,6 +23,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("icons/sidebar.svg", include_bytes!("../assets/icons/sidebar.svg")),
     ("icons/split-right.svg", include_bytes!("../assets/icons/split-right.svg")),
     ("icons/split-down.svg", include_bytes!("../assets/icons/split-down.svg")),
+    ("icons/agents.svg", include_bytes!("../assets/icons/agents.svg")),
     ("icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
 ];
 pub struct Assets;

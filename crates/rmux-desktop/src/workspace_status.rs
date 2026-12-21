@@ -1,6 +1,59 @@
 //! Summarize cached status from every live tab, including inactive panes.
 use rmux_terminal::{Progress, ProgressState, program_status::{State, Summary}};
 
+/// Keep the picker and the public agent list in the same order.
+pub(super) fn agent_priority(state: State) -> u8 {
+    match state {
+        State::Blocked => 0,
+        State::Error => 1,
+        State::Done => 2,
+        State::Working => 3,
+        State::Idle => 4,
+    }
+}
+
+/// Shared public fields. Raw IDs, titles and messages belong to surface.list only.
+pub(super) fn agent_fields(summary: &Summary) -> serde_json::Value {
+    use rmux_terminal::program_status::Kind;
+    let record = &summary.record;
+    let state = match record.state {
+        State::Idle => "idle",
+        State::Working => "working",
+        State::Done => "done",
+        State::Blocked => "blocked",
+        State::Error => "error",
+    };
+    let kind = match record.kind {
+        Kind::None => "none",
+        Kind::Permission => "permission",
+        Kind::Question => "question",
+        Kind::Auth => "auth",
+    };
+    serde_json::json!({
+        "count": summary.count, "state": state, "kind": kind,
+        "progress": record.progress, "app": record.app,
+    })
+}
+
+/// Cycle in sidebar order even when focus has already acknowledged an error.
+/// The current pane is an anchor regardless of its state. Use no saved index:
+/// moves, closures and status updates can all occur between invocations.
+pub(super) fn next_attention<T: Copy + Eq>(
+    current: Option<T>,
+    panes: impl IntoIterator<Item = (T, Option<State>, bool)>,
+) -> Option<T> {
+    let mut first = None;
+    let mut past_current = false;
+    for (target, state, exited) in panes {
+        if !exited && matches!(state, Some(State::Blocked | State::Error)) {
+            if past_current { return Some(target); }
+            first.get_or_insert(target);
+        }
+        past_current |= current == Some(target);
+    }
+    first
+}
+
 #[derive(Default)]
 pub(super) struct WorkspaceStatus {
     selected: Option<(u8, String, u32)>,
@@ -48,6 +101,25 @@ impl WorkspaceStatus {
 mod tests {
     use super::*;
     use rmux_terminal::program_status::{Kind, Record};
+
+    #[test]
+    fn agent_navigation_uses_current_position_even_after_acknowledgement() {
+        let panes = [
+            (1, Some(State::Error), false),
+            (2, None, false),
+            (3, Some(State::Blocked), true),
+            (4, Some(State::Working), false),
+            (5, Some(State::Blocked), false),
+            (6, Some(State::Done), false),
+        ];
+        assert_eq!(next_attention(Some(1), panes), Some(5));
+        assert_eq!(next_attention(Some(2), panes), Some(5));
+        assert_eq!(next_attention(Some(5), panes), Some(1));
+        assert_eq!(next_attention(None, panes), Some(1));
+        assert_eq!(next_attention(Some(9), panes), Some(1));
+        assert_eq!(next_attention(Some(5), panes[4..].iter().copied()), Some(5));
+        assert_eq!(next_attention(Some(2), panes[1..4].iter().copied()), None);
+    }
 
     fn report(app: &str, state: State) -> Summary {
         Summary { record: Record { id: "task".into(), state, kind: Kind::None,

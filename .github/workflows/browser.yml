@@ -15,6 +15,9 @@ on:
       - scripts/bootstrap-ghostty.sh
       - scripts/smoke-native-quit.py
       - scripts/smoke-events.py
+      - scripts/smoke-agents.py
+      - scripts/test-claude-integration.py
+      - scripts/test-codex-integration.py
       - .github/workflows/browser.yml
   pull_request:
     paths:
@@ -29,6 +32,9 @@ on:
       - scripts/bootstrap-ghostty.sh
       - scripts/smoke-native-quit.py
       - scripts/smoke-events.py
+      - scripts/smoke-agents.py
+      - scripts/test-claude-integration.py
+      - scripts/test-codex-integration.py
       - .github/workflows/browser.yml
 permissions:
   contents: read
@@ -89,6 +95,11 @@ jobs:
           mise exec -- cargo build --locked -p rmux-desktop -p rmux-cli --features browser
           mise exec -- cargo test --locked -p rmux-cli
           mise exec -- python scripts/smoke-events.py
+      - name: Test agent status and notifications with local fixtures
+        run: |
+          mise exec -- python scripts/test-claude-integration.py
+          mise exec -- python scripts/test-codex-integration.py
+          mise exec -- python scripts/smoke-agents.py
       - name: Test renderer reclamation and diagnostics
         run: |
           mise exec -- cargo test --locked -p rmux-desktop --features browser row_cache::tests

@@ -63,14 +63,17 @@ pub struct Batch {
     pub has_more: bool,
     pub gap: Option<&'static str>,
 }
-struct State { epoch: String, sequence: u64, events: VecDeque<(u64, Event)>, waiters: Vec<(u64, async_channel::Sender<()>, Read)>, next_waiter: u64 }
+struct State { agent_views: Vec<async_channel::Sender<()>>, epoch: String, sequence: u64, events: VecDeque<(u64, Event)>, waiters: Vec<(u64, async_channel::Sender<()>, Read)>, next_waiter: u64 }
 impl Default for State {
     fn default() -> Self {
         let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        Self { epoch: format!("{}-{time}", std::process::id()), sequence: 0, events: VecDeque::new(), waiters: Vec::new(), next_waiter: 0 }
+        Self { agent_views: Vec::new(), epoch: format!("{}-{time}", std::process::id()), sequence: 0, events: VecDeque::new(), waiters: Vec::new(), next_waiter: 0 }
     }
 }
 impl State {
+    fn wake_agent_views(&mut self) {
+        self.agent_views.retain(|wake| !matches!(wake.try_send(()), Err(async_channel::TrySendError::Closed(_))));
+    }
     fn cursor(&self, sequence: u64) -> String { format!("{}:{sequence}", self.epoch) }
     pub fn push(&mut self, kind: &'static str, surface: gpui::EntityId, notification: Option<u64>) {
         self.push_resource(kind, Some(surface), None, notification);
@@ -81,6 +84,10 @@ impl State {
         let event = Event { cursor: self.cursor(self.sequence), kind,
             surface_id: surface.map(|id| id.as_u64().to_string()), workspace_id: workspace.map(|id| id.as_u64().to_string()), notification_id: notification.map(|id| id.to_string()) };
         for (_, wake, filter) in &self.waiters { if filter.matches(&event) { let _ = wake.try_send(()); } }
+        if matches!(kind, "surface.created" | "surface.status_changed" | "surface.exited" | "surface.closed"
+            | "surface.location_invalidated" | "workspace.location_invalidated" | "workspace.renamed" | "surface.title_changed" | "workspace.closed") {
+            self.wake_agent_views();
+        }
         self.events.push_back((self.sequence, event));
     }
     pub fn read(&self, request: &Read) -> Result<Batch, &'static str> {
@@ -113,6 +120,15 @@ impl Journal {
     fn push(&self, kind: &'static str, surface: gpui::EntityId, notification: Option<u64>) {
         self.0.borrow_mut().push(kind, surface, notification);
     }
+    // Local palettes never compete with bounded RPC waiters. No event payloads
+    // are copied, and each open palette has at most one outstanding wake-up.
+    pub fn watch_agents(&self) -> async_channel::Receiver<()> {
+        let (sender, receiver) = async_channel::bounded(1);
+        let mut state = self.0.borrow_mut();
+        state.agent_views.retain(|view| !view.is_closed());
+        state.agent_views.push(sender);
+        receiver
+    }
     pub fn subscribe(&self, filter: &Read) -> Result<Waiter, &'static str> {
         let mut state = self.0.borrow_mut();
         if state.waiters.len() >= MAX_WAITERS { return Err("Too many pending event reads"); }
@@ -134,6 +150,11 @@ impl Journal {
 /// Moves with workspace ownership; retained render entities do not delay close.
 pub struct WorkspaceLifetime { journal: Journal, workspace: gpui::EntityId, closed: std::cell::Cell<bool> }
 impl WorkspaceLifetime {
+    pub fn renamed(&self) {
+        if !self.closed.get() {
+            self.journal.0.borrow_mut().push_resource("workspace.renamed", None, Some(self.workspace), None);
+        }
+    }
     pub fn location_invalidated(&self) {
         if !self.closed.get() {
             self.journal.0.borrow_mut().push_resource("workspace.location_invalidated", None, Some(self.workspace), None);
@@ -158,6 +179,11 @@ impl SurfaceLifetime {
     }
 }
 impl Drop for SurfaceLifetime { fn drop(&mut self) { self.close(); } }
+/// Pane and tab ordinals are local presentation details. Refresh other open
+/// windows without adding a location event to the surface ownership journal.
+pub fn layout_reordered(cx: &gpui::App) {
+    cx.global::<Journal>().0.borrow_mut().wake_agent_views();
+}
 pub fn publish(kind: &'static str, surface: gpui::EntityId, notification: Option<u64>, cx: &mut gpui::App) {
     cx.global_mut::<Journal>().push(kind, surface, notification);
 }
@@ -165,6 +191,24 @@ pub fn publish(kind: &'static str, surface: gpui::EntityId, notification: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_views_coalesce_independently_of_rpc_waiters() {
+        let journal = Journal::default();
+        let surface = gpui::EntityId::from(4294967297);
+        let updates = journal.watch_agents();
+        journal.push("surface.bell", surface, None);
+        assert!(updates.is_empty());
+        for _ in 0..10 { journal.push("surface.status_changed", surface, None); }
+        assert_eq!(updates.len(), 1);
+        let waiters: Vec<_> = (0..MAX_WAITERS).map(|_| journal.subscribe(&Read::default()).unwrap()).collect();
+        assert_eq!(waiters.len(), MAX_WAITERS);
+        updates.try_recv().unwrap();
+        journal.surface(surface).close();
+        updates.try_recv().unwrap();
+        drop(updates);
+        journal.push("surface.location_invalidated", surface, None);
+        assert!(journal.0.borrow().agent_views.is_empty());
+    }
     #[test]
     fn workspace_lifetime_filters_wake_and_close_only_once() {
         let journal = Journal::default();

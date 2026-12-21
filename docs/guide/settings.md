@@ -276,6 +276,30 @@ be combined with `--rpc-stdio-live`. Existing definitions without `mode` retain
 their terminal behavior. Standalone `--command` has no project identity, so
 commands using `{project_dir}` must be invoked inside rmux instead.
 
+## Agents (Preview)
+
+Enable the [Agents dashboard](../user-guide.md#agents-dashboard) in Settings
+and choose **Save** to persist changes. Disabling it returns to your workspace
+and removes the dashboard shortcuts and menu bar item. Your shells, provider
+hooks and existing CLI automation continue running.
+
+| JSON key | Default | Purpose |
+| --- | --- | --- |
+| `agents_enabled` | false | Enable the dashboard, picker and agent bindings |
+| `agents_sidebar` | true | Show Agents above Workspaces |
+| `agents_menu_bar` | true | Show the macOS status item |
+| `agents_count` | true | Count attention requests in this window's sidebar |
+| `agents_previews` | true | Show short, read-only viewport excerpts while open |
+| `agents_notifications` | true | Show new launcher notifications while Agents is enabled |
+| `agents_completed` | true | Include completed reports on the dashboard and menu bar |
+| `agents_startup` | false | Open the dashboard on a normal launch |
+| `agents_privacy` | false | Hide terminal excerpts even when previews are enabled |
+
+Privacy mode leaves app, workspace and tab names visible. It does not mask
+the terminal itself or the notification history. The **Enable Agents?** dialog appears
+on the first normal launch after installation or an update. It stores small release and dismissal markers beside the configuration file.
+An explicit `agents_enabled` value suppresses the invitation.
+
 ## Custom keyboard shortcuts
 
 **View → Keyboard Shortcuts…** lists effective command bindings for the current
@@ -421,7 +445,7 @@ Supported action names: `new_workspace`, `new_window`, `new_tab`, `new_local_tab
 `find_older`, `find_newer`, `increase_font_size`, `decrease_font_size`,
 `reset_font_size`, `use_configured_font`,
 `palette`, `toggle_zoom`, `toggle_sidebar`, `settings`, `notifications`,
-`next_unread`, `mark_all_read`, `find`, `reload_settings`, and `disabled`. Graphical binding editing,
+`next_unread`, `toggle_agent_dashboard`, `show_agents`, `next_agent_attention`, `mark_all_read`, `find`, `reload_settings`, and `disabled`. Graphical binding editing,
 complete upstream shortcut coverage remain pending. Invalid custom bindings identify
 their zero-based `keybindings` array index and context. Duplicate and chord-prefix
 errors also identify the conflicting entry; bindings in different scopes remain
@@ -696,6 +720,12 @@ tab/workspace/window, or `never` to disable these confirmations. The Quit rmux
 action shares the policy. Set the variable before launching rmux; invalid values
 fail startup. OS-originated quit routes, Windows foreground-job detection and
 background jobs or commands that replace the shell remain pending.
+
+When a close dialog opens, it lists how many affected terminals currently
+report working, waiting for approval or waiting for other input. Each terminal
+counts once, using its highest-priority program report when the dialog opens.
+A close warning can also appear for processes that do not publish status.
+Cancel and open **Show Agents** to inspect the reporting panes before closing.
 
 ## Workspace group shortcuts
 

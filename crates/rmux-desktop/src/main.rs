@@ -35,7 +35,7 @@ mod events;
 mod socket_transport;
 mod close_policy;
 use cell_metrics::CellMetrics;
-use close_policy::{ClosePolicy, PromptGate};
+use close_policy::{ClosePolicy, PromptGate, ReportedWork};
 mod command_palette;
 mod palette_view;
 mod composition;
@@ -47,6 +47,7 @@ mod memory_view;
 mod settings_view;
 mod settings_search;
 mod settings_editor;
+mod dialog;
 mod shortcuts;
 mod shortcut_label;
 use rmux_core::focus_trail;
@@ -102,6 +103,7 @@ mod split_view;
 mod split_interaction;
 mod split_presentation;
 mod window_view;
+
 mod window_geometry;
 mod workspace_groups;
 use layout::{Axis as SplitAxis, PaneTree};
@@ -342,9 +344,15 @@ fn request_quit(cx: &mut App) {
         return;
     };
     let detail = format!("Quit across {} {}? This stops all owned terminal processes and discards their output history.", windows.len(), if windows.len() == 1 { "window" } else { "windows" });
-    let answer = target.update(cx, |_, window, cx| window.prompt(PromptLevel::Warning,
-        "Quit rmux?", Some(&detail),
-        &["Cancel", "Quit rmux"], cx));
+    let mut reports = ReportedWork::default();
+    for window in &windows {
+        if let Ok(root) = window.read(cx) { root.include_close_reports(&mut reports, cx); }
+    }
+    let detail = reports.detail(detail);
+    let answer = target.update(cx, |_, window, cx| {
+        window.activate_window();
+        window.prompt(PromptLevel::Warning, "Quit rmux?", Some(&detail), &["Cancel", "Quit rmux"], cx)
+    });
     let Ok(answer) = answer else { return };
     cx.global_mut::<Shutdowns>().quit_prompt = true;
     cx.spawn(async move |cx| {
@@ -515,6 +523,9 @@ actions!(
         RenameTab,
         ToggleWorkspacePin,
         NextUnreadTerminal,
+        ToggleAgentDashboard,
+        ShowAgents,
+        NextAgentAttention,
         MarkAllRead,
         ToggleNotifications,
         DismissAllNotifications,
@@ -1022,6 +1033,11 @@ impl TerminalView {
                             view.engine_notification_revision = notification.revision;
                             let visible = notification.visibility == rmux_terminal::NotificationVisibility::Invisible
                                 && window_view::terminal_is_visible(cx.entity_id(), cx);
+                            let settings = cx.global::<Preferences>();
+                            if settings.agents_enabled && !settings.agents_notifications
+                                && matches!(notification.title.as_str(), "Claude" | "Codex")
+                                && matches!(notification.body.as_str(), "Approval needed" | "Input needed" | "Waiting for input" | "Response ready" | "Agent encountered an error")
+                                && view.program_status.as_ref().is_some_and(|summary| matches!(summary.record.id.as_str(), "rmux-claude" | "rmux-codex")) { continue; }
                             if notification.visibility.allows(view.input_focused, visible) {
                                 view.store_notification(notification.title.clone(), notification.body.clone(), cx);
                                 metadata_changed = true;
@@ -3146,6 +3162,7 @@ impl Workspace {
         let Some((_, next)) = self.tabs.move_active(delta) else {
             return;
         };
+        events::layout_reordered(cx);
         self.tab_scroll.scroll_to_item(next);
         self.reconcile_tab_picker(cx);
         cx.emit(WorkspaceMetadataChanged);
@@ -3643,6 +3660,7 @@ impl Workspace {
                 if from != to {
                     let tab = self.tabs.remove(from);
                     self.tabs.insert(to, tab);
+                    events::layout_reordered(cx);
                     self.reconcile_tab_picker(cx);
                     cx.emit(WorkspaceMetadataChanged);
                 }
@@ -4409,9 +4427,11 @@ impl Workspace {
             crate::close_policy::display_name(&tab.read(cx).tab_title(cx))
         );
         let count = tab.read(cx).terminals.len();
-        let detail = format!(
+        let mut reports = ReportedWork::default();
+        reports.include_tab(tab.read(cx), cx);
+        let detail = reports.detail(format!(
             "Closing this tab stops its {count} split terminals and discards their output history."
-        );
+        ));
         let answer = window.prompt(
             PromptLevel::Warning,
             &title,
@@ -4539,10 +4559,14 @@ impl Workspace {
             .find(|tab| tab.entity_id() == keep)
             .map(|tab| crate::close_policy::display_name(&tab.read(cx).tab_title(cx)))
             .unwrap_or_else(|| "Current tab".into());
-        let detail = format!(
+        let mut reports = ReportedWork::default();
+        for tab in self.tabs.iter().filter(|tab| targets.contains(&tab.entity_id())) {
+            reports.include_tab(tab.read(cx), cx);
+        }
+        let detail = reports.detail(format!(
             "Close {} {description}? {consequence} “{keeper}” will remain open.",
             targets.len()
-        );
+        ));
         let answer = window.prompt(
             PromptLevel::Warning,
             title,
@@ -5527,6 +5551,9 @@ fn main() {
             std::process::exit(2);
         }
     }
+    let agents_launch = matches!(&command, startup::Command::Launch {directory:None, argv, ..} if argv.is_empty())
+        && !live_rpc_stdio && activate_startup && std::env::var_os("RMUX_BENCH_PANES").is_none();
+    let offer_agents = agents_launch && preferences.offer_agents();
     // Freeze recovery policy for this launch. Explicit commands/layouts and
     // benchmarks neither restore nor overwrite the normal recovery file.
     let recovery_path = if matches!(&command, startup::Command::Launch { directory: None, argv, .. } if argv.is_empty())
@@ -5746,6 +5773,7 @@ fn main() {
         chrome_style::set_palette(preferences.chrome_palette());
         cx.observe_global::<Preferences>(|cx| {
             chrome_style::set_palette(cx.global::<Preferences>().chrome_palette());
+            shortcuts::refresh_agents(cx);
             cx.refresh_windows();
         }).detach();
         cx.set_global(preferences::AppearanceBaseline(preferences.clone()));
@@ -5759,6 +5787,7 @@ fn main() {
         cx.set_global(preferences::LastSettingsSave::default());
         cx.set_global(diagnostics::ExportState::default());
         cx.set_global(PromptGate::default());
+        dialog::install(cx);
         cx.set_global(InitialDirectory(initial_directory.clone()));
         cx.set_global(InitialCommand(prepared_command.take()));
         if diagnostics::destination().is_some() {
@@ -6175,6 +6204,9 @@ fn main() {
                         name: "Status and Notifications".into(),
                         items: vec![
                             MenuItem::action("Next Unread Terminal", NextUnreadTerminal),
+                            MenuItem::action("Toggle Agents Dashboard", ToggleAgentDashboard),
+                            MenuItem::action("Show Agents", ShowAgents),
+                            MenuItem::action("Next Agent Needing Attention", NextAgentAttention),
                             MenuItem::action("Mark All Read in This Window", MarkAllRead),
                             MenuItem::action("Toggle Notifications", ToggleNotifications),
                             MenuItem::action("Toggle Program Status", ToggleProgramStatus),
@@ -6271,6 +6303,14 @@ fn main() {
                 }
             }
         }
+        if agents_launch && (offer_agents || (preferences.agents_enabled && preferences.agents_startup)) {
+            if let Some(handle) = cx.active_window().and_then(|w| w.downcast::<window_view::WorkspaceWindow>())
+                .or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<window_view::WorkspaceWindow>())) {
+                let _ = handle.update(cx, |root,window,cx| root.agent_startup(offer_agents,window,cx));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if !live_rpc_stdio && benchmark_panes.is_none() { window_view::agent_menu::install(cx); }
         open_project::listen(project_receiver, cx);
         let socket_directory = std::env::var_os("RMUX_SOCKET_DIR").map(std::path::PathBuf::from)
             .or_else(|| cx.global::<Preferences>().socket_directory.clone());

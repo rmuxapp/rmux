@@ -262,6 +262,15 @@ pub struct Preferences {
     pub controls_on_hover: bool,
     pub hide_top_bar: bool,
     pub compact_sidebar: bool,
+    pub agents_enabled: bool,
+    pub agents_sidebar: bool,
+    pub agents_menu_bar: bool,
+    pub agents_count: bool,
+    pub agents_previews: bool,
+    pub agents_notifications: bool,
+    pub agents_completed: bool,
+    pub agents_startup: bool,
+    pub agents_privacy: bool,
     pub cursor_opacity: u8,
     pub foreground_color: Option<HexColor>,
     pub background_color: Option<HexColor>,
@@ -312,6 +321,15 @@ impl Default for Preferences {
             controls_on_hover: false,
             hide_top_bar: false,
             compact_sidebar: false,
+            agents_enabled: false,
+            agents_sidebar: true,
+            agents_menu_bar: true,
+            agents_count: true,
+            agents_previews: true,
+            agents_notifications: true,
+            agents_completed: true,
+            agents_startup: false,
+            agents_privacy: false,
             cursor_opacity: 100,
             foreground_color: None,
             background_color: None,
@@ -598,6 +616,15 @@ impl Preferences {
             && self.socket_directory == other.socket_directory
             && self.shell_history_directory == other.shell_history_directory
             && self.restore_session == other.restore_session
+            && self.agents_enabled == other.agents_enabled
+            && self.agents_sidebar == other.agents_sidebar
+            && self.agents_menu_bar == other.agents_menu_bar
+            && self.agents_count == other.agents_count
+            && self.agents_previews == other.agents_previews
+            && self.agents_notifications == other.agents_notifications
+            && self.agents_completed == other.agents_completed
+            && self.agents_startup == other.agents_startup
+            && self.agents_privacy == other.agents_privacy
     }
     pub fn restore_panel(&mut self, baseline: &Self) {
         self.restore_appearance(baseline);
@@ -611,6 +638,15 @@ impl Preferences {
         self.socket_directory = baseline.socket_directory.clone();
         self.shell_history_directory = baseline.shell_history_directory.clone();
         self.restore_session = baseline.restore_session.clone();
+        self.agents_enabled = baseline.agents_enabled;
+        self.agents_sidebar = baseline.agents_sidebar;
+        self.agents_menu_bar = baseline.agents_menu_bar;
+        self.agents_count = baseline.agents_count;
+        self.agents_previews = baseline.agents_previews;
+        self.agents_notifications = baseline.agents_notifications;
+        self.agents_completed = baseline.agents_completed;
+        self.agents_startup = baseline.agents_startup;
+        self.agents_privacy = baseline.agents_privacy;
     }
     pub fn edit_panel_value(&self, key: &str, value: serde_json::Value) -> Result<Self> {
         ensure!(matches!(key, "foreground_color" | "background_color" | "cursor_color" | "cursor_text"
@@ -1851,5 +1887,71 @@ impl From<CellColor> for rmux_core::terminal_frame::CellPaint {
             CellColor::CellForeground => Self::CellForeground,
             CellColor::CellBackground => Self::CellBackground,
         }
+    }
+}
+
+impl Preferences {
+    #[cfg(all(test, unix, feature = "ui-tests"))]
+    pub(crate) fn agent_test_profile(path: PathBuf) -> Self {
+        Self { source: Some(path), ..Self::default() }
+    }
+
+    pub fn offer_agents(&self) -> bool {
+        let Some(path) = self.source.as_ref() else { return false; };
+        if self.agents_enabled || path.with_extension("agents-v1.dismissed").exists() {return false;}
+        if let Ok(Some(bytes)) = config_bytes(path) {
+            let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {return false;};
+            if json.get("agents_enabled").is_some() {return false;}
+        }
+        let marker = path.with_extension(format!("agents-{}.seen",env!("CARGO_PKG_VERSION")));
+        !marker.exists()
+    }
+
+    /// Returns whether this process created the marker.
+    pub fn record_agent_choice(&self, never: bool) -> Result<bool> {
+        let path=self.source.as_ref().context("No configuration path")?;
+        let marker=if never {path.with_extension("agents-v1.dismissed")}
+            else {path.with_extension(format!("agents-{}.seen",env!("CARGO_PKG_VERSION")))};
+        std::fs::create_dir_all(marker.parent().context("Missing settings directory")?)?;
+        match std::fs::File::create_new(marker) {
+            Ok(_)=>Ok(true),
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>Ok(false),
+            Err(e)=>Err(e.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod agent_preferences_tests {
+    use super::Preferences;
+    #[test]
+    fn agent_invitation_respects_existing_profiles_and_explicit_choices() -> anyhow::Result<()> {
+        let dir=tempfile::tempdir()?;
+        let path=dir.path().join("config.json");
+        let prefs=Preferences{source:Some(path.clone()),..Preferences::default()};
+        assert!(prefs.offer_agents());
+        assert!(prefs.record_agent_choice(false)?);
+        assert!(!prefs.record_agent_choice(false)?);
+        std::fs::write(&path,"{}")?;
+        assert!(!prefs.offer_agents());
+        std::fs::remove_file(path.with_extension(format!("agents-{}.seen",env!("CARGO_PKG_VERSION"))))?;
+        assert!(prefs.offer_agents());
+        std::fs::write(&path,r#"{"agents_enabled":false}"#)?;
+        assert!(!prefs.offer_agents());
+        std::fs::write(&path,r#"{"font_size":17}"#)?;
+        let mut draft=prefs.clone();
+        draft.agents_enabled=true;
+        draft.agents_privacy=true;
+        draft.agents_menu_bar=false;
+        draft.save_panel_with_receipt(&prefs)?;
+        let read=prefs.reload()?;
+        assert!(read.agents_enabled && read.agents_privacy && !read.agents_menu_bar);
+        assert_eq!(read.font_size,17.);
+        assert!(!read.offer_agents());
+        std::fs::write(&path,"{}")?;
+        prefs.record_agent_choice(true)?;
+        assert!(!prefs.offer_agents());
+        assert_eq!(std::fs::read_to_string(&path)?,"{}");
+        Ok(())
     }
 }

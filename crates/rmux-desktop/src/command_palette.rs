@@ -269,6 +269,7 @@ pub enum PaletteEvent {
     Run(Box<dyn Action>),
     SelectWorkspace(EntityId),
     SelectWindowWorkspace(AnyWindowHandle, EntityId),
+    SelectAgent(Option<AnyWindowHandle>, EntityId, EntityId),
     SelectTerminal(EntityId, EntityId),
     SearchTerminal { window: Option<AnyWindowHandle>, workspace: EntityId, terminal: EntityId, query: String, preview: bool },
     SelectWindowTerminal(AnyWindowHandle, EntityId, EntityId),
@@ -517,7 +518,12 @@ fn terminal_group_headings(matches: &[usize], groups: &std::collections::HashMap
     headings
 }
 
+#[path = "agent_picker.rs"]
+mod agent_picker;
+pub(super) use agent_picker::AgentRow;
+
 pub struct CommandPalette {
+    agent_watch: Option<Task<()>>,
     terminal_groups: std::collections::HashMap<usize, (EntityId, String)>,
     terminal_headings: std::collections::HashMap<usize, String>,
     headings: std::collections::HashMap<String, usize>,
@@ -669,6 +675,11 @@ impl CommandPalette {
         command!(ToggleWorkspacePin);
         command!(PreviousWorkspace);
         command!(NextUnreadTerminal);
+        if cx.global::<Preferences>().agents_enabled {
+            command!(ToggleAgentDashboard);
+            command!(ShowAgents);
+            command!(NextAgentAttention);
+        }
         command!(MarkAllRead);
         command!(ToggleNotifications);
         command!(DismissAllNotifications);
@@ -1221,7 +1232,7 @@ impl CommandPalette {
         )
         .detach();
         Self {
-            input, heading, empty_message, buffer_rename: None, feedback: None, preview_link: None, code_scroll: Default::default(), directory_input: false, terminal_search_input: false, ssh_input: false, shortcuts_only: false, hex_preview: false, markdown_preview: false, wrap_preview: false, folder_navigation: None, preview_navigation: None, preview_history: None, location: None,
+            agent_watch: None, input, heading, empty_message, buffer_rename: None, feedback: None, preview_link: None, code_scroll: Default::default(), directory_input: false, terminal_search_input: false, ssh_input: false, shortcuts_only: false, hex_preview: false, markdown_preview: false, wrap_preview: false, folder_navigation: None, preview_navigation: None, preview_history: None, location: None,
             search: palette_match::RankedSearch::with_details(commands.iter().map(|command| command.title.to_lowercase()).collect(), commands.iter().map(|command| command.subtitle.as_deref().unwrap_or_default().to_lowercase()).collect(), commands.iter().map(Command::shortcut_text).collect()),
             scroll: ListState::new(commands.len(), ListAlignment::Top, px(96.)),
             headings: Default::default(),
@@ -1476,6 +1487,7 @@ impl CommandPalette {
                 range, HighlightStyle { color: Some(crate::chrome_style::foreground().into()), background_color: Some(crate::chrome_style::selected().into()), ..Default::default() }
             )))
         });
+        let agent = agent_picker::target(&self.commands[command]);
         let result = palette_view::result(command, self.command_content_height(command), selected)
             .when(self.hex_preview && self.commands[command].preview_line().is_some(), |row| row.font_family(FONT_FAMILY))
             .when_some(heading, |row, level| row.font_weight(FontWeight::BOLD).text_size(px(match level { 1 => 20., 2 => 18., 3 => 16., _ => 14. })).line_height(px(24.)))
@@ -1484,7 +1496,12 @@ impl CommandPalette {
             .when(matches!(markdown, Some(markdown_preview::Kind::Quote | markdown_preview::Kind::List { .. })), |row| row.border_l_2().border_color(crate::chrome_style::border()))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if !event.standard_click() { return; }
-                let Some(row) = this.search.matches.iter().position(|index| *index == command) else { return; };
+                // Live status changes can reorder the palette between render and click.
+                let Some(row) = this.search.matches.iter().position(|index| match agent {
+                    Some(id) => agent_picker::target(&this.commands[*index]) == Some(id),
+                    None => *index == command,
+                }) else { return; };
+                if agent.is_some() { this.feedback = None; }
                 this.selected = row;
                 this.run(cx);
             }))
@@ -1577,6 +1594,13 @@ impl CommandPalette {
     }
     fn run(&mut self, cx: &mut Context<Self>) {
         if self.input.read(cx).is_composing() { return; }
+        if self.agent_watch.is_some() && self.feedback.is_some() {
+            if !self.search.matches.is_empty() {
+                self.feedback = None;
+                cx.notify();
+            }
+            return;
+        }
         if self.ssh_input {
             let destination = self.input.read(cx).value();
             match ssh::command(destination) {
@@ -1664,6 +1688,7 @@ impl CommandPalette {
                 PaletteEvent::Run(action) => PaletteEvent::Run(action.boxed_clone()),
                 PaletteEvent::SelectWorkspace(id) => PaletteEvent::SelectWorkspace(*id),
                 PaletteEvent::SelectWindowWorkspace(window, workspace) => PaletteEvent::SelectWindowWorkspace(*window, *workspace),
+                PaletteEvent::SelectAgent(window, workspace, terminal) => PaletteEvent::SelectAgent(*window, *workspace, *terminal),
                 PaletteEvent::SelectTerminal(workspace, terminal) => {
                     PaletteEvent::SelectTerminal(*workspace, *terminal)
                 }

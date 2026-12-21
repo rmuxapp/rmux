@@ -11,6 +11,7 @@ const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const METHODS: &[&str] = &["system.ping", "system.capabilities"];
 const LIVE_METHODS: &[&str] = &[
     "events.read",
+    "agent.list",
     "buffer.list", "buffer.get", "buffer.set", "buffer.delete", "buffer.paste", "buffer.rename",
     "system.quit",
     "system.ping",
@@ -375,6 +376,10 @@ struct SurfaceMemory { surface_id: String }
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListFilter {
+    #[serde(default)]
+    attention: bool,
+    #[serde(default)]
+    include_names: bool,
     window_id: Option<String>,
     workspace_id: Option<String>,
 }
@@ -1001,6 +1006,20 @@ pub fn attach_live(cx: &mut gpui::App, stdio: bool, socket_directory: Option<std
                         message: "Pane not found",
                     });
                 }
+                if request.method == "agent.list" {
+                    let filter = &request.list_filter;
+                    let mut rows = Vec::new();
+                    for handle in cx.windows() {
+                        let _ = handle.read::<super::window_view::WorkspaceWindow, _, _>(cx, |entity, cx| {
+                            let window_id = entity.entity_id().to_string();
+                            if filter.window_id.as_ref().is_some_and(|id| id != &window_id) { return; }
+                            entity.read(cx).automation_agents(&window_id, filter.workspace_id.as_deref(),
+                                filter.attention, filter.include_names, &mut rows, cx);
+                        });
+                    }
+                    rows.sort_by_key(|(priority, _)| *priority);
+                    return Ok(array_result("agents", rows.into_iter().map(|(_, row)| row).collect()));
+                }
                 if matches!(request.method.as_str(), "pane.list" | "surface.list" | "notification.list") {
                     let surfaces = request.method != "pane.list";
                     let mut items = Vec::new();
@@ -1152,15 +1171,19 @@ fn dispatch_inner(
         Ok(command) => command,
         Err(message) => return respond(error(id, -32602, message)),
     };
-    let is_filtered_list = matches!(method, "workspace.list" | "pane.list" | "surface.list" | "notification.list");
+    let is_filtered_list = matches!(method, "agent.list" | "workspace.list" | "pane.list" | "surface.list" | "notification.list");
     let list_filter = if is_filtered_list {
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
         // Keep the established empty-array request form compatible.
         let params = if params.as_array().is_some_and(|v| v.is_empty()) { json!({}) } else { params };
+        if method != "agent.list" && (params.get("attention").is_some() || params.get("include_names").is_some()) {
+            return respond(error(id, -32602, "attention and include_names are only valid for agent.list"));
+        }
         match serde_json::from_value::<ListFilter>(params) {
             Ok(filter) if filter.window_id.as_ref().is_none_or(|id| target_id(id).is_ok())
                 && filter.workspace_id.as_ref().is_none_or(|id| target_id(id).is_ok())
                 && (method != "workspace.list" || filter.workspace_id.is_none()) => filter,
+            _ if method == "agent.list" => return respond(error(id, -32602, "Expected optional window_id, workspace_id and boolean attention, include_names")),
             _ => return respond(error(id, -32602, "Expected optional window_id and, for pane/surface lists, workspace_id")),
         }
     } else { ListFilter::default() };
@@ -1914,6 +1937,23 @@ mod tests {
             deadline: Instant::now() - Duration::from_secs(1),
         };
         assert!(!pending.start());
+    }
+    #[test]
+    fn agent_list_filters_are_strict_and_do_not_expand_other_methods() {
+        let (sender, receiver) = async_channel::bounded::<LiveRequest>(1);
+        for (method, params) in [
+            ("agent.list", json!({"attention":"yes"})),
+            ("agent.list", json!({"include_names":null})),
+            ("agent.list", json!({"window_id":"bad"})),
+            ("agent.list", json!({"workspace_id":false})),
+            ("agent.list", json!({"extra":true})),
+            ("surface.list", json!({"attention":false})),
+            ("workspace.list", json!({"include_names":true})),
+        ] {
+            let bytes = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":4,"method":method,"params":params})).unwrap();
+            assert_eq!(dispatch_inner(&bytes, Some(&sender)).unwrap()["error"]["code"], -32602);
+            assert!(receiver.is_empty());
+        }
     }
     #[test]
     fn selection_validates_parameters_before_queueing() {

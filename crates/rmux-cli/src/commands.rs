@@ -17,6 +17,7 @@ pub const HELP: &str = "Commands (JSON output except default pipe-pane; explicit
   open-workspace --name NAME [--window ID] [--cwd PATH] [--activate]
   new-workspace --window ID [--name NAME] [--description TEXT] [--cwd PATH] [--ssh DESTINATION]
                 [--focus true|false] [--activate]
+  list-agents [--window ID] [--workspace ID] [--attention] [--names] [--text] [--follow]
   list-windows | list-workspaces | list-panes | list-panels
   select-workspace --workspace ID [--activate]
   rename-workspace --workspace ID NAME
@@ -43,6 +44,9 @@ whole process unless narrowed with --window (workspaces/panes/panels) or
 
 pub fn help(command: &str) -> Result<String, String> {
     let (arguments, description) = match command {
+        "claude" => ("[CLAUDE_ARGS...]", "Launch Claude with session-local workspace status and notification hooks. Requires Claude on PATH. Set RMUX_CLAUDE_INTEGRATION=0 to disable. Print mode, redirected output, and explicit --settings pass through unchanged."),
+        "codex" => ("[CODEX_ARGS...]", "Launch interactive Codex in rmux on Unix. First review the output of rmuxctl codex-hooks, merge it into your hooks.json and review with /hooks in Codex. No settings or trust changes are made by rmuxctl."),
+        "codex-hooks" => ("[--check FILE | --merge FILE | --remove FILE]", "Print Codex hooks.json for this rmuxctl path. --check prints event names only (exit 1 for missing or conflicting entries). --merge adds missing groups and --remove drops exact matches in a JSON preview. FILE may be - for stdin. No files or trust settings are changed. Never redirect output over the input file."),
         "read-events" => ("[--follow] [--surface ID] [--workspace ID] [--kind KIND] [--after CURSOR] [--limit 1-128] [--wait-ms 0-3000]", "Read one bounded page of metadata events. Resume with the returned result.cursor; inspect result.gap for retention loss or an app restart. --wait-ms waits only when caught up. Returns JSON including events, cursor, has_more and gap. --follow prints and flushes newline-delimited JSON response batches until Ctrl+C or an error, advancing cursors after output. Defaults to 3000 ms waiting; explicit zero wait is rejected. Empty batches carry checkpoints. Transport failures stop without retries; resume with the last printed cursor."),
         "pipe-pane" => ("--surface ID [--json] [--lines N | --selection [--preserve-wraps]] [--command SHELL_COMMAND | SHELL_COMMAND]", "Capture retained history (up to 1 MiB), optionally its last 1–65536 logical lines with --lines N or selected text with --selection, and feed it once to a local /bin/sh command via stdin. Truncated captures are rejected. Runs in the CLI working directory, forwards command stdout/stderr and returns its exit status. The CLI waits for the command; use normal shell interruption for long-running commands. Does not stream future output. --json captures stdout/stderr (1 MiB each) with exit_code and per-stream truncation flags; invalid UTF-8 is replaced. The CLI still returns the child exit status."),
         "paste-buffer" => ("--surface ID [--name NAME] [--bracketed]", "Queue a retained buffer to an explicit terminal without changing focus or scroll position. --bracketed uses terminal paste encoding. The buffer is retained; requests are never retried."),
@@ -59,6 +63,7 @@ pub fn help(command: &str) -> Result<String, String> {
         "new-workspace" => ("--window ID [--name NAME] [--description TEXT] [--cwd PATH] [--ssh DESTINATION] [--focus true|false] [--activate]", "Create a workspace in an existing window. Selection and activation are opt-in."),
         "list-windows" => ("", "List windows in the connected app process."),
         "list-workspaces" => ("[--window ID]", "List workspaces, optionally limited to one window."),
+        "list-agents" => ("[--window ID] [--workspace ID] [--attention] [--names] [--text] [--follow]", "List live terminals reporting program status, blocked and errors first. --follow prints an initial snapshot and changes until Ctrl+C. Use --text for compact rows instead of JSON. --attention shows only blocked and error states. Use --names to include workspace names and custom tab names. Reports are self-declared. Use focus-panel --panel SURFACE_ID to inspect."),
         "list-panes" | "list-panels" => ("[--window ID] [--workspace ID]", "List panes or terminal surfaces, optionally limited to a window or workspace."),
         "select-workspace" => ("--workspace ID [--activate]", "Select a workspace; --activate also activates its window."),
         "rename-workspace" => ("--workspace ID NAME", "Set the workspace's manual name. Quote names containing spaces."),
@@ -79,6 +84,10 @@ pub fn help(command: &str) -> Result<String, String> {
         "completions" => ("bash|zsh|fish", "Print an offline shell completion script. No app connection is made."),
         _ => return Err(format!("no local help for {command}; use --help for supported commands or system.capabilities to discover RPC methods")),
     };
+    if matches!(command, "claude" | "codex" | "codex-hooks") {
+        let usage = format!("rmuxctl {command} {arguments}");
+        return Ok(format!("Usage: {}\n\n{description}\n", usage.trim_end()));
+    }
     let prefix = if command == "completions" { "rmuxctl" } else { "rmuxctl [--socket PATH]" };
     Ok(format!("Usage: {prefix} {command} {arguments}\n\n{description}\n\nTargets use explicit opaque IDs from list commands. RPC commands print JSON; pipe-pane forwards child output and status unless --json captures it.\nExit 0: success; 1: RPC error; 2: usage/transport failure.\n"))
 }
@@ -126,6 +135,7 @@ pub fn expand(command: &str, args: Vec<OsString>) -> Result<(String, Value), Str
         "list-windows" => ("window.list", None, None),
         "list-workspaces" => ("workspace.list", None, None),
         "list-panes" => ("pane.list", None, None),
+        "list-agents" => ("agent.list", None, None),
         "list-panels" => ("surface.list", None, None),
         "select-workspace" => (
             "workspace.select",
@@ -177,7 +187,14 @@ pub fn expand(command: &str, args: Vec<OsString>) -> Result<(String, Value), Str
             continue;
         }
         if !literal && arg.starts_with('-') && !(command == "set-buffer" && arg == "-") {
-            if command == "read-events" && arg == "--follow" {
+            if command == "list-agents" && matches!(arg.as_str(), "--attention" | "--names" | "--text") {
+                let key = match arg.as_str() { "--attention" => "attention", "--names" => "include_names", _ => "text" };
+                if params.insert(key.into(), Value::Bool(true)).is_some() {
+                    return Err(format!("duplicate {arg}"));
+                }
+                continue;
+            }
+            if matches!(command, "read-events" | "list-agents") && arg == "--follow" {
                 if params.insert("follow".into(), Value::Bool(true)).is_some() { return Err("duplicate --follow".into()); }
                 continue;
             }
@@ -307,7 +324,7 @@ pub fn expand(command: &str, args: Vec<OsString>) -> Result<(String, Value), Str
             }
             if matches!(
                 command,
-                "open-workspace" | "list-workspaces" | "list-panes" | "list-panels" | "list-notifications"
+                "open-workspace" | "list-workspaces" | "list-panes" | "list-panels" | "list-agents" | "list-notifications"
             ) && (arg == "--window" || (arg == "--workspace" && !matches!(command, "list-workspaces" | "open-workspace")))
             {
                 let key = if arg == "--window" {

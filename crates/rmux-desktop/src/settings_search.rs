@@ -22,20 +22,30 @@ pub static ENTRIES: &[Entry] = &[
     Entry { key: "option_as_alt", config: "macos_option_as_alt", label: "Option key behavior", description: "Use Option as terminal Alt or for native text input.", aliases: "keyboard mac accents dead keys special characters", category: 1, json_only: false },
     Entry { key: "selection_opacity", config: "selection_opacity", label: "Selection opacity", description: "Visibility of the highlight behind selected text.", aliases: "highlight transparency", category: 0, json_only: false },
     Entry { key: "import_theme", config: "theme_file", label: "Import terminal theme", description: "Load colors from an external theme file.", aliases: "ghostty import colour scheme", category: 0, json_only: false },
-    Entry { key: "file_editor", config: "file_editor", label: "External editor", description: "Configure the program used to open files.", aliases: "program args vscode code sublime textedit", category: 4, json_only: false },
-    Entry { key: "editor_example", config: "file_editor", label: "VS Code configuration", description: "Copy an example external editor configuration.", aliases: "vscode visual studio code example", category: 4, json_only: false },
-    Entry { key: "editor_fallback", config: "file_editor", label: "Repair editor configuration", description: "Open Settings JSON using the system editor.", aliases: "fallback broken editor textedit", category: 4, json_only: false },
-    Entry { key: "shell_history", config: "shell_history_directory", label: "Saved command history", description: "Recall shell commands after restoring a saved session.", aliases: "bash zsh persistence history experimental restart", category: 4, json_only: false },
+    Entry { key: "file_editor", config: "file_editor", label: "External editor", description: "Configure the program used to open files.", aliases: "program args vscode code sublime textedit", category: 5, json_only: false },
+    Entry { key: "editor_example", config: "file_editor", label: "VS Code configuration", description: "Copy an example external editor configuration.", aliases: "vscode visual studio code example", category: 5, json_only: false },
+    Entry { key: "editor_fallback", config: "file_editor", label: "Repair editor configuration", description: "Open Settings JSON using the system editor.", aliases: "fallback broken editor textedit", category: 5, json_only: false },
+    Entry { key: "shell_history", config: "shell_history_directory", label: "Saved command history", description: "Recall shell commands after restoring a saved session.", aliases: "bash zsh persistence history experimental restart", category: 5, json_only: false },
     Entry { key: "cursor_blink", config: "cursor_blink", label: "Blink cursor", description: "Animate the cursor in the focused terminal.", aliases: "flashing blinking caret", category: 1, json_only: false },
     Entry { key: "controls_on_hover", config: "controls_on_hover", label: "Show controls on hover", description: "Reveal pane controls when the pointer is over them.", aliases: "mouse toolbar buttons clean", category: 2, json_only: false },
     Entry { key: "hide_top_bar", config: "hide_top_bar", label: "Hide top workspace bar", description: "Give terminals more space by hiding the top bar.", aliases: "toolbar header compact", category: 2, json_only: false },
+    Entry { key: "agents_enabled", config: "agents_enabled", label: "Enable Agents", description: "Show the dashboard and activate agent shortcuts. Provider setup stays separate.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
+    Entry { key: "agents_sidebar", config: "agents_sidebar", label: "Show Agents in sidebar", description: "Keep the dashboard above your workspace list.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
+    #[cfg(target_os = "macos")]
+    Entry { key: "agents_menu_bar", config: "agents_menu_bar", label: "Show in macOS menu bar", description: "See attention and completion counts and jump to a terminal from any app.", aliases: "tray status agents", category: 4, json_only: false },
+    Entry { key: "agents_count", config: "agents_count", label: "Show attention count", description: "Count blocked and failed terminals on the sidebar button.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
+    Entry { key: "agents_previews", config: "agents_previews", label: "Live terminal previews", description: "Read visible terminal text while the dashboard is open.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
+    Entry { key: "agents_notifications", config: "agents_notifications", label: "Agent notifications", description: "Show status notices sent by the Codex and Claude launchers.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
+    Entry { key: "agents_completed", config: "agents_completed", label: "Show completed agents", description: "Include finished reports until they are acknowledged.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
+    Entry { key: "agents_startup", config: "agents_startup", label: "Open dashboard on startup", description: "Start in Agents on a normal desktop launch.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
+    Entry { key: "agents_privacy", config: "agents_privacy", label: "Privacy mode", description: "Hide dashboard terminal text, even in expanded previews.", aliases: "agents codex claude dashboard", category: 4, json_only: false },
     Entry { key: "compact_sidebar", config: "compact_sidebar", label: "Compact sidebar", description: "Use tighter spacing in the workspace sidebar.", aliases: "dense small navigation", category: 2, json_only: false },
-    Entry { key: "commands", config: "commands", label: "Custom commands", description: "Define named commands, arguments, working directories, and environment variables.", aliases: "automation scripts argv cwd env", category: 4, json_only: true },
+    Entry { key: "commands", config: "commands", label: "Custom commands", description: "Define named commands, arguments, working directories, and environment variables.", aliases: "automation scripts argv cwd env", category: 5, json_only: true },
     Entry { key: "layout_presets", config: "layout_presets", label: "Layout presets", description: "Configure reusable workspace layouts and session presets.", aliases: "template arrangement saved splits", category: 2, json_only: true },
-    Entry { key: "keybindings", config: "keybindings", label: "Keyboard shortcuts", description: "Customize key combinations and the actions they trigger.", aliases: "hotkeys bindings shortcuts remap keys", category: 4, json_only: true },
+    Entry { key: "keybindings", config: "keybindings", label: "Keyboard shortcuts", description: "Customize key combinations and the actions they trigger.", aliases: "hotkeys bindings shortcuts remap keys", category: 5, json_only: true },
     Entry { key: "restore_session", config: "restore_session", label: "Restore session on launch", description: "Restore your saved workspace when rmux starts.", aliases: "reopen startup remember windows tabs resume", category: 2, json_only: false },
-    Entry { key: "session_file", config: "session_file", label: "Session file", description: "Choose where the saved workspace session is stored.", aliases: "persistence restore path backup", category: 4, json_only: false },
-    Entry { key: "socket_directory", config: "socket_directory", label: "Automation socket directory", description: "Choose the directory for the local RPC socket.", aliases: "api ipc remote control integration automation", category: 4, json_only: false },
+    Entry { key: "session_file", config: "session_file", label: "Session file", description: "Choose where the saved workspace session is stored.", aliases: "persistence restore path backup", category: 5, json_only: false },
+    Entry { key: "socket_directory", config: "socket_directory", label: "Automation socket directory", description: "Choose the directory for the local RPC socket.", aliases: "api ipc remote control integration automation", category: 5, json_only: false },
     Entry { key: "foreground_color", config: "foreground_color", label: "Terminal text color", description: "Override the theme’s default terminal text color.", aliases: "foreground colour letters", category: 0, json_only: false },
     Entry { key: "background_color", config: "background_color", label: "Terminal background color", description: "Override the theme’s default terminal background color.", aliases: "background colour", category: 0, json_only: false },
     Entry { key: "cursor_color", config: "cursor_color", label: "Cursor color", description: "Override the terminal cursor color.", aliases: "caret colour", category: 1, json_only: false },
@@ -188,7 +198,7 @@ mod tests {
     fn catalog_covers_all_serialized_preferences_and_controls() {
         let value = serde_json::to_value(crate::Preferences::default()).unwrap();
         for key in value.as_object().unwrap().keys() {
-            if key == "macos_option_as_alt" && !cfg!(target_os = "macos") { continue; }
+            if (key == "macos_option_as_alt" || key == "agents_menu_bar") && !cfg!(target_os = "macos") { continue; }
             assert!(ENTRIES.iter().any(|entry| entry.config == key), "missing {key}");
         }
         for key in crate::settings_view::KEYS { assert_eq!(ENTRIES.iter().filter(|entry| entry.key == *key).count(), 1); }

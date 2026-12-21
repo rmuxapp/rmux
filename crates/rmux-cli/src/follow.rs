@@ -2,21 +2,25 @@
 use super::{Request, Value};
 use std::io::{ErrorKind, Write};
 
+pub(super) fn batch_cursor(reply: &Value) -> Result<&str, String> {
+    let batch = reply.get("result").ok_or("event reply has no result")?;
+    let cursor = batch.get("cursor").and_then(Value::as_str)
+        .filter(|cursor| !cursor.is_empty() && cursor.len() <= 96).ok_or("event reply has no valid cursor")?;
+    if !batch.get("events").is_some_and(Value::is_array)
+        || !batch.get("has_more").is_some_and(Value::is_boolean)
+        || !matches!(batch.get("gap"), Some(Value::Null))
+            && !matches!(batch.get("gap").and_then(Value::as_str), Some("retention" | "restart")) {
+        return Err("invalid event batch; following stopped".into());
+    }
+    Ok(cursor)
+}
+
 pub(super) fn run(mut request: Request, output: &mut impl Write, mut exchange: impl FnMut(Request) -> Result<Value, String>) -> Result<i32, String> {
     let mut wire: Value = serde_json::from_slice(&request.body).map_err(|error| error.to_string())?;
     loop {
         let reply = exchange(request.clone())?;
         let cursor = if reply.get("error").is_some() { None } else {
-            let batch = reply.get("result").ok_or("event reply has no result")?;
-            let cursor = batch.get("cursor").and_then(Value::as_str)
-                .filter(|cursor| !cursor.is_empty() && cursor.len() <= 96).ok_or("event reply has no valid cursor")?;
-            if !batch.get("events").is_some_and(Value::is_array)
-                || !batch.get("has_more").is_some_and(Value::is_boolean)
-                || !matches!(batch.get("gap"), Some(Value::Null))
-                    && !matches!(batch.get("gap").and_then(Value::as_str), Some("retention" | "restart")) {
-                return Err("invalid event batch; following stopped".into());
-            }
-            Some(cursor.to_owned())
+            Some(batch_cursor(&reply)?.to_owned())
         };
         // Print/flush before advancing: a failed consumer must not silently
         // consume a checkpoint. Backpressure lives here, outside the server.

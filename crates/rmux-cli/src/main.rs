@@ -1,6 +1,9 @@
 //! Small external client: no GPUI, Ghostty, shell or terminal dependencies.
+mod agents;
 mod commands;
-mod claude;
+mod agent_hooks;
+mod codex_hooks;
+use agent_hooks::Provider;
 mod completions;
 mod pipe;
 mod follow;
@@ -15,6 +18,7 @@ struct Request {
     pipe_command: Option<String>,
     pipe_json: bool,
     follow: bool,
+    agent_output: Option<agents::Output>,
 }
 fn parse(
     args: impl IntoIterator<Item = OsString>,
@@ -45,11 +49,16 @@ fn parse(
     if method.is_empty() || method.starts_with('-') {
         return Err("a nonempty RPC method is required".into());
     }
+    let listing_agents = method == "list-agents";
     let piping = method == "pipe-pane";
     let reading_events = method == "read-events";
     let (method, mut params) = commands::expand_with_input(&method, args.collect(), std::io::stdin().lock())?;
-    let follow = reading_events && params.as_object_mut().unwrap().remove("follow").is_some();
-    if follow {
+    let follow = (reading_events || listing_agents) && params.as_object_mut().unwrap().remove("follow").is_some();
+    let agent_output = listing_agents.then(|| agents::Output {
+        text: params.as_object_mut().unwrap().remove("text").is_some(),
+        names: params["include_names"] == true,
+    });
+    if follow && reading_events {
         let wait = params.as_object_mut().unwrap().entry("wait_ms").or_insert(json!(3000));
         if wait.as_u64() == Some(0) { return Err("--follow requires --wait-ms greater than zero".into()); }
     }
@@ -64,7 +73,7 @@ fn parse(
         return Err("request exceeds 64 KiB".into());
     }
     body.push(b'\n');
-    Ok(Some(Request { socket, body, pipe_command, pipe_json, follow }))
+    Ok(Some(Request { socket, body, pipe_command, pipe_json, follow, agent_output }))
 }
 #[cfg(unix)]
 fn exchange(request: Request) -> Result<Value, String> {
@@ -126,7 +135,7 @@ fn local_help(args: &[OsString]) -> Result<Option<String>, String> {
         &args[2..]
     } else { args };
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h" | "help")) {
-        return Ok(Some(format!("{HELP}\n{}\nOffline: rmuxctl help COMMAND | --version | completions bash|zsh|fish\n", commands::HELP)));
+        return Ok(Some(format!("{HELP}\n{}\nAgent launchers: rmuxctl claude | codex [ARGS...] | codex-hooks\nOffline: rmuxctl help COMMAND | --version | completions bash|zsh|fish\n", commands::HELP)));
     }
     let command = if args.len() == 2 && args[0] == "help" {
         Some(&args[1])
@@ -138,12 +147,14 @@ fn local_help(args: &[OsString]) -> Result<Option<String>, String> {
 
 fn run() -> Result<i32, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "claude-hook") { return claude::hook(); }
-    if args.first().is_some_and(|arg| arg == "claude") { return claude::launch(&args[1..]); }
-    if args.len() == 2 && args[0] == "help" && args[1] == "claude" {
-        println!("Usage: rmuxctl claude [CLAUDE_ARGS...]\nLaunch Claude with session-local workspace status and notification hooks.\nRequires Claude on PATH. Set RMUX_CLAUDE_INTEGRATION=0 to disable.\nPrint mode, redirected output, and explicit --settings pass through unchanged.");
-        return Ok(0);
+    if args.first().is_some_and(|arg| arg == "codex-hook") { return agent_hooks::hook(Provider::Codex); }
+    if args.first().is_some_and(|arg| arg == "codex") { return agent_hooks::launch(Provider::Codex, &args[1..]); }
+    if args.first().is_some_and(|arg| arg == "codex-hooks")
+        && !(args.len() == 2 && matches!(args[1].to_str(), Some("--help" | "-h"))) {
+        return codex_hooks::run(&args[1..]);
     }
+    if args.first().is_some_and(|arg| arg == "claude-hook") { return agent_hooks::hook(Provider::Claude); }
+    if args.first().is_some_and(|arg| arg == "claude") { return agent_hooks::launch(Provider::Claude, &args[1..]); }
     if let Some(help) = local_help(&args)? {
         print!("{help}");
         return Ok(0);
@@ -167,8 +178,18 @@ fn run() -> Result<i32, String> {
     };
     let pipe_command = request.pipe_command.take();
     let pipe_json = request.pipe_json;
-    if request.follow { return follow::run(request, &mut std::io::stdout().lock(), exchange); }
+    if request.follow {
+        let mut output = std::io::stdout().lock();
+        if request.agent_output.is_some() { return agents::watch(request, &mut output, exchange); }
+        return follow::run(request, &mut output, exchange);
+    }
+    let agent_output = request.agent_output;
     let reply = exchange(request)?;
+    if let Some(format) = agent_output {
+        agents::validate(&reply)?;
+        format.write(&reply, &mut std::io::stdout().lock()).map_err(|e| e.to_string())?;
+        return Ok(i32::from(reply.get("error").is_some()));
+    }
     if let Some(command) = pipe_command {
         if reply.get("error").is_some() { println!("{reply}"); return Ok(1); }
         let result = &reply["result"];
@@ -217,6 +238,11 @@ mod tests {
         }
         let args: Vec<_> = ["send", "--surface", "id", "--", "--help"].into_iter().map(OsString::from).collect();
         assert!(local_help(&args).unwrap().is_none());
+        for command in ["codex", "codex-hooks", "claude"] {
+            let help = local_help(&["help".into(), command.into()]).unwrap().unwrap();
+            assert!(help.starts_with(&format!("Usage: rmuxctl {command}")));
+            assert!(!help.contains("--socket"));
+        }
         assert!(local_help(&["help".into(), "unknown".into()]).is_err());
         assert!(local_help(&["--version".into()]).unwrap().unwrap().starts_with("rmuxctl "));
     }

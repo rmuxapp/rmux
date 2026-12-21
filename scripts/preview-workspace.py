@@ -9,7 +9,7 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--binary", default="target/debug/rmux")
-parser.add_argument("--scene", choices=["workspace", "overflow", "compact"], default="workspace")
+parser.add_argument("--scene", choices=["workspace", "overflow", "compact", "agents"], default="workspace")
 parser.add_argument("--check", action="store_true")
 parser.add_argument("--colors", action="store_true", help="Show saved workspace and tab color examples")
 parser.add_argument("--theme", default="dark", choices=["dark", "light", "solarized_dark", "solarized_light", "nord", "catppuccin_mocha", "catppuccin_latte"])
@@ -18,7 +18,8 @@ binary = Path(args.binary).resolve()
 with tempfile.TemporaryDirectory(prefix="rmux-visual-") as temporary:
     root = Path(temporary)
     config = root / "config.json"
-    config.write_text(json.dumps({"font_size": 13, "confirm_close": "never", "terminal_theme": args.theme}))
+    config.write_text(json.dumps({"font_size": 13, "confirm_close": "never", "terminal_theme": args.theme,
+                                  "agents_enabled": args.scene == "agents"}))
     shell = root / "preview-shell"
     shell.write_text('''#!/bin/sh
 trap 'exit 0' HUP TERM
@@ -28,6 +29,13 @@ printf 'Project: %s\\n' "${PWD##*/}"
 printf 'Synthetic content for layout comparison.\\n'
 printf 'No build, agent or network service is running.\\n\\n'
 printf '\\033[32m  ✓ Layout loaded\\n  ✓ Unicode: café 世界\\033[0m\\n\\n'
+if [ "$RMUX_PREVIEW_SCENE" = agents ]; then
+  case "$PWD" in
+    *review*) printf '\\033]7501;state=blocked:id=review:app=Codex:kind=permission\\007' ;;
+    *documentation*) printf '\\033]7501;state=blocked:id=docs:app=Claude:kind=question\\007' ;;
+    *workspace-app*) printf '\\033]7501;state=working:id=app:app=Codex:progress=48\\007' ;;
+  esac
+fi
 case "$PWD" in
   *review*) printf '\\033]777;notify;Review ready;Synthetic notification preview for sidebar spacing.\\007' ;;
 esac
@@ -63,6 +71,8 @@ done
         outer_tab(leaf(app, "Tests")),
         outer_tab(leaf(app, "Long terminal title that should truncate cleanly")),
     ]
+    if args.scene == "agents":
+        main_tabs = [outer_tab(leaf(app, "Implementation"))]
     if args.scene == "overflow":
         main_tabs = [outer_tab(leaf(app, f"Terminal {i:02} — long context title")) for i in range(1, 13)]
     layout = {"version": 2, "sidebar": True, "sidebar_width": 280,
@@ -83,7 +93,7 @@ done
     saved = root / "layout.json"
     saved.write_text(json.dumps(layout))
     env = {k: v for k, v in os.environ.items() if not k.startswith("RMUX_")}
-    env.update(RMUX_CONFIG=str(config), RMUX_SHELL=str(shell), MTL_HUD_ENABLED="0")
+    env.update(RMUX_PREVIEW_SCENE=args.scene, RMUX_CONFIG=str(config), RMUX_SHELL=str(shell), MTL_HUD_ENABLED="0")
     subprocess.run([str(binary), "--check-layout", str(saved)], env=env, check=True)
     if not args.check:
         print("Synthetic preview: close its window to finish. Your configuration is unchanged.", flush=True)

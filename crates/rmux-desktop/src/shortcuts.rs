@@ -201,6 +201,9 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "close_workspace" => Box::new(CloseWorkspace),
         "use_current_directory_for_group" => Box::new(UseCurrentDirectoryForGroup),
         "reset_group_directory" => Box::new(ResetGroupDirectory),
+        "toggle_agent_dashboard" => Box::new(ToggleAgentDashboard),
+        "show_agents" => Box::new(ShowAgents),
+        "next_agent_attention" => Box::new(NextAgentAttention),
         "next_unread" => Box::new(NextUnreadTerminal), "find" => Box::new(Find),
         "revert_settings" => Box::new(RevertAppearanceSettings),
         "undo_settings_save" => Box::new(UndoSettingsSave),
@@ -260,16 +263,41 @@ pub fn compile(settings: &Preferences) -> Result<Vec<KeyBinding>> {
         result.with_context(|| format!("keybindings[{binding_index}] ({:?}, {} context)", binding.key, binding.context.context().unwrap_or("Window")))
     }).collect()
 }
+struct AgentBindings(bool);
+impl gpui::Global for AgentBindings {}
+
+pub fn refresh_agents(cx: &mut App) {
+    if cx.try_global::<AgentBindings>().is_some_and(|b| b.0 != cx.global::<Preferences>().agents_enabled) {
+        install(cx);
+    }
+}
+
+pub(crate) fn agent_defaults(mac: bool) -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(if mac { "cmd-alt-a" } else { "ctrl-alt-a" }, ToggleAgentDashboard, None),
+        KeyBinding::new(if mac { "cmd-alt-j" } else { "ctrl-alt-j" }, NextAgentAttention, None),
+        KeyBinding::new(if mac { "cmd-alt-n" } else { "ctrl-alt-shift-n" }, ToggleNotifications, None),
+        KeyBinding::new(if mac { "cmd-alt-s" } else { "ctrl-alt-s" }, ToggleProgramStatus, Some("Terminal")),
+    ]
+}
 pub fn initialize(cx: &mut App) {
     let defaults = cx.key_bindings().borrow().bindings().cloned().collect();
     cx.set_global(Defaults(defaults));
     install(cx);
 }
 pub fn install(cx: &mut App) {
-    let bindings = compile(cx.global::<Preferences>()).expect("validated shortcuts");
+    let settings = cx.global::<Preferences>();
+    let bindings: Vec<_> = compile(settings).expect("validated shortcuts").into_iter()
+        .zip(&settings.keybindings)
+        .filter(|(_, spec)| settings.agents_enabled || !matches!(spec.action.as_deref(),
+            Some("toggle_agent_dashboard" | "show_agents" | "next_agent_attention")))
+        .map(|(binding, _)| binding).collect();
     let defaults = cx.global::<Defaults>().0.clone();
     cx.clear_key_bindings();
     cx.bind_keys(defaults);
+    let enabled = cx.global::<Preferences>().agents_enabled;
+    cx.set_global(AgentBindings(enabled));
+    if enabled { cx.bind_keys(agent_defaults(cfg!(target_os = "macos"))); }
     cx.bind_keys(bindings);
 }
 
@@ -319,6 +347,18 @@ mod tests {
     use crate::{preferences::Preferences, ShowCommandPalette, ToggleSettings};
     use gpui::{KeyBinding, KeyContext, Keymap, Keystroke};
     fn settings(value: serde_json::Value) -> Preferences { serde_json::from_value(value).unwrap() }
+    #[test]
+    fn agent_shortcuts_match_their_actions_on_both_platforms() {
+        for mac in [true,false] {
+            let map=Keymap::new(super::agent_defaults(mac));
+            let keys = if mac {["cmd-alt-a","cmd-alt-j","cmd-alt-n","cmd-alt-s"]} else {["ctrl-alt-a","ctrl-alt-j","ctrl-alt-shift-n","ctrl-alt-s"]};
+            let expected: [Box<dyn gpui::Action>;4]=[Box::new(crate::ToggleAgentDashboard),Box::new(crate::NextAgentAttention),Box::new(crate::ToggleNotifications),Box::new(crate::ToggleProgramStatus)];
+            for (key,action) in keys.into_iter().zip(expected) {
+                let (bindings,_)=map.bindings_for_input(&[Keystroke::parse(key).unwrap()], &[KeyContext::parse("Terminal").unwrap()]);
+                assert_eq!(bindings[0].action().name(),action.name());
+            }
+        }
+    }
     #[test]
     fn preview_link_bindings_are_scoped_and_remappable() {
         let mut map = Keymap::new(vec![KeyBinding::new("alt-enter", crate::OpenPreviewLink, Some("MarkdownPreview"))]);

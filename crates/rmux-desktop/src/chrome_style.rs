@@ -82,6 +82,10 @@ pub(crate) fn inspector(overlay: bool) -> gpui::Div {
         .when(overlay, |panel| panel.absolute().right_0().top_0().occlude().shadow_lg())
 }
 
+pub(crate) fn on_danger() -> Rgba {
+    CURRENT.with(|current| gpui::rgb(readable(current.get().background, current.get().danger, 4.5)))
+}
+
 pub(crate) fn foreground_rgb() -> u32 { CURRENT.with(|current| current.get().foreground) }
 pub(crate) fn muted_rgb() -> u32 { CURRENT.with(|current| current.get().muted) }
 

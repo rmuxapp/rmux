@@ -1,5 +1,14 @@
 use super::*;
 
+#[path = "agent_dashboard.rs"]
+mod agent_dashboard;
+#[path = "agent_invitation.rs"]
+mod agent_invitation;
+#[cfg(target_os = "macos")]
+#[path = "agent_menu.rs"]
+pub(super) mod agent_menu;
+const NO_AGENT_ATTENTION: &str = "No blocked or failed agents in this window.";
+
 /// Selecting/keying a window alone does not foreground the application on macOS.
 /// Call only for explicit activation requests; background RPC stays background.
 fn activate_destination(window: &mut Window, cx: &mut App) {
@@ -62,7 +71,7 @@ pub(super) fn terminal_is_visible(terminal: EntityId, cx: &mut App) -> bool {
     cx.windows().into_iter().any(|handle| {
         let Some(handle) = handle.downcast::<WorkspaceWindow>() else { return false; };
         handle.update(cx, |root, window, cx| {
-            if !window.is_window_active() { return false; }
+            if root.dashboard.is_some() || !window.is_window_active() { return false; }
             let Some(entry) = root.workspace_state.entries.get(root.workspace_state.active) else { return false; };
             let workspace = entry.workspace.read(cx);
             let Some(tab) = workspace.active_tab() else { return false; };
@@ -157,6 +166,7 @@ pub(super) struct WorkspaceWindow {
     notice_timer: Option<Task<()>>,
     memory_rows: Option<Vec<memory_view::Row>>,
     memory_scroll: ListState,
+    dashboard: Option<agent_dashboard::Dashboard>,
     memory_focus: Option<FocusHandle>,
     memory_previous_focus: Option<FocusHandle>,
     memory_selected: usize,
@@ -822,8 +832,15 @@ impl WorkspaceWindow {
         let message = format!("Close “{}” and its {} workspaces?", crate::close_policy::display_name(&group.name), members.len());
         let Some(permit) = cx.global::<PromptGate>().acquire() else { return; };
         self.close_prompt = Some(anchor);
+        let mut reports = ReportedWork::default();
+        for entry in &self.workspace_state.entries {
+            if members.contains(&entry.workspace.entity_id()) {
+                reports.include_workspace(entry.workspace.read(cx), cx);
+            }
+        }
+        let detail = reports.detail("This terminates the group's terminal processes and discards their output history. To keep the terminals, cancel and choose Ungroup Workspaces.");
         let answer = window.prompt(PromptLevel::Warning, &message,
-            Some("This terminates the group's terminal processes and discards their output history. To keep the terminals, cancel and choose Ungroup Workspaces."),
+            Some(&detail),
             &["Cancel", "Close Group"], cx);
         cx.spawn_in(window, async move |entity, cx| {
             let confirmed = matches!(answer.await, Ok(1));
@@ -974,6 +991,7 @@ impl WorkspaceWindow {
         };
         if self.workspace_state.entries[index].name != rename.name {
             self.workspace_state.entries[index].name.clone_from(&rename.name);
+            self.workspace_state.entries[index].workspace.read(cx).event_lifetime.renamed();
             if index == self.workspace_state.active { window.set_window_title(&format!("{} — rmux", rename.name)); }
             cx.notify();
         }
@@ -1109,6 +1127,45 @@ impl WorkspaceWindow {
         });
         Ok(serde_json::json!({"pane_id":zoom.pane_id,"zoomed":tab.read(cx).pane_state.zoomed == Some(pane.entity_id())}))
     }
+    pub(super) fn automation_agents(
+        &self,
+        window_id: &str,
+        workspace_filter: Option<&str>,
+        attention: bool,
+        include_names: bool,
+        rows: &mut Vec<(u8, serde_json::Value)>,
+        cx: &App,
+    ) {
+        use rmux_terminal::program_status::State;
+        for position in self.workspace_order(true) {
+            let entry = &self.workspace_state.entries[position];
+            let workspace_id = entry.workspace.entity_id().to_string();
+            if workspace_filter.is_some_and(|id| id != workspace_id) { continue; }
+            for tab in entry.workspace.read(cx).tabs.iter() {
+                for terminal in &tab.read(cx).terminals {
+                    let view = terminal.read(cx);
+                    let Some(summary) = view.program_status.as_ref() else { continue; };
+                    let state = summary.record.state;
+                    if view.session.process_exited() || (attention && !matches!(state, State::Blocked | State::Error)) {
+                        continue;
+                    }
+                    let mut row = workspace_status::agent_fields(summary);
+                    row["window_id"] = window_id.into();
+                    row["workspace_id"] = workspace_id.as_str().into();
+                    row["surface_id"] = terminal.entity_id().to_string().into();
+                    row["input_focused"] = view.input_focused.into();
+                    if include_names {
+                        row["workspace_name"] = entry.name.as_str().into();
+                        if let Some(name) = &tab.read(cx).custom_title {
+                            row["tab_name"] = name.as_str().into();
+                        }
+                    }
+                    rows.push((workspace_status::agent_priority(state), row));
+                }
+            }
+        }
+    }
+
     pub(super) fn automation_children(&self, window_id: String, surfaces: bool, workspace_filter: Option<&str>, history: bool, cx: &App) -> Vec<serde_json::Value> {
         let mut items = Vec::new();
         for entry in &self.workspace_state.entries {
@@ -1409,7 +1466,7 @@ impl WorkspaceWindow {
         self.notice_timer = None;
         self.timed_notice = self.notice.clone();
         let Some(message) = self.notice.clone().filter(|message|
-            message.starts_with("Settings saved to ") || message.starts_with("Unsaved settings reverted.")) else { return; };
+            message == NO_AGENT_ATTENTION || message.starts_with("Settings saved to ") || message.starts_with("Unsaved settings reverted.")) else { return; };
         let timer = cx.background_executor().timer(std::time::Duration::from_secs(6));
         self.notice_timer = Some(cx.spawn(async move |entity, cx| {
             timer.await;
@@ -1513,7 +1570,7 @@ impl WorkspaceWindow {
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.close_palette(window, cx); cx.stop_propagation(); }))
                     .child(palette.clone())
             ));
-        let root = root.when_some(self.settings_state.as_ref().and_then(|state| state.editor.clone()), |root, editor| root.child(settings_editor::panel(editor, f32::from(window.viewport_size().height))));
+        let root = root.when_some(self.settings_state.as_ref().and_then(|state| state.editor.clone()), |root, editor| root.child(settings_editor::panel(editor)));
         Self::settings_actions(root, cx).into_any_element()
     }
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1991,6 +2048,12 @@ impl WorkspaceWindow {
         })
         .detach();
     }
+    pub(super) fn include_close_reports(&self, reports: &mut ReportedWork, cx: &App) {
+        for entry in &self.workspace_state.entries {
+            reports.include_workspace(entry.workspace.read(cx), cx);
+        }
+    }
+
     pub(super) fn should_confirm_close(&self, cx: &App) -> bool {
         let has_terminals = self.workspace_state.entries.iter().any(|entry| {
             entry.workspace.read(cx).has_terminals(cx)
@@ -2039,8 +2102,11 @@ impl WorkspaceWindow {
         self.window_close_prompt = true;
         let count = self.workspace_state.entries.len();
         let title = format!("Close window with {count} {}?", if count == 1 { "workspace" } else { "workspaces" });
+        let mut reports = ReportedWork::default();
+        self.include_close_reports(&mut reports, cx);
+        let detail = reports.detail("Closing this window stops its owned terminal processes and discards their output history. Other rmux windows stay open.");
         let answer = window.prompt(PromptLevel::Warning, &title,
-            Some("Closing this window stops its owned terminal processes and discards their output history. Other rmux windows stay open."),
+            Some(&detail),
             &["Cancel", "Close Window"], cx);
         cx.spawn_in(window, async move |entity, cx| {
             let confirmed = matches!(answer.await, Ok(1));
@@ -2849,6 +2915,7 @@ impl WorkspaceWindow {
             .into_any_element()
     }
     fn activate_workspace(&mut self, index: usize) {
+        self.dashboard = None;
         self.workspace_state.select(index, |entry| entry.workspace.entity_id(),
         );
     }
@@ -2886,7 +2953,13 @@ impl WorkspaceWindow {
         self.close_prompt = Some(id);
         let title = format!("Close workspace “{}”?", crate::close_policy::display_name(&entry.name));
         let count: usize = entry.workspace.read(cx).terminal_count(cx);
-        let detail = format!("This closes {count} terminal {}, stops their owned processes and discards their output history.", if count == 1 { "tab" } else { "tabs" });
+        let mut reports = ReportedWork::default();
+        reports.include_workspace(entry.workspace.read(cx), cx);
+        let detail = reports.detail(if count == 1 {
+            "This closes 1 terminal, stops its owned process and discards its output history.".to_owned()
+        } else {
+            format!("This closes {count} terminals, stops their owned processes and discards their output history.")
+        });
         let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail),
             &["Cancel", "Close Workspace"], cx);
         cx.spawn_in(window, async move |entity, cx| {
@@ -3618,6 +3691,17 @@ impl WorkspaceWindow {
                     command_palette::PaletteEvent::MoveWorkspaceToWindow(source, destination) => {
                         this.move_workspace_to_window(*source, *destination, window, cx);
                     }
+                    command_palette::PaletteEvent::SelectAgent(target, workspace, terminal) => {
+                        let result = if let Some(target) = target {
+                            target.downcast::<Self>().ok_or_else(|| anyhow::anyhow!("window closed"))
+                                .and_then(|handle| handle.update(cx, |destination, window, cx| -> Result<()> {
+                                    destination.focus_agent(*workspace, *terminal, window, cx)?;
+                                    window.activate_window();
+                                    Ok(())
+                                })?)
+                        } else { this.focus_agent(*workspace, *terminal, window, cx) };
+                        if let Err(error) = result { this.notice = Some(format!("Show Agents — {error}")); cx.notify(); }
+                    }
                     command_palette::PaletteEvent::SelectTerminal(workspace, terminal) => {
                         this.focus_terminal(*workspace, *terminal, window, cx);
                     }
@@ -3850,6 +3934,99 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    fn show_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<Preferences>().agents_enabled { self.agents_disabled(cx); return; }
+        if self.automation_available(cx).is_err() { return; }
+        let focus = self.command_palette_origin(window, cx);
+        let current = window.window_handle();
+        let rows = self.agent_rows(current, cx);
+        let owner = cx.weak_entity();
+        let palette = cx.new(|cx| command_palette::CommandPalette::agents(rows, owner, current, window, cx));
+        self.install_palette(palette, focus, window, cx);
+    }
+
+    pub(super) fn agent_rows(&self, current: AnyWindowHandle, cx: &App) -> Vec<command_palette::AgentRow> {
+        let mut rows = Vec::new();
+        self.visit_agents(current,cx,|destination,index,entry,tab_index,tab,pane_index,terminal,summary| {
+            let location = if destination.is_some() { format!("Window {}", index + 1) } else { "This window".into() };
+            rows.push(command_palette::AgentRow::new(
+                destination, entry.workspace.entity_id(), terminal.entity_id(), summary,
+                format!("{}{} · {location} · Tab {} · Pane {}", entry.name,
+                    tab.custom_title.as_ref().map(|s| format!(" · {s}")).unwrap_or_default(),
+                    tab_index + 1, pane_index + 1),
+            ));
+        });
+        rows
+    }
+
+    fn visit_agents(&self, current: AnyWindowHandle, cx: &App, mut visit: impl FnMut(
+        Option<AnyWindowHandle>, usize, &Entry, usize, &TabView, usize, &Entity<TerminalView>,
+        &rmux_terminal::program_status::Summary,
+    )) {
+        for (index, handle) in cx.windows().into_iter().enumerate() {
+            let destination = (handle != current).then_some(handle);
+            let root = if destination.is_none() { self } else {
+                let Some(handle) = handle.downcast::<Self>() else { continue; };
+                let Ok(root) = handle.read(cx) else { continue; };
+                if root.benchmark { continue; }
+                root
+            };
+            for position in root.workspace_order(true) {
+                let entry = &root.workspace_state.entries[position];
+                for (tab_index, tab) in entry.workspace.read(cx).tabs.iter().enumerate() {
+                    for (pane_index, terminal) in tab.read(cx).terminals.iter().enumerate() {
+                        let view = terminal.read(cx);
+                        let Some(summary) = view.program_status.as_ref() else { continue; };
+                        if view.session.process_exited() { continue; }
+                        visit(destination, index, entry, tab_index, tab.read(cx), pane_index, terminal, summary);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn focus_agent(&mut self, workspace: EntityId, terminal: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        self.automation_available(cx).map_err(|failure| anyhow::anyhow!(failure.message))?;
+        let live = self.workspace_state.entries.iter().find(|entry| entry.workspace.entity_id() == workspace)
+            .is_some_and(|entry| entry.workspace.read(cx).tabs.iter().any(|tab|
+                tab.read(cx).terminals.iter().any(|item| item.entity_id() == terminal
+                    && item.read(cx).program_status.is_some() && !item.read(cx).session.process_exited())));
+        anyhow::ensure!(live, "This terminal moved, closed or stopped reporting. Reopen Show Agents.");
+        self.focus_terminal(workspace, terminal, window, cx);
+        Ok(())
+    }
+
+    fn next_agent_attention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<Preferences>().agents_enabled { self.agents_disabled(cx); return; }
+        if self.automation_available(cx).is_err() { return; }
+        let current = self.workspace_state.entries.get(self.workspace_state.active).and_then(|entry| {
+            let terminal = entry.workspace.read(cx).active_tab()?.read(cx).active_terminal_id()?;
+            Some((entry.workspace.entity_id(), terminal))
+        });
+        let app: &App = cx;
+        let entries = &self.workspace_state.entries;
+        let panes = self.workspace_order(true).into_iter().flat_map(|index| {
+            let workspace = &entries[index].workspace;
+            workspace.read(app).tabs.iter().flat_map(move |tab| {
+                tab.read(app).terminals.iter().map(move |terminal| {
+                    let view = terminal.read(app);
+                    ((workspace.entity_id(), terminal.entity_id()),
+                     view.program_status.as_ref().map(|summary| summary.record.state),
+                     view.session.process_exited())
+                })
+            })
+        });
+        let Some((workspace, terminal)) = workspace_status::next_attention(current, panes) else {
+            if self.notice.is_none() {
+                self.notice = Some(NO_AGENT_ATTENTION.into());
+                cx.notify();
+            }
+            return;
+        };
+        if self.notice.as_deref() == Some(NO_AGENT_ATTENTION) { self.notice = None; }
+        self.focus_terminal(workspace, terminal, window, cx);
+    }
+
     fn next_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.workspace_order(true);
         let start = order.iter().position(|index| *index == self.workspace_state.active).unwrap_or(0);
@@ -3897,6 +4074,7 @@ impl WorkspaceWindow {
             notice_timer: None,
             memory_rows: None,
             memory_scroll: ListState::new(0, ListAlignment::Top, px(80.)),
+            dashboard: None,
             memory_focus: None,
             memory_previous_focus: None,
             memory_selected: 0,
@@ -4094,6 +4272,7 @@ impl WorkspaceWindow {
             notice_timer: None,
             memory_rows: None,
             memory_scroll: ListState::new(0, ListAlignment::Top, px(80.)),
+            dashboard: None,
             memory_focus: None,
             memory_previous_focus: None,
             memory_selected: 0,
@@ -4528,8 +4707,9 @@ impl WorkspaceWindow {
                                 MetadataField::Color => entry.color = color,
                                 MetadataField::Description => entry.description = rmux_core::workspace_lifecycle::normalized_description(text),
                                 MetadataField::Name => {
-                                    if let Some(name) = normalized_workspace_name(text) {
+                                    if let Some(name) = normalized_workspace_name(text) && entry.name != name {
                                         entry.name = name;
+                                        entry.workspace.read(cx).event_lifetime.renamed();
                                     }
                                 }
                             }
@@ -4683,6 +4863,9 @@ impl crate::workspace_actions::WorkspaceCommandHost for WorkspaceWindow {
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_notice_timer(cx);
+        if !cx.global::<Preferences>().agents_enabled && self.dashboard.is_some() {
+            self.leave_dashboard(window, cx);
+        }
         let compact = cx.global::<Preferences>().compact_sidebar;
         let hover_controls = cx.global::<Preferences>().controls_on_hover;
         let hide_top_bar = cx.global::<Preferences>().hide_top_bar;
@@ -4701,6 +4884,7 @@ impl Render for WorkspaceWindow {
             if !self.sidebar { return None; }
             shortcut_focus.as_ref().and_then(|focus| shortcuts::hint(&SelectWorkspaceNumber { number: index + 1 }, focus, window))
         });
+        let mut agent_attention = 0usize;
         let mut navigation_positions = Vec::new();
         let mut unread_workspaces = std::collections::HashSet::new();
         let mut workspace_statuses = std::collections::HashMap::new();
@@ -4717,6 +4901,9 @@ impl Render for WorkspaceWindow {
                     for terminal in &tab.read(cx).terminals {
                         let terminal = terminal.read(cx);
                         unread |= terminal.attention.any();
+                        if terminal.program_status.as_ref().is_some_and(|s| agent_dashboard::needs_attention(s.record.state)) && !terminal.session.process_exited() {
+                            agent_attention += 1;
+                        }
                         workspace_statuses.entry(entry.workspace.entity_id())
                             .or_insert_with(crate::workspace_status::WorkspaceStatus::default)
                             .include(terminal.program_status.as_ref(), terminal.progress, terminal.process_exit.is_some());
@@ -4929,6 +5116,9 @@ impl Render for WorkspaceWindow {
             .on_action(cx.listener(|this, action: &SetWorkspaceColor, _, cx| this.set_workspace_color(action.color, cx)))
             .on_action(cx.listener(|this, action: &SetWorkspaceIcon, _, cx| this.set_workspace_icon(action.icon.clone(), cx)))
             .on_action(cx.listener(|this, _: &MoveTabNextWorkspace, window, cx| this.move_tab_next_workspace(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleAgentDashboard, window, cx| this.toggle_dashboard(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowAgents, window, cx| this.show_agents(window, cx)))
+            .on_action(cx.listener(|this, _: &NextAgentAttention, window, cx| this.next_agent_attention(window, cx)))
             .on_action(cx.listener(|this, _: &NextUnreadTerminal, window, cx| this.next_unread(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleNotifications, window, cx| this.toggle_notifications(window, cx)))
             .on_action(cx.listener(|this, _: &DismissAllNotifications, _, cx| this.dismiss_all_notifications(cx)))
@@ -4937,6 +5127,7 @@ impl Render for WorkspaceWindow {
             .when(self.sidebar, |div| {
                 div.child(
                     crate::sidebar_presentation::sidebar(sidebar_width)
+                        .when(cx.global::<Preferences>().agents_enabled && cx.global::<Preferences>().agents_sidebar, |sidebar| sidebar.child(self.agent_button(agent_attention, cx)))
                         .child(
                             crate::sidebar_presentation::header().group("sidebar-controls")
                                 .when(cfg!(target_os = "macos"), |header| header.pl(px(80.)))
@@ -4988,7 +5179,7 @@ impl Render for WorkspaceWindow {
                                     let container = cx.entity_id();
                                     let target = entry.workspace.entity_id();
                                     let menu_group = header.map(|group| group.id);
-                                    let selected = self.workspace_state.sidebar_selection.contains(&target) || index == self.workspace_state.active || header.is_some_and(|group| group.collapsed && self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| group.members.contains(&entry.workspace.entity_id())));
+                                    let selected = self.workspace_state.sidebar_selection.contains(&target) || self.dashboard.is_none() && index == self.workspace_state.active || self.dashboard.is_none() && header.is_some_and(|group| group.collapsed && self.workspace_state.entries.get(self.workspace_state.active).is_some_and(|entry| group.members.contains(&entry.workspace.entity_id())));
                                     let drop_owner = cx.weak_entity();
                                     let hover_owner = drop_owner.clone();
                                     crate::sidebar_presentation::row(("workspace", entry.workspace.entity_id()), selected, header.map(|group| group.color).unwrap_or(entry.color))
@@ -5161,7 +5352,8 @@ impl Render for WorkspaceWindow {
                     .min_w_0()
                     .h_full()
                     .relative().flex().flex_col()
-                    .when_some(self.workspace_state.entries.get(self.workspace_state.active), |div, entry| {
+                    .when(self.dashboard.is_some(), |body| body.child(self.dashboard_view(sidebar_width, window, cx)))
+                    .when_some(self.workspace_state.entries.get(self.workspace_state.active).filter(|_| self.dashboard.is_none()), |div, entry| {
                         div.when(hide_top_bar && !self.sidebar && cfg!(target_os = "macos"), |div| div.child(
                             gpui::div().id("minimal-titlebar").h(px(36.)).flex_shrink_0()
                                 .on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -5225,3 +5417,7 @@ impl Render for SettingsWindow {
         }
     }
 }
+
+#[cfg(all(test, unix, feature = "ui-tests"))]
+#[path = "agent_ui_tests.rs"]
+mod agent_ui_tests;

@@ -1,0 +1,811 @@
+//! Window-local, read-only overview. Never retain a closed terminal or send it input.
+use super::*;
+use crate::chrome_style as color;
+use rmux_terminal::program_status::State;
+
+pub(super) fn needs_attention(state: State) -> bool {
+    matches!(state, State::Blocked | State::Error)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Filter {
+    All,
+    Attention,
+    Working,
+    Done,
+}
+impl Filter {
+    fn accepts(self, state: State) -> bool {
+        match self {
+            Self::All => true,
+            Self::Attention => needs_attention(state),
+            Self::Working => state == State::Working,
+            Self::Done => state == State::Done,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct Card {
+    id: EntityId,
+    workspace: EntityId,
+    window: Option<AnyWindowHandle>,
+    name: String,
+    location: String,
+    app: String,
+    badge: &'static str,
+    state: State,
+    progress: Option<u8>,
+    output: Option<u64>,
+    lines: Vec<String>,
+}
+
+pub(super) struct Dashboard {
+    cards: Vec<Card>,
+    selected: Option<EntityId>,
+    stale: bool,
+    filter: Filter,
+    local: bool,
+    expanded: bool,
+    columns: usize,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    _refresh: Task<()>,
+}
+
+fn preview(text: &str) -> Vec<String> {
+    let mut lines = text
+        .lines()
+        .rev()
+        .map(str::trim_end)
+        .filter(|s| !s.is_empty())
+        .take(14)
+        .map(|line| {
+            line.chars()
+                .filter(|c| {
+                    !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+                .take(160)
+                .collect()
+        })
+        .collect::<Vec<_>>();
+    lines.reverse();
+    lines
+}
+
+impl Dashboard {
+    fn visible(&self) -> impl Iterator<Item = &Card> {
+        self.cards
+            .iter()
+            .filter(|c| (!self.local || c.window.is_none()) && self.filter.accepts(c.state))
+    }
+    fn choose_first(&mut self) {
+        let id = self.visible().next().map(|c| c.id);
+        self.selected = id;
+        self.stale = false;
+        self.expanded = false;
+        self.scroll = ScrollHandle::new();
+    }
+    fn reconcile(&mut self, mut cards: Vec<Card>) -> bool {
+        // Preserve existing positions and append newcomers, even after a move.
+        let positions: std::collections::HashMap<_, _> = self
+            .cards
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id, i))
+            .collect();
+        cards.sort_by_key(|c| positions.get(&c.id).copied().unwrap_or(usize::MAX));
+        if cards == self.cards {
+            return false;
+        }
+        self.cards = cards;
+        if !self.visible().any(|c| Some(c.id) == self.selected) {
+            let lost = self.selected.is_some() || self.stale;
+            self.choose_first();
+            self.stale = lost;
+        }
+        true
+    }
+}
+
+impl WorkspaceWindow {
+    pub(super) fn agents_disabled(&mut self, cx: &mut Context<Self>) {
+        self.notice = Some("Enable Agents in Settings → Agents to use this view.".into());
+        cx.notify();
+    }
+    pub(super) fn leave_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dashboard.take().is_some() {
+            self.select(self.workspace_state.active, window, cx);
+            cx.notify();
+        }
+    }
+    pub(super) fn toggle_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<Preferences>().agents_enabled {
+            self.agents_disabled(cx);
+            return;
+        }
+        if self.automation_available(cx).is_err() {
+            return;
+        }
+        self.close_inspectors(window, cx);
+        if self.dashboard.is_some() {
+            self.leave_dashboard(window, cx);
+            return;
+        }
+        self.remember_focus(window, cx);
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        let current = window.window_handle();
+        let refresh = cx.spawn(async move |root, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(450))
+                    .await;
+                if !root
+                    .update(cx, |root, cx| root.refresh_dashboard(current, cx))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        });
+        self.dashboard = Some(Dashboard {
+            cards: Vec::new(),
+            selected: None,
+            stale: false,
+            filter: Filter::All,
+            local: false,
+            expanded: false,
+            columns: 1,
+            focus,
+            scroll: ScrollHandle::new(),
+            _refresh: refresh,
+        });
+        self.refresh_dashboard(current, cx);
+        cx.notify();
+    }
+
+    #[cfg(all(test, unix, feature = "ui-tests"))]
+    pub(super) fn agent_previews_for_test(&self) -> Option<Vec<Option<u64>>> {
+        self.dashboard
+            .as_ref()
+            .map(|d| d.visible().map(|card| card.output).collect())
+    }
+
+    fn refresh_dashboard(&mut self, current: AnyWindowHandle, cx: &mut Context<Self>) -> bool {
+        let Some(board) = self.dashboard.as_ref() else {
+            return false;
+        };
+        let prefs = cx.global::<Preferences>();
+        if !prefs.agents_enabled {
+            return false;
+        }
+        let previews = prefs.agents_previews && !prefs.agents_privacy;
+        let old: std::collections::HashMap<_, _> = board.cards.iter().map(|c| (c.id, c)).collect();
+        let mut cards = Vec::new();
+        self.visit_agents(
+            current,
+            cx,
+            |destination, index, entry, tab_no, tab, pane_no, terminal, summary| {
+                let record = &summary.record;
+                if !prefs.agents_completed && record.state == State::Done {
+                    return;
+                }
+                let id = terminal.entity_id();
+                let view = terminal.read(cx);
+                let label = tab
+                    .custom_title
+                    .clone()
+                    .unwrap_or_else(|| format!("Tab {}", tab_no + 1));
+                let location = if destination.is_some() {
+                    format!("Window {} · {label} · Pane {}", index + 1, pane_no + 1)
+                } else {
+                    format!("{label} · Pane {}", pane_no + 1)
+                };
+                let (badge, _) = pane_view::task_badge(record);
+                let mut card = Card {
+                    id,
+                    workspace: entry.workspace.entity_id(),
+                    window: destination,
+                    name: entry.name.clone(),
+                    location,
+                    app: if record.app.is_empty() {
+                        "Program".into()
+                    } else {
+                        record.app.clone()
+                    },
+                    badge,
+                    state: record.state,
+                    progress: record.progress,
+                    output: None,
+                    lines: vec![],
+                };
+                if previews
+                    && (!board.local || destination.is_none())
+                    && board.filter.accepts(record.state)
+                    && (!board.expanded || board.selected == Some(id))
+                {
+                    let bytes = view.session.output_bytes();
+                    if let Some(previous) = old.get(&id).filter(|c| c.output == Some(bytes)) {
+                        card.output = Some(bytes);
+                        card.lines = previous.lines.clone();
+                    } else if let Ok(Some(frame)) = view.session.try_frame() {
+                        card.output = Some(bytes);
+                        card.lines = preview(&frame.text_with_limit(32768).0);
+                    }
+                }
+                cards.push(card);
+            },
+        );
+        let board = self.dashboard.as_mut().unwrap();
+        if !prefs.agents_completed && board.filter == Filter::Done {
+            board.filter = Filter::All;
+            board.choose_first();
+            cx.notify();
+        }
+        if board.reconcile(cards) {
+            cx.notify();
+        }
+        true
+    }
+
+    fn open_card(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self
+            .dashboard
+            .as_ref()
+            .and_then(|d| d.visible().find(|c| c.id == id))
+        else {
+            return;
+        };
+        let (target, workspace) = (card.window, card.workspace);
+        let result = if let Some(other) = target {
+            other
+                .downcast::<Self>()
+                .ok_or_else(|| anyhow::anyhow!("Window closed"))
+                .and_then(|handle| {
+                    handle.update(cx, |root, window, cx| -> Result<()> {
+                        root.focus_agent(workspace, id, window, cx)?;
+                        activate_destination(window, cx);
+                        Ok(())
+                    })?
+                })
+        } else {
+            self.focus_agent(workspace, id, window, cx)
+        };
+        if let Err(error) = result {
+            self.notice = Some(format!("Agents — {error}"));
+            self.refresh_dashboard(window.window_handle(), cx);
+            cx.notify();
+        }
+    }
+
+    fn dashboard_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.dashboard.as_mut() else {
+            return;
+        };
+        let key = &event.keystroke;
+        if key.modifiers.modified() {
+            return;
+        }
+        let ids = board.visible().map(|c| c.id).collect::<Vec<_>>();
+        let pos = ids
+            .iter()
+            .position(|id| Some(*id) == board.selected)
+            .unwrap_or(0);
+        match key.key.as_str() {
+            "escape" if board.expanded => {
+                board.expanded = false;
+                board.scroll.scroll_to_item(pos / board.columns);
+            }
+            "escape" => self.leave_dashboard(window, cx),
+            "enter" if board.stale => board.stale = false,
+            "enter" => {
+                if let Some(id) = board.selected {
+                    self.open_card(id, window, cx);
+                }
+            }
+            "space"
+                if !ids.is_empty()
+                    && cx.global::<Preferences>().agents_previews
+                    && !cx.global::<Preferences>().agents_privacy =>
+            {
+                board.expanded = !board.expanded;
+                board.scroll.scroll_to_item(if board.expanded {
+                    0
+                } else {
+                    pos / board.columns
+                });
+            }
+            "up" | "down" | "left" | "right" | "home" | "end" if !ids.is_empty() => {
+                let next = match key.key.as_str() {
+                    "up" => pos.saturating_sub(board.columns),
+                    "left" => pos.saturating_sub(1),
+                    "down" => pos + board.columns,
+                    "right" => pos + 1,
+                    "home" => 0,
+                    _ => ids.len() - 1,
+                }
+                .min(ids.len() - 1);
+                board.selected = Some(ids[next]);
+                board.stale = false;
+                if !board.expanded {
+                    board.scroll.scroll_to_item(next / board.columns);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn agent_button(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.dashboard.is_some();
+        div()
+            .id("agents-sidebar")
+            .mx_1()
+            .mt_1()
+            .h(px(36.))
+            .px_3()
+            .flex_shrink_0()
+            .when(cfg!(target_os = "macos"), |d| d.pl(px(78.)))
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .bg(if active {
+                color::selected()
+            } else {
+                color::elevated()
+            })
+            .border_color(if active {
+                color::selected_border()
+            } else {
+                color::border()
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(color::selected_hover()))
+            .on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
+                if e.standard_click() {
+                    this.toggle_dashboard(w, cx)
+                }
+            }))
+            .child(icons::icon("agents"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Agents"),
+            )
+            .when(count > 0 && cx.global::<Preferences>().agents_count, |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(color::warning())
+                        .child(count.to_string()),
+                )
+            })
+    }
+    pub(super) fn dashboard_view(
+        &mut self,
+        sidebar_width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let prefs = cx.global::<Preferences>();
+        let previews = prefs.agents_previews && !prefs.agents_privacy;
+        let completed = prefs.agents_completed;
+        let board = self.dashboard.as_mut().unwrap();
+        if !previews {
+            board.expanded = false;
+            for card in &mut board.cards {
+                card.lines.clear();
+                card.output = None;
+            }
+        }
+        let width =
+            f32::from(window.viewport_size().width) - if self.sidebar { sidebar_width } else { 0. };
+        board.columns = if width < 520. {
+            1
+        } else if width < 1060. {
+            2
+        } else if width < 1480. {
+            3
+        } else {
+            4
+        };
+        let expanded = board.expanded;
+        let local = board.local;
+        let columns = if expanded { 1 } else { board.columns };
+        let cards: Vec<_> = board
+            .visible()
+            .filter(|c| !expanded || Some(c.id) == board.selected)
+            .collect();
+        let height = f32::from(window.viewport_size().height);
+        let card_height = if expanded {
+            (height - 146.).max(280.)
+        } else if !previews {
+            120.
+        } else {
+            ((height - 162.) / 2.).clamp(170., 282.)
+        };
+        let mut filters = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .pb_2()
+            .flex_shrink_0();
+        for (index, (filter, label)) in [
+            (Filter::All, "All"),
+            (Filter::Attention, "Needs attention"),
+            (Filter::Working, "Working"),
+            (Filter::Done, "Done"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if filter == Filter::Done && !completed {
+                continue;
+            }
+            let count = board
+                .cards
+                .iter()
+                .filter(|c| (!local || c.window.is_none()) && filter.accepts(c.state))
+                .count();
+            let selected = filter == board.filter;
+            filters = filters.child(
+                div()
+                    .id(("agents-filter", index))
+                    .px_2()
+                    .py_1()
+                    .text_size(px(13.))
+                    .border_b_2()
+                    .border_color(if selected {
+                        color::accent()
+                    } else {
+                        gpui::transparent_black().into()
+                    })
+                    .text_color(if selected {
+                        color::accent()
+                    } else {
+                        color::muted()
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color::hover()))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                        if e.standard_click()
+                            && let Some(board) = this.dashboard.as_mut()
+                        {
+                            board.filter = filter;
+                            board.choose_first();
+                            board.focus.focus(w);
+                            cx.notify();
+                        }
+                    }))
+                    .child(format!("{label}  {count}")),
+            );
+        }
+        let mut grid = div()
+            .id("agent-grid")
+            .flex_1()
+            .min_h_0()
+            .px_3()
+            .pb_2()
+            .overflow_y_scroll()
+            .track_scroll(&board.scroll)
+            .flex()
+            .flex_col()
+            .gap_2();
+        if cards.is_empty() {
+            let message = if board.cards.is_empty() {
+                "No reports yet. Start a configured Codex or Claude session in a terminal."
+            } else {
+                "No agents match this filter."
+            };
+            grid = grid.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(color::muted())
+                    .child(message),
+            );
+        }
+        for group in cards.chunks(columns) {
+            let mut row = div()
+                .flex()
+                .w_full()
+                .flex_shrink_0()
+                .gap_2()
+                .h(px(card_height));
+            for c in group {
+                let selected = Some(c.id) == board.selected;
+                let id = c.id;
+                let tint = match c.state {
+                    State::Blocked => color::warning(),
+                    State::Error => color::danger(),
+                    State::Done => color::success(),
+                    State::Idle => color::muted(),
+                    State::Working => {
+                        if color::background().g < 0.5 {
+                            rgb(0x86b8f5)
+                        } else {
+                            rgb(0x245f99)
+                        }
+                    }
+                };
+                let status = if let Some(p) = c.progress {
+                    format!("{} {p}%", c.badge)
+                } else {
+                    c.badge.to_string()
+                };
+                let line_count = (((card_height - 118.) / 18.).floor() as usize).clamp(2, 14);
+                let mut pane = div()
+                    .id(("agent-card", id))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .p_3()
+                    .gap_1()
+                    .border_2()
+                    .rounded_lg()
+                    .border_color(if selected {
+                        color::selected_border()
+                    } else {
+                        color::border()
+                    })
+                    .bg(color::elevated())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color::hover()))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                        if e.standard_click() {
+                            this.open_card(id, w, cx)
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(c.name.clone()),
+                            )
+                            .child(div().text_color(color::muted()).child("↗")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(color::muted())
+                            .child(c.location.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .pb_2()
+                            .border_b_1()
+                            .border_color(color::border())
+                            .child(div().min_w_0().truncate().child(c.app.clone()))
+                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(tint))
+                            .child(div().flex_shrink_0().text_color(tint).child(status)),
+                    );
+                if previews {
+                    let mut output = div()
+                        .flex_1()
+                        .min_h_0()
+                        .pt_1()
+                        .overflow_hidden()
+                        .font_family(FONT_FAMILY)
+                        .text_size(px(12.))
+                        .line_height(px(18.));
+                    for line in c
+                        .lines
+                        .iter()
+                        .skip(c.lines.len().saturating_sub(line_count))
+                    {
+                        output = output.child(div().truncate().child(line.clone()));
+                    }
+                    pane = pane.child(output);
+                }
+                if let Some(p) = c.progress {
+                    pane = pane.child(
+                        div()
+                            .h(px(4.))
+                            .flex_shrink_0()
+                            .bg(color::border())
+                            .rounded_full()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(p as f32 / 100.))
+                                    .rounded_full()
+                                    .bg(tint),
+                            ),
+                    );
+                }
+                row = row.child(pane);
+            }
+            for _ in group.len()..columns {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            grid = grid.child(row);
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color::background())
+            .key_context("Agents")
+            .track_focus(&board.focus)
+            .on_key_down(cx.listener(Self::dashboard_key))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .flex_shrink_0()
+                    .when(!self.sidebar && cfg!(target_os = "macos"), |d| {
+                        d.pl(px(80.))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(22.))
+                            .on_mouse_down(MouseButton::Left, |_, w, _| {
+                                window_geometry::drag_titlebar(w)
+                            })
+                            .child("Agents"),
+                    )
+                    .child(
+                        div()
+                            .id("agent-scope")
+                            .text_sm()
+                            .rounded_md()
+                            .bg(color::elevated())
+                            .px_2()
+                            .py_1()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color::hover()))
+                            .child(if local {
+                                "This window ⇄"
+                            } else {
+                                "All windows ⇄"
+                            })
+                            .on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
+                                if e.standard_click()
+                                    && let Some(board) = this.dashboard.as_mut()
+                                {
+                                    board.local = !board.local;
+                                    board.choose_first();
+                                    board.focus.focus(w);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        pane_view::pane_control("close-dashboard", "Back to terminal")
+                            .on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
+                                if e.standard_click() {
+                                    this.leave_dashboard(w, cx)
+                                }
+                            }))
+                            .child(icons::icon("close")),
+                    ),
+            )
+            .child(filters)
+            .child(grid)
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(if board.stale {
+                        color::warning()
+                    } else {
+                        color::muted()
+                    })
+                    .border_t_1()
+                    .border_color(color::border())
+                    .child(if board.stale {
+                        "Selection changed · Choose a card or press Enter to confirm"
+                    } else if expanded {
+                        "← →  Navigate     Enter  Open terminal     Esc  Collapse"
+                    } else if previews {
+                        "↑ ↓ ← →  Navigate     Enter  Open terminal     Space  Expand     Esc  Back"
+                    } else {
+                        "Previews hidden     Enter  Open terminal     Esc  Back"
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+impl WorkspaceWindow {
+    pub(crate) fn agent_startup(
+        &mut self,
+        offer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |entity, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(120))
+                    .await;
+                let waiting = cx
+                    .update(|w, cx| {
+                        entity
+                            .update(cx, |root, cx| {
+                                if cx.global::<Shutdowns>().quitting {
+                                    return false;
+                                }
+                                if root.automation_available(cx).is_err()
+                                    || cx.global::<preferences::ReloadState>().0
+                                {
+                                    return true;
+                                }
+                                let prefs = cx.global::<Preferences>();
+                                if offer && prefs.offer_agents() {
+                                    root.prompt_agents(w, cx);
+                                } else if prefs.agents_enabled
+                                    && prefs.agents_startup
+                                    && root.dashboard.is_none()
+                                {
+                                    root.toggle_dashboard(w, cx);
+                                }
+                                false
+                            })
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if !waiting {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn enable_agents(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let mut settings = cx.global::<Preferences>().clone();
+        let baseline = cx.global::<preferences::AppearanceBaseline>().0.clone();
+        // Keep any unrelated Settings draft in memory. Only commit this opt-in.
+        let mut accepted = baseline.clone();
+        accepted.agents_enabled = true;
+        let result = accepted.save_panel_with_receipt(&baseline);
+        settings.agents_enabled = true;
+        cx.set_global(settings);
+        if let Ok(receipt) = &result {
+            cx.set_global(preferences::AppearanceBaseline(accepted));
+            cx.set_global(preferences::LastSettingsSave(Some(receipt.clone())));
+        }
+        self.toggle_dashboard(window, cx);
+        result.map(|_| ())
+    }
+}

@@ -1,0 +1,649 @@
+//! GPUI test windows use a virtual display. All PTYs run only /bin/cat.
+use super::{
+    App, Context, Entity, InitialCommand, InitialDirectory, KeyBinding, NextAgentAttention,
+    Preferences, PromptGate, Session, ShowAgents, Shutdowns, TerminalSeed, TerminalView, Window,
+    WorkspaceWindow, copy_buffers, events, native_notifications, preferences,
+};
+use rmux_terminal::program_status::{Kind, Record, State, Summary};
+
+fn workspace(window: &mut Window, cx: &mut Context<WorkspaceWindow>) -> WorkspaceWindow {
+    let mut root = WorkspaceWindow::empty(None, cx);
+    for i in 0..2 {
+        let session = Session::command_in(&["/bin/cat".into()], 80, 24, None).unwrap();
+        root.add_configured(
+            1,
+            false,
+            None,
+            None,
+            i == 0,
+            Some((TerminalSeed::Session(session), None)),
+            window,
+            cx,
+        )
+        .unwrap();
+    }
+    root
+}
+
+fn pane(root: &WorkspaceWindow, index: usize, cx: &App) -> Entity<TerminalView> {
+    root.workspace_state.entries[index]
+        .workspace
+        .read(cx)
+        .active_tab()
+        .unwrap()
+        .read(cx)
+        .active_terminal()
+        .unwrap()
+        .clone()
+}
+
+fn report(terminal: Entity<TerminalView>, app: &str, state: State, cx: &mut App) {
+    terminal.update(cx, |terminal, cx| {
+        terminal.program_status = Some(Summary {
+            count: 1,
+            record: Record {
+                app: app.to_owned(),
+                id: "fixture".into(),
+                state,
+                kind: Kind::Permission,
+                title: String::new(),
+                message: String::new(),
+                progress: None,
+            },
+        });
+        events::publish("surface.status_changed", cx.entity_id(), None, cx);
+        cx.notify();
+    });
+}
+
+fn setup(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut prefs = Preferences::default();
+        prefs.agents_enabled = true;
+        cx.set_global(Shutdowns::default());
+        cx.set_global(events::Journal::default());
+        cx.set_global(native_notifications::Dispatcher::default());
+        cx.set_global(copy_buffers::Store::default());
+        cx.set_global(prefs.confirm_close);
+        cx.set_global(prefs.clone());
+        cx.set_global(preferences::AppearanceBaseline(prefs));
+        cx.set_global(preferences::ReloadState::default());
+        cx.set_global(preferences::LastSettingsSave::default());
+        cx.set_global(PromptGate::default());
+        cx.set_global(InitialDirectory(None));
+        cx.set_global(InitialCommand(None));
+        cx.bind_keys([
+            KeyBinding::new("ctrl-alt-g", ShowAgents, None),
+            KeyBinding::new("ctrl-p", super::ShowCommandPalette, None),
+            KeyBinding::new("ctrl-alt-j", NextAgentAttention, None),
+            KeyBinding::new("ctrl-alt-a", super::ToggleAgentDashboard, None),
+        ]);
+    });
+}
+
+fn assert_focused(root: &WorkspaceWindow, index: usize, window: &Window, cx: &App) {
+    assert_eq!(root.workspace_state.active, index);
+    assert!(pane(root, index, cx).read(cx).focus.is_focused(window));
+}
+
+#[gpui::test]
+fn agent_palette_live_filter_and_focus(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    handle
+        .update(cx, |root, _, cx| {
+            assert_eq!(root.workspace_state.active, 0);
+            report(pane(root, 0, cx), "Claude", State::Working, cx);
+            report(pane(root, 1, cx), "Codex", State::Working, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-g");
+    handle
+        .update(cx, |root, _, _| assert!(root.palette.is_some()))
+        .unwrap();
+    // No report matches until the live update arrives.
+    cx.simulate_keystrokes(handle.into(), "a p p r o v a l enter");
+    handle
+        .update(cx, |root, _, _| assert!(root.palette.is_some()))
+        .unwrap();
+    handle
+        .update(cx, |root, _, cx| {
+            report(pane(root, 1, cx), "Codex", State::Blocked, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, window, cx| {
+            assert!(root.palette.is_none());
+            assert_focused(root, 1, window, cx);
+            report(pane(root, 0, cx), "Claude", State::Blocked, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-j");
+    handle
+        .update(cx, |root, window, cx| assert_focused(root, 0, window, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_palette_cross_window_and_escape(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let other = cx.add_window(workspace);
+    let origin = cx.add_window(workspace);
+    cx.run_until_parked();
+    other
+        .update(cx, |root, _, cx| {
+            report(pane(root, 1, cx), "Codex", State::Blocked, cx);
+        })
+        .unwrap();
+    origin
+        .update(cx, |root, _, cx| {
+            report(pane(root, 0, cx), "Claude", State::Working, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(origin.into(), "ctrl-alt-g escape");
+    origin
+        .update(cx, |root, window, cx| {
+            assert!(root.palette.is_none());
+            assert_focused(root, 0, window, cx);
+        })
+        .unwrap();
+    // Enter the picker through the same searchable command as the main menu.
+    cx.simulate_keystrokes(origin.into(), "ctrl-p s h o w space a g e n t s enter");
+    origin
+        .update(cx, |root, _, _| assert!(root.palette.is_some()))
+        .unwrap();
+    cx.simulate_keystrokes(origin.into(), "c o d e x enter");
+    other
+        .update(cx, |root, window, cx| assert_focused(root, 1, window, cx))
+        .unwrap();
+    origin
+        .update(cx, |root, _, _| {
+            assert!(root.palette.is_none());
+            assert_eq!(root.workspace_state.active, 0);
+            assert_eq!(root.notice, None);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_palette_rechecks_cleared_target_before_next_refresh(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    handle
+        .update(cx, |root, _, cx| {
+            report(pane(root, 1, cx), "Codex", State::Blocked, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-g");
+    handle
+        .update(cx, |root, _, cx| {
+            pane(root, 1, cx).update(cx, |terminal, cx| {
+                terminal.program_status = None;
+                events::publish("surface.status_changed", cx.entity_id(), None, cx);
+            });
+        })
+        .unwrap();
+    // Submit while the row from the previous frame is still visible.
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, window, cx| {
+            assert_focused(root, 0, window, cx);
+            assert!(root.notice.as_ref().unwrap().contains("stopped reporting"));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_close_warnings_are_scoped_and_cancel_preserves_work(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let other = cx.add_window(workspace);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    other
+        .update(cx, |root, _, cx| {
+            report(pane(root, 0, cx), "Other window", State::Working, cx);
+        })
+        .unwrap();
+    handle
+        .update(cx, |root, _, cx| {
+            report(pane(root, 0, cx), "Private label", State::Blocked, cx);
+            report(pane(root, 1, cx), "Background", State::Working, cx);
+        })
+        .unwrap();
+
+    let cancel = |cx: &mut gpui::TestAppContext, expected: &str| {
+        let (title, detail) = cx.pending_prompt().expect("close prompt");
+        assert!(detail.starts_with(expected), "{title}: {detail}");
+        assert!(!detail.contains("Private label"), "{detail}");
+        assert!(detail.contains("output history"), "{detail}");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        handle
+            .update(cx, |root, _, cx| {
+                assert!(!cx.global::<PromptGate>().is_active());
+                assert_eq!(root.workspace_state.entries.len(), 2);
+                for i in 0..2 {
+                    assert!(!pane(root, i, cx).read(cx).session.process_exited());
+                }
+            })
+            .unwrap();
+    };
+    cx.dispatch_action(handle.into(), super::ClosePane);
+    cancel(cx, "1 terminal is waiting for approval.\n\n");
+    handle
+        .update(cx, |root, window, cx| {
+            root.request_close_workspace(1, window, cx)
+        })
+        .unwrap();
+    cancel(cx, "1 terminal is working.\n\n");
+    cx.dispatch_action(handle.into(), super::CloseWindow);
+    cancel(
+        cx,
+        "1 terminal is waiting for approval. 1 terminal is working.\n\n",
+    );
+    cx.update(crate::request_quit);
+    cancel(
+        cx,
+        "1 terminal is waiting for approval. 2 terminals are working.\n\n",
+    );
+}
+
+#[gpui::test]
+fn agent_palette_confirms_a_replacement_after_refresh(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    handle
+        .update(cx, |root, _, cx| {
+            report(pane(root, 0, cx), "Codex", State::Blocked, cx);
+            report(pane(root, 1, cx), "Codex", State::Working, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-g");
+    handle
+        .update(cx, |root, _, cx| {
+            pane(root, 0, cx).update(cx, |terminal, cx| {
+                terminal.program_status = None;
+                events::publish("surface.status_changed", cx.entity_id(), None, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, _, _| {
+            assert!(root.palette.is_some());
+            assert_eq!(root.workspace_state.active, 0);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, window, cx| assert_focused(root, 1, window, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_palette_tracks_custom_names_and_rpc_requires_opt_in(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    handle
+        .update(cx, |root, _, cx| {
+            report(pane(root, 1, cx), "Codex", State::Working, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-g r e f a c t o r enter");
+    handle
+        .update(cx, |root, _, cx| {
+            assert!(root.palette.is_some());
+            let tab = root.workspace_state.entries[1]
+                .workspace
+                .read(cx)
+                .active_tab()
+                .unwrap()
+                .clone();
+            tab.update(cx, |tab, cx| {
+                tab.custom_title = Some("Refactor".into());
+                events::publish(
+                    "surface.title_changed",
+                    tab.active_terminal_id().unwrap(),
+                    None,
+                    cx,
+                );
+            });
+            for names in [false, true] {
+                let mut rows = Vec::new();
+                root.automation_agents("1", None, false, names, &mut rows, cx);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].1["tab_name"].as_str(), names.then_some("Refactor"));
+                assert_eq!(rows[0].1["workspace_name"].is_string(), names);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, window, cx| assert_focused(root, 1, window, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_palette_keeps_selection_across_remote_pane_swap(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let other = cx.add_window(workspace);
+    let origin = cx.add_window(workspace);
+    cx.run_until_parked();
+    let selected = other
+        .update(cx, |root, window, cx| {
+            let selected = pane(root, 0, cx);
+            let ws = root.workspace_state.entries[0].workspace.clone();
+            ws.update(cx, |ws, cx| {
+                let session = Session::command_in(&["/bin/cat".into()], 80, 24, None).unwrap();
+                ws.add_initial_seed(
+                    None,
+                    false,
+                    Some((TerminalSeed::Session(session), None)),
+                    window,
+                    cx,
+                )
+                .unwrap();
+            });
+            let tab = ws.read(cx).active_tab().unwrap().read(cx);
+            assert_eq!(tab.terminals[0], selected);
+            let sibling = tab.terminals[1].clone();
+            report(selected.clone(), "Codex", State::Working, cx);
+            report(sibling, "Claude", State::Working, cx);
+            selected
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(origin.into(), "ctrl-alt-g");
+    other
+        .update(cx, |root, _, cx| {
+            let updates = cx.global::<events::Journal>().watch_agents();
+            let tab = root.workspace_state.entries[0]
+                .workspace
+                .read(cx)
+                .active_tab()
+                .unwrap()
+                .clone();
+            tab.update(cx, |tab, cx| assert!(tab.swap_panes(0, 1, cx)));
+            assert!(updates.try_recv().is_ok());
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(origin.into(), "enter");
+    other
+        .update(cx, |root, window, cx| {
+            assert_eq!(pane(root, 0, cx), selected);
+            assert!(selected.read(cx).focus.is_focused(window));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_dashboard_navigates_expands_and_restores_focus(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    handle
+        .update(cx, |root, _, cx| {
+            report(pane(root, 0, cx), "Codex", State::Working, cx);
+            report(pane(root, 1, cx), "Claude", State::Blocked, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-a right space escape");
+    handle
+        .update(cx, |root, _, _| assert!(root.dashboard.is_some()))
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, window, cx| {
+            assert!(root.dashboard.is_none());
+            assert_focused(root, 1, window, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-a escape");
+    handle
+        .update(cx, |root, window, cx| assert_focused(root, 1, window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-a");
+    cx.update(|cx| {
+        let mut prefs = cx.global::<Preferences>().clone();
+        prefs.agents_enabled = false;
+        cx.set_global(prefs);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-a");
+    handle
+        .update(cx, |root, window, cx| {
+            assert!(root.dashboard.is_none());
+            assert_focused(root, 1, window, cx);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_dashboard_refuses_to_redirect_enter_after_close(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    handle
+        .update(cx, |root, _, cx| {
+            report(pane(root, 0, cx), "Codex", State::Blocked, cx);
+            report(pane(root, 1, cx), "Claude", State::Working, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "ctrl-alt-a");
+    handle
+        .update(cx, |root, _, cx| {
+            pane(root, 0, cx).update(cx, |view, _| view.program_status = None)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(550));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, _, _| {
+            assert!(root.dashboard.is_some());
+            assert_eq!(root.workspace_state.active, 0);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(cx, |root, window, cx| assert_focused(root, 1, window, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_dashboard_privacy_and_done_preferences_apply_live(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    h.update(cx, |root, _, cx| {
+        report(pane(root, 0, cx), "Codex", State::Working, cx);
+        report(pane(root, 1, cx), "Claude", State::Done, cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-a");
+    h.update(cx, |root, _, cx| {
+        let previews = root.agent_previews_for_test().unwrap();
+        assert_eq!(previews.len(), 2);
+        assert!(previews.iter().all(Option::is_some));
+        let mut settings = cx.global::<Preferences>().clone();
+        settings.agents_privacy = true;
+        settings.agents_completed = false;
+        cx.set_global(settings);
+        cx.refresh_windows();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(550));
+    cx.run_until_parked();
+    h.update(cx, |root, _, _| {
+        assert_eq!(root.agent_previews_for_test().unwrap(), vec![None])
+    })
+    .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn agent_menu_targets_current_owner_and_respects_opt_out(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    let id = h
+        .update(cx, |root, _, cx| {
+            let t = pane(root, 1, cx);
+            let id = t.entity_id().as_u64();
+            report(t, "Claude", State::Blocked, cx);
+            id
+        })
+        .unwrap();
+    cx.update(|cx| super::agent_menu::activate(0, cx));
+    h.update(cx, |root, _, _| assert!(root.dashboard.is_some()))
+        .unwrap();
+    cx.update(|cx| super::agent_menu::activate(id, cx));
+    h.update(cx, |root, w, cx| {
+        assert!(root.dashboard.is_none());
+        assert_focused(root, 1, w, cx);
+        let mut prefs = cx.global::<Preferences>().clone();
+        prefs.agents_menu_bar = false;
+        cx.set_global(prefs);
+    })
+    .unwrap();
+    cx.update(|cx| super::agent_menu::activate(0, cx));
+    h.update(cx, |root, _, _| assert!(root.dashboard.is_none()))
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_first_launch_dialog(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    cx.update(crate::dialog::install);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    for (answer, keys) in [
+        ("Maybe later", "escape"),
+        ("Maybe later", "enter"),
+        ("Don’t ask again", "tab enter"),
+        ("Enable Agents", "shift-tab enter"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let prefs = Preferences::agent_test_profile(path.clone());
+        handle
+            .update(cx, |root, w, cx| {
+                cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
+                cx.set_global(prefs.clone());
+                root.agent_startup(true, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+        handle
+            .update(cx, |_, _, cx| {
+                assert!(cx.global::<PromptGate>().is_active())
+            })
+            .unwrap();
+        cx.simulate_keystrokes(handle.into(), keys);
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        let enabled = answer == "Enable Agents";
+        assert_eq!(path.exists(), enabled);
+        if enabled {
+            assert!(prefs.reload().unwrap().agents_enabled);
+        }
+        assert_eq!(
+            path.with_extension("agents-v1.dismissed").exists(),
+            answer == "Don’t ask again"
+        );
+        assert!(!prefs.offer_agents());
+        handle
+            .update(cx, |root, w, cx| {
+                assert!(!cx.global::<PromptGate>().is_active());
+                assert_eq!(cx.global::<Preferences>().agents_enabled, enabled);
+                assert_eq!(root.dashboard.is_some(), enabled);
+                if !enabled {
+                    assert_focused(root, 0, w, cx);
+                }
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn themed_dialog_cancel_restores_terminal(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    cx.update(crate::dialog::install);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    for keys in ["escape", "enter", "tab space", "shift-tab escape"] {
+        cx.dispatch_action(handle.into(), super::CloseWindow);
+        cx.run_until_parked();
+        handle
+            .update(cx, |_, _, cx| {
+                assert!(cx.global::<PromptGate>().is_active())
+            })
+            .unwrap();
+        cx.simulate_keystrokes(handle.into(), keys);
+        cx.run_until_parked();
+        handle
+            .update(cx, |root, w, cx| {
+                assert!(!cx.global::<PromptGate>().is_active());
+                assert_focused(root, 0, w, cx);
+                assert_eq!(root.workspace_state.entries.len(), 2);
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn themed_dialog_explicit_confirmation_returns_original_index(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    cx.update(crate::dialog::install);
+    let handle = cx.add_window(workspace);
+    cx.run_until_parked();
+    // Inspect the result without terminating the fixture.
+    let mut answer = handle
+        .update(cx, |_, w, cx| {
+            w.prompt(
+                gpui::PromptLevel::Warning,
+                "Close other tabs?",
+                Some("Output history will be discarded."),
+                &["Cancel", "Close Other Tabs"],
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "tab right enter");
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap(), Some(1));
+    handle
+        .update(cx, |root, w, cx| assert_focused(root, 0, w, cx))
+        .unwrap();
+}

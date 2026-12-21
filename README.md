@@ -27,6 +27,9 @@ for the current evidence; cross-platform performance acceptance is still in prog
   command palette, and configure shortcuts for common actions and commands.
 - **Keep track of background work.** In-app notifications and unread indicators
   help you find terminals that need attention.
+- **Follow coding agents.** Enable the [Agents dashboard](docs/user-guide.md#agents-dashboard) for live previews and a macOS menu bar queue. See [Codex](docs/user-guide.md#codex-status-and-notifications)
+  and [Claude Code](docs/user-guide.md#claude-code-status-and-notifications)
+  progress and jump to a pane that needs approval from the command palette.
 - **Make it yours.** Adjust text size, padding, terminal colors, cursor behavior,
   and copy-on-select from Settings or the configuration file.
 - **Automate your workspace.** The optional local socket and bundled `rmuxctl`

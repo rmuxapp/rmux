@@ -6,5 +6,5 @@ pub const EVENT_KINDS: &[&str] = &[
     "surface.title_changed", "surface.directory_changed", "surface.status_changed",
     "surface.progress_changed", "surface.focus_changed", "surface.bell",
     "surface.location_invalidated", "workspace.created", "workspace.closed",
-    "workspace.location_invalidated",
+    "workspace.location_invalidated", "workspace.renamed",
 ];

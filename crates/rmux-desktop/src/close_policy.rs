@@ -1,5 +1,5 @@
 //! Startup policy shared by every user-requested termination scope.
-/// Keep user/shell titles readable in native confirmation dialogs.
+/// Keep user/shell titles readable in confirmation dialogs.
 pub fn display_name(name: &str) -> String {
     let mut chars = name.chars().map(|ch| if ch.is_control() { ' ' } else { ch });
     let mut label: String = chars.by_ref().take(80).collect();
@@ -35,6 +35,61 @@ impl ClosePolicy {
 }
 impl gpui::Global for ClosePolicy {}
 
+/// Describe cached status only after the close policy calls for a prompt.
+/// The session's nonblocking work check remains authoritative. Count each
+/// terminal once, and never show program-provided labels in a warning.
+#[derive(Default)]
+pub(super) struct ReportedWork {
+    approvals: usize,
+    input: usize,
+    working: usize,
+}
+
+impl ReportedWork {
+    pub fn include_terminal(&mut self, view: &super::TerminalView) {
+        if view.session.process_exited() { return; }
+        if let Some(summary) = &view.program_status {
+            self.include(summary.record.state, summary.record.kind);
+        }
+    }
+
+    fn include(&mut self, state: rmux_terminal::program_status::State, kind: rmux_terminal::program_status::Kind) {
+        use rmux_terminal::program_status::{Kind, State};
+        match state {
+            State::Blocked if kind == Kind::Permission => self.approvals += 1,
+            State::Blocked => self.input += 1,
+            State::Working => self.working += 1,
+            State::Idle | State::Done | State::Error => {}
+        }
+    }
+
+    pub fn include_tab(&mut self, tab: &super::TabView, cx: &gpui::App) {
+        for terminal in &tab.terminals { self.include_terminal(terminal.read(cx)); }
+    }
+
+    pub fn include_workspace(&mut self, workspace: &super::Workspace, cx: &gpui::App) {
+        for tab in workspace.tabs.iter() { self.include_tab(tab.read(cx), cx); }
+    }
+
+    pub fn detail(self, consequence: impl Into<String>) -> String {
+        let consequence = consequence.into();
+        let mut lines = Vec::new();
+        for (count, status) in [
+            (self.approvals, "waiting for approval"),
+            (self.input, "waiting for input"),
+            (self.working, "working"),
+        ] {
+            match count {
+                0 => {}
+                1 => lines.push(format!("1 terminal is {status}.")),
+                n => lines.push(format!("{n} terminals are {status}.")),
+            }
+        }
+        if lines.is_empty() { return consequence; }
+        format!("{}\n\n{consequence}", lines.join(" "))
+    }
+}
+
 /// One termination dialog across all scopes. Dropping its task releases the gate
 /// even when a window disappears before the answer can be applied.
 #[derive(Default)]
@@ -62,6 +117,23 @@ impl Drop for PromptPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_close_detail_counts_only_live_work_categories() {
+        use rmux_terminal::program_status::{State, Kind};
+        let mut reports = ReportedWork::default();
+        for state in [State::Idle, State::Done, State::Error] {
+            reports.include(state, Kind::Permission);
+        }
+        assert_eq!(reports.detail("Original"), "Original");
+        let mut reports = ReportedWork::default();
+        reports.include(State::Working, Kind::None);
+        reports.include(State::Blocked, Kind::Question);
+        reports.include(State::Blocked, Kind::Auth);
+        reports.include(State::Blocked, Kind::Permission);
+        assert_eq!(reports.detail("Original"),
+            "1 terminal is waiting for approval. 2 terminals are waiting for input. 1 terminal is working.\n\nOriginal");
+    }
+
     #[test]
     fn prompt_gate_releases_on_cancellation_and_rejects_overlap() {
         let gate = PromptGate::default();

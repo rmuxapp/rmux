@@ -25,9 +25,30 @@ if 'RMUX_CLAUDE_EVENTS' not in os.environ:
     sys.exit(7)
 settings = json.loads(sys.argv[2])
 Path(os.environ['FIXTURE_ROOT'], 'events-path').write_text(os.environ['RMUX_CLAUDE_EVENTS'])
-def report(event):
+def report(event, session='session-one', **extra):
     command = settings['hooks'][event][0]['hooks'][0]['command']
-    subprocess.run(command, shell=True, input=json.dumps({{'hook_event_name':event}}), text=True, check=True)
+    subprocess.run(command, shell=True, input=json.dumps({{'hook_event_name':event, 'session_id':session, **extra}}), text=True, check=True)
+spool = Path(os.environ['RMUX_CLAUDE_EVENTS'])
+if '--fixture-lost-spool' in sys.argv:
+    report('SessionStart')
+    time.sleep(.3)
+    for marker in spool.iterdir():
+        marker.unlink(missing_ok=True)
+    spool.rmdir()
+    report('PermissionRequest')
+    time.sleep(.3)
+    print('CHILD SURVIVED', flush=True)
+    sys.exit(7)
+if '--fixture-replaced' in sys.argv:
+    report('SessionStart')
+    report('SessionStart', 'session-two')
+    report('PermissionRequest', 'session-one')
+    report('Notification', 'session-two', notification_type='elicitation_dialog', message='PRIVATE')
+    report('Notification', 'session-two', notification_type='elicitation_response')
+    report('SessionEnd', 'session-two')
+    report('StopFailure', 'session-two')
+    (spool / 'unexpected.ready').write_text('SPOOL CONTENT')
+    sys.exit(7)
 def interrupt(*args):
     print('INTERRUPTED', flush=True)
 signal.signal(signal.SIGINT, interrupt)
@@ -75,6 +96,11 @@ sys.exit(7)
     assert b'INTERRUPTED' in output, output
     assert b'777;notify;Claude;Response ready' in output
     assert not Path((root / 'events-path').read_text()).exists()
+    output = run(['--fixture-lost-spool'])
+    assert b'CHILD SURVIVED' in output and b'state=clear' in output, output
+    output = run(['--fixture-replaced'])
+    assert b'kind=question' in output and b'state=working' in output, output
+    assert not any(token in output for token in (b'PRIVATE', b'SPOOL CONTENT', b'kind=permission', b'state=error')), output
     for args in (['-p', 'hello'], ['--settings', '{"permissions":{}}'], ['--settings={}', 'hello']):
         output = run(args)
         assert b'PASSTHROUGH' in output and b'7501' not in output, output

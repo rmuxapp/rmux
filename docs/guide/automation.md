@@ -520,6 +520,11 @@ windows preserves its identity and does not close/recreate it. Close is emitted
 once even if rendering retains the old entity. Creation can precede publication
 into the window list; a failed setup can produce a short-lived create/close pair.
 Use `workspace.list` for current state; these records contain no names or paths.
+`workspace.renamed` signals a change to a workspace name through the editor or
+`workspace.rename`. The event includes the workspace ID and omits the name.
+Read `workspace.list` to obtain the current name. Repeating the same name
+emits no event.
+
 `workspace.location_invalidated` is emitted when a workspace's window bindings
 are rebuilt during a move or detach. Refresh `workspace.list` for its current
 `window_id`. The stable workspace ID and existing terminals are preserved.
@@ -569,6 +574,57 @@ not authenticated agent identities.
 This is a replay API with bounded long polling. Push subscriptions, resource
 window/pane lifecycle and historical movement events and the full cmux event contract are not implemented.
 Readers use the existing bounded RPC queue; publishing never waits for clients.
+
+## Find agents that need attention
+
+With socket automation enabled, run these commands from a shell connected to
+the same rmux instance. Replace the example IDs with IDs from your own session.
+
+```sh
+rmuxctl list-agents
+rmuxctl list-agents --attention --names --workspace 7
+rmuxctl focus-panel --panel 42 --activate
+```
+
+The first command lists live terminals reporting program status. Exited
+terminals are excluded even if a final status remains available in the pane. The second narrows
+the list to blocked or failed work in one workspace. You can also use
+`--window ID`. To inspect a report, pass its `surface_id` to the third command.
+Listing never changes focus, sends input or approves a request.
+
+The CLI calls `agent.list`, which returns `result.agents` in blocked, error,
+done, working, then idle order. Each row includes `surface_id`, `window_id`,
+`workspace_id`, `input_focused`, `app`, `state`, `kind`, `progress` and `count`.
+A terminal with several reports contributes one row for its current summary.
+The desktop omits terminal titles, status IDs, messages, notifications and
+directories from this response. Add `--names` to include `workspace_name`
+and, for tabs you renamed, `tab_name`. Automatic shell titles stay private.
+The raw method accepts optional string IDs `workspace_id` and `window_id`
+and boolean flags `attention` and `include_names`, both false by default.
+Use a desktop build that advertises `agent.list` in `system.capabilities`. An empty array
+means no matching reports. Programs without status integration are invisible
+here, and any program can report a status. Inspect the actual terminal before
+acting. A bell alone does not qualify for `--attention`.
+
+To watch a compact queue in another pane, run
+
+```sh
+rmuxctl list-agents --attention --names --text --follow
+```
+
+Each update prints a new table. Use the surface ID in the first column with
+`focus-panel`. The status column distinguishes approval, question and
+authentication requests. A `+N` suffix counts other reports in that terminal.
+Omit `--names` for workspace IDs alone or omit `--follow` for one table.
+
+For scripts, run `rmuxctl list-agents --attention --follow`. The first line is a complete
+snapshot. Each following JSON line replaces the previous snapshot. An empty
+`agents` array clears the queue. The client long-polls metadata events and
+refreshes the list on changes, including moves across workspace boundaries.
+Unchanged results and idle timeouts produce no output. After a replay gap the
+client prints a fresh snapshot with `result.gap` set to `retention` or `restart`.
+Intermediate transitions can be coalesced. Stop with Ctrl+C. A connection
+failure ends the stream, so restart the command after reconnecting.
 
 ## Create and close workspaces
 

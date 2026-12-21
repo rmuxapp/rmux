@@ -20,6 +20,7 @@ and scripting instructions have their own pages.
 - [Connect over SSH](#connect-over-ssh)
 - [Save and restore your layout](#save-and-restore-your-layout)
 - [Customize rmux](#customize-rmux)
+- [Agents dashboard](#agents-dashboard)
 - [Notifications and diagnostics](#notifications-and-diagnostics)
 - [Help and feedback](#help-and-feedback)
 - [More detailed guides](#more-detailed-guides)
@@ -152,6 +153,9 @@ description, and organize related workspaces into groups.
 
 Moving a live tab or workspace preserves its processes. Restoring a saved layout
 starts new ones. Close confirmations depend on your configured close policy.
+When a close or quit dialog appears, press **Esc** to cancel. Use **Tab**
+or the arrow keys to select a button, then **Enter** or **Space** to activate
+it. With no button selected, **Enter** and **Space** cancel.
 
 [Workspace, tab, and pane details →](guide/workspaces.md)
 
@@ -217,6 +221,42 @@ applies edits. No configuration file is created automatically.
 [Settings and custom shortcuts →](guide/settings.md) ·
 [Shell selection and integration →](guide/shells.md)
 
+## Agents dashboard
+
+Turn on **Settings → Agents → Enable Agents**, then save. The dashboard is
+off by default. On the first normal launch of a release, a dialog asks
+**Enable Agents?** unless you’ve already set a preference. **Enable Agents** saves just that choice and opens the
+dashboard. **Maybe later** skips this release and **Don’t ask again** hides
+this preview invitation. You can still change your mind in Settings.
+
+Choose **Agents** above Workspaces to see all reporting terminals. The
+sidebar count covers the current window. Switch between **All windows**
+and **This window** in the dashboard. **Needs attention** shows blocked and
+failed work. Cards keep their positions as status changes. Click a card or
+move with the arrow keys and press Enter to open the actual terminal.
+Space expands a preview. Escape collapses it or returns to your workspace.
+If a selected report disappears, confirm the replacement before opening it.
+
+| Action | macOS | Linux and Windows |
+| --- | --- | --- |
+| Toggle dashboard | ⌘⌥A | Ctrl+Alt+A |
+| Next agent needing attention in this window | ⌘⌥J | Ctrl+Alt+J |
+| Notifications | ⌘⌥N | Ctrl+Alt+Shift+N |
+| Program status in a terminal | ⌘⌥S | Ctrl+Alt+S |
+
+On macOS the optional **rmux** menu bar item counts requests and failures
+with **!** and completed reports with **✓**. Open its menu to jump to a
+terminal in any window. It lists up to twelve entries per section. The
+menu contains workspace, tab, app and status labels. Terminal text stays out
+of that menu. Opening a terminal can acknowledge a completion or error.
+It never answers an agent or approves a command.
+
+Only live terminals that report status appear here. A terminal with several
+reports gets one card. Inspect the terminal before acting because programs
+can supply their own labels. See [Codex setup](#codex-status-and-notifications)
+and [Claude Code setup](#claude-code-status-and-notifications). Neither
+provider configuration nor hook trust changes when you enable the dashboard.
+
 ## Notifications and diagnostics
 
 Unread markers help identify background terminals that need attention. Open the
@@ -263,19 +303,89 @@ contents; review anything you choose to attach for private information.
 For development status, see the [roadmap](roadmap.md) and [progress log](progress.md).
 Report problems in [GitHub Issues](https://github.com/rmuxapp/rmux/issues).
 
+## Codex status and notifications
+
+On macOS and Linux, use `rmuxctl codex` to launch the interactive Codex CLI
+with status reporting. This integration is opt-in. It requires an installed
+`codex` on PATH, an rmux terminal, and a Codex version that supports
+[command hooks and hook review](https://learn.chatgpt.com/docs/hooks).
+No rmux automation socket is needed.
+
+1. Run `rmuxctl codex-hooks` from the installation you plan to keep. Review
+   the printed JSON. Each command should point to that copy of `rmuxctl`
+   with the single argument `codex-hook`. The command writes no files.
+2. Add the reviewed entries to `$CODEX_HOME/hooks.json` (normally
+   `~/.codex/hooks.json`). For a new file, use the complete JSON. For an
+   existing file, use the merge preview below. Review the result and save
+   it with your editor, keeping a backup of the original.
+3. Start `rmuxctl codex` and open `/hooks` in Codex. Review the source and
+   commands before trusting them. Relaunch to pick up session-start status.
+   If your organization disables local hooks, the launcher cannot enable them.
+
+To inspect an **existing** file, use these commands. The first checks for
+the eight generated groups. It prints event names under `present`, `missing`
+and `conflicts` and exits 1 if there are missing or conflicting entries. This
+only checks that file, not whether Codex has trusted or enabled the hooks.
+
+```sh
+hooks="${CODEX_HOME:-$HOME/.codex}/hooks.json"
+rmuxctl codex-hooks --check "$hooks"
+rmuxctl codex-hooks --merge "$hooks"
+```
+
+The merge preview prints the **full file**, including your existing commands.
+Keep the output private and never redirect it over the input file. Repeated
+merges preserve matching groups. If you have duplicates or customized
+registrations, review them before merging. Use `--remove` in place of `--merge`
+to preview removal of exact matches for this copy of rmuxctl. The previews
+reformat JSON and can reorder object keys. They preserve array order and
+reject duplicate keys, non-integer numbers and files over 1 MiB. All three
+options also accept `-` for standard input. None writes to your settings.
+
+Look for **Codex · Working** when you submit a prompt, **Approval** when a
+permission request arrives, **Done** when a turn stops and **Idle** after an
+interrupt. Use **Next Agent Needing Attention** to visit the pane. Check the
+actual Codex prompt before acting. Reports follow the latest delivered hook
+and can lag or miss transitions, including when another hook resolves a
+request. Once a prompt establishes a Codex turn ID, rmux ignores reports
+tagged with a different turn until the next prompt. An interrupt also
+suppresses later reports tagged with that interrupted turn. Reports without
+a turn ID are tracked by session alone. rmux sends no approval decision or
+prompt text back to Codex.
+
+Arguments such as `rmuxctl codex resume` pass through to Codex. The launcher
+uses a temporary directory to receive fixed event labels and clears its status
+on exit. A standalone `codex` outside the launcher has no reporting directory,
+so the registered commands exit silently. Set `RMUX_CODEX_INTEGRATION=0` to
+disable reporting for a launch. To remove the integration, remove only the
+`rmuxctl codex-hook` groups you added and restart Codex. If you move rmuxctl,
+replace those groups with freshly generated entries and review them again.
+
 ## Claude Code status and notifications
 
 In a new local shell, launch `claude` normally. rmux's shell integration adds
 session-local Claude hooks that show **Claude · Working**, **Approval**, **Done**,
 or **Error** in the tab and workspace sidebar. Completion and approval requests
 also appear in rmux's notification history. Idle sessions remain labeled Claude.
+When Claude reports an MCP form or URL request, rmux shows **Question**.
+Use **Next Agent Needing Attention** in the command palette to find pending
+requests. With socket automation enabled, you can also [watch blocked and
+failed panes](guide/automation.md#find-agents-that-need-attention) from a shell.
+
 Existing aliases and functions are preserved; use `rmuxctl claude` explicitly if
 one of those overrides the automatic integration.
 
 Claude must already be installed and available on PATH. rmux does not modify
 Claude's settings files, prompts, or permissions, and does not need the automation
 socket for these hooks. The hooks use Claude's documented [lifecycle events](https://code.claude.com/docs/en/hooks).
-Session-local settings merge with existing hooks. If you pass `--settings`
+Hooks read up to 16 MiB of JSON per event and skip unrelated fields such
+as prompts and tool output. Malformed or oversized events are ignored, so
+a report may lag until the next update. Hooks publish empty markers in a
+temporary directory for this launch, accessible only to your user on Unix. The
+launcher uses fixed labels and a session identifier hash to discard updates
+from other sessions after a replacement. Markers contain no prompt, tool
+arguments or notification body. If the directory disappears, the agent keeps
+running without status updates. Session-local settings merge with existing hooks. If you pass `--settings`
 yourself, rmux leaves the invocation unchanged. Print mode (`-p` / `--print`) and
 redirected output also pass through without terminal status escapes.
 

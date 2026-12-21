@@ -75,6 +75,29 @@ priority, followed by errors, completed work, running work and idle state; `+N`
 indicates additional records. Up to 64 records are kept per terminal. Shell prompt,
 exit, reset and focus events clean up records according to their state.
 
+With [Agents enabled](../user-guide.md#agents-dashboard), open **Show Agents** from the command palette or **View → Status and
+Notifications** to see reports across all windows. Type an app, status or
+workspace name to filter. You can also search custom tab names. Blocked requests and errors appear first before
+filtering. Each row shows a workspace, window, tab and pane. Use ↑/↓ and Enter
+to focus a terminal or Escape to return. The list follows status changes,
+moves and closures while open. Selection follows the terminal when the order
+changes. If the selected terminal drops out of the results, press Enter once
+to confirm the new selection and again to focus it, or choose a row with the
+arrow keys. Use `show_agents` to assign a shortcut.
+
+This view uses each live terminal’s current program report. The app label
+comes from the terminal program. A `+N` suffix counts additional reports
+in the same terminal. Use **Toggle Program Status** to see those details.
+
+Choose **Next Agent Needing Attention** from the command palette or
+**View → Status and Notifications** to jump to a blocked or failed terminal
+in this window. Repeat to cycle in sidebar, tab and pane order, including
+collapsed groups. It uses live program reports, so a blocked request remains
+reachable after you read its notification. Focusing the pane acknowledges
+completed and failed reports as usual. It never sends a response or grants
+approval. Any terminal program can report status. To assign your own shortcut,
+use `next_agent_attention` in [Settings](settings.md).
+
 View → Status and Notifications → Toggle Program Status (also in the palette) shows all records for the
 focused terminal, including hierarchical IDs, inherited app names and messages.
 If terminal output is busy, the panel opens with a Loading state and fills in

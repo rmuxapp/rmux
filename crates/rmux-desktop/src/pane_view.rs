@@ -722,29 +722,11 @@ impl TabView {
                     "pull_request": terminal.pull_request,
                     "pull_request_status": terminal.pull_request_status,
                     "program_status": terminal.program_status.as_ref().map(|summary| {
-                        use rmux_terminal::program_status::{Kind, State};
-                        let record = &summary.record;
-                        serde_json::json!({
-                            "id": record.id,
-                            "count": summary.count,
-                            "state": match record.state {
-                                State::Idle => "idle",
-                                State::Working => "working",
-                                State::Done => "done",
-                                State::Blocked => "blocked",
-                                State::Error => "error",
-                            },
-                            "kind": match record.kind {
-                                Kind::None => "none",
-                                Kind::Permission => "permission",
-                                Kind::Question => "question",
-                                Kind::Auth => "auth",
-                            },
-                            "progress": record.progress,
-                            "app": record.app,
-                            "title": record.title,
-                            "message": record.message,
-                        })
+                        let mut fields = workspace_status::agent_fields(summary);
+                        fields["id"] = serde_json::json!(summary.record.id);
+                        fields["title"] = serde_json::json!(summary.record.title);
+                        fields["message"] = serde_json::json!(summary.record.message);
+                        fields
                     }),
                     "progress": terminal.progress.map(|progress| {
                         use rmux_terminal::ProgressState;
@@ -1182,6 +1164,7 @@ impl TabView {
             .swap(&self.terminals[current], &self.terminals[next])
         {
             self.terminals.swap(current, next);
+            events::layout_reordered(cx);
             self.split_drag = None;
             cx.emit(PaneMetadataChanged);
             cx.notify();
@@ -1511,15 +1494,17 @@ impl TabView {
             "Close “{}”?",
             crate::close_policy::display_name(&self.pane_title(index, cx))
         );
-        let detail = if view.process_exit.is_some() {
+        let mut reports = ReportedWork::default();
+        reports.include_terminal(view);
+        let detail = reports.detail(if view.session.process_exited() {
             "This terminal has finished. Closing it discards its output history."
         } else {
             "Closing this terminal stops its owned process and discards its output history."
-        };
+        });
         let answer = window.prompt(
             PromptLevel::Warning,
             &title,
-            Some(detail),
+            Some(&detail),
             &["Cancel", "Close Terminal"],
             cx,
         );
