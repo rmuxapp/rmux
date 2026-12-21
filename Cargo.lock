@@ -5500,6 +5500,7 @@ dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "block2",
+ "cc",
  "embed-resource",
  "futures-lite 2.6.1",
  "glob",

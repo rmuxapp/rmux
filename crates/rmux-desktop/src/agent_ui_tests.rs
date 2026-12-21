@@ -522,6 +522,9 @@ fn agent_menu_targets_current_owner_and_respects_opt_out(cx: &mut gpui::TestAppC
             id
         })
         .unwrap();
+    cx.update(|cx| super::agent_menu::activate(u64::MAX, cx));
+    h.update(cx, |root, _, _| assert!(root.mission.is_some()))
+        .unwrap();
     cx.update(|cx| super::agent_menu::activate(0, cx));
     h.update(cx, |root, _, _| assert!(root.dashboard.is_some()))
         .unwrap();

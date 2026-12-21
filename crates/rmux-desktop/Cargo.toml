@@ -49,6 +49,9 @@ ui-tests = ["gpui/test-support"]
 browser = ["dep:wry", "dep:block2", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit"]
 browser-probe = ["browser"]
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "=1.11.2"
+
 [build-dependencies]
 embed-resource = "=3.0.12"
 
