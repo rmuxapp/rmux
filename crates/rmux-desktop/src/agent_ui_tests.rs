@@ -954,3 +954,33 @@ fn sidebar_workspace_keycaps_follow_the_open_overview(cx: &mut gpui::TestAppCont
         });
     }
 }
+
+#[gpui::test]
+fn sidebar_overview_shortcuts_align_with_workspace_keys(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        cx.bind_keys([KeyBinding::new(
+            "f8",
+            super::SelectWorkspaceNumber { number: 1 },
+            None,
+        )])
+    });
+    let (root, cx) = cx.add_window_view(workspace);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-o");
+    cx.run_until_parked();
+    let ws = cx.debug_bounds("MissionControl-workspace-F8").unwrap();
+    for (id, button) in [
+        ("mission-sidebar-shortcut", "mission-sidebar"),
+        ("agents-sidebar-shortcut", "agents-sidebar"),
+    ] {
+        let key = cx.debug_bounds(id).unwrap();
+        let row = cx.debug_bounds(button).unwrap();
+        assert!(key.left() > row.left() && key.right() < row.right());
+        assert_eq!(key.right(), ws.right());
+    }
+    let key = cx.debug_bounds("agents-sidebar-shortcut").unwrap();
+    cx.simulate_click(key.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(root.read(cx).dashboard.is_some()));
+}

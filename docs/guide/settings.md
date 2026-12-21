@@ -285,7 +285,7 @@ features to display. All three settings default to on.
 | --- | --- |
 | `mission_control_sidebar` | Show Mission Control above Agents. Hiding it leaves the menu, palette and shortcut available. |
 | `mission_control_previews` | Show terminal excerpts. Agents privacy mode also hides these excerpts. Titles and status remain visible. |
-| `sidebar_shortcut_hints` | Show shortcut hints when hovering over Mission Control and Agents. |
+| `sidebar_shortcut_hints` | Show shortcut keycaps beside Mission Control and Agents and in hover hints. Compact mode keeps only the hover hints. |
 
 To remap Mission Control, add a window binding to the `keybindings` array.
 For example, use `{"key":"ctrl-alt-y","action":"toggle_mission_control","context":"window"}`.

@@ -343,6 +343,8 @@ impl WorkspaceWindow {
         &self,
         agents: bool,
         count: usize,
+        shortcut: Option<String>,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (id, icon, title, active) = if agents {
@@ -360,6 +362,9 @@ impl WorkspaceWindow {
                 self.mission.is_some(),
             )
         };
+        let show_hints = cx.global::<Preferences>().sidebar_shortcut_hints;
+        let narrow = width < 200.
+            || (width < 225. && shortcut.as_ref().is_some_and(|key| key.chars().count() > 4));
         let tint = if active {
             color::accent()
         } else {
@@ -373,9 +378,9 @@ impl WorkspaceWindow {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .text_color(tint)
-            .when(cx.global::<Preferences>().sidebar_shortcut_hints, |b| {
+            .when(show_hints, |b| {
                 b.tooltip(move |w, cx| {
                     let action: &dyn Action = if agents {
                         &ToggleAgentDashboard
@@ -395,13 +400,16 @@ impl WorkspaceWindow {
                     }
                 }
             }))
-            .child(icons::icon(icon).text_color(tint))
+            .when(!narrow || !show_hints || shortcut.is_none(), |d| {
+                d.child(icons::icon(icon).text_color(tint))
+            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
+                    .when(!narrow, |label| label.truncate())
+                    .when(narrow, |label| label.whitespace_normal().line_height(px(14.)))
+                    .text_size(px(if narrow { 12. } else { 13. }))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -412,10 +420,21 @@ impl WorkspaceWindow {
             .when(count > 0 && cx.global::<Preferences>().agents_count, |d| {
                 d.child(
                     div()
+                        .flex_shrink_0()
+                        .mr_1()
                         .text_sm()
                         .text_color(color::warning())
                         .child(count.to_string()),
                 )
+            })
+            .when(show_hints, |d| {
+                d.when_some(shortcut, |d, key| {
+                    d.child(
+                        crate::keycap::cap(key)
+                            .max_w(px(64.))
+                            .debug_selector(move || format!("{id}-shortcut")),
+                    )
+                })
             })
     }
     pub(super) fn dashboard_view(

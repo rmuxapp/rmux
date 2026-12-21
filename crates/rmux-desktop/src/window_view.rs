@@ -4896,15 +4896,18 @@ impl Render for WorkspaceWindow {
                 let tab = entry.workspace.read(cx).active_tab()?.read(cx);
                 Some(tab.active_terminal()?.read(cx).focus.clone())
             });
-        let sidebar_shortcuts: [Option<String>; 9] = std::array::from_fn(|index| {
+        let sidebar_hint = |action: &dyn Action| {
             if !self.sidebar || compact { return None; }
-            let action = SelectWorkspaceNumber { number: index + 1 };
             if let Some(context) = &overview_keys {
-                return window.highest_precedence_binding_for_action_in_context(&action, context.clone())
+                return window.highest_precedence_binding_for_action_in_context(action, context.clone())
                     .map(|binding| crate::shortcut_label::binding_label(&binding, cfg!(target_os = "macos")));
             }
-            shortcuts::hint(&action, shortcut_focus.as_ref()?, window)
-        });
+            shortcuts::hint(action, shortcut_focus.as_ref()?, window)
+        };
+        let sidebar_shortcuts: [Option<String>; 9] = std::array::from_fn(|index|
+            sidebar_hint(&SelectWorkspaceNumber { number: index + 1 }));
+        let mission_hint = sidebar_hint(&ToggleMissionControl);
+        let agents_hint = sidebar_hint(&ToggleAgentDashboard);
         let mut agent_attention = 0usize;
         let mut navigation_positions = Vec::new();
         let mut unread_workspaces = std::collections::HashSet::new();
@@ -5164,8 +5167,8 @@ impl Render for WorkspaceWindow {
                                     else { window_geometry::drag_titlebar(window); }
                                 })
                         ))
-                        .when(show_mission, |sidebar| sidebar.child(self.overview_button(false, 0, cx)))
-                        .when(show_agents, |sidebar| sidebar.child(self.overview_button(true, agent_attention, cx)))
+                        .when(show_mission, |sidebar| sidebar.child(self.overview_button(false, 0, mission_hint, sidebar_width, cx)))
+                        .when(show_agents, |sidebar| sidebar.child(self.overview_button(true, agent_attention, agents_hint, sidebar_width, cx)))
                         .child(
                             crate::sidebar_presentation::header().debug_selector(|| "workspace-header".into()).group("sidebar-controls")
                                 .when(!show_mission && !show_agents && cfg!(target_os = "macos"), |header| header.pl(px(80.)))
