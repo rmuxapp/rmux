@@ -4880,13 +4880,30 @@ impl Render for WorkspaceWindow {
         }
         // Sidebar-only summaries must not scan hidden terminals when the sidebar
         // is closed. A visible sidebar reads each terminal's cached metadata once.
-        let shortcut_focus = self.workspace_state.entries.get(self.workspace_state.active).and_then(|entry| {
-            let tab = entry.workspace.read(cx).active_tab()?.read(cx);
-            Some(tab.active_terminal()?.read(cx).focus.clone())
-        });
+        // Overviews replace the terminal in the dispatch tree. Resolve their
+        // bindings by context even on the first frame, before focus is mounted.
+        let overview_context = if self.mission.is_some() {
+            Some("MissionControl")
+        } else if self.dashboard.is_some() {
+            Some("Agents")
+        } else {
+            None
+        };
+        let overview_keys = overview_context.and_then(|name| gpui::KeyContext::parse(name).ok());
+        let shortcut_focus = self.workspace_state.entries.get(self.workspace_state.active)
+            .filter(|_| self.sidebar && !compact && overview_context.is_none())
+            .and_then(|entry| {
+                let tab = entry.workspace.read(cx).active_tab()?.read(cx);
+                Some(tab.active_terminal()?.read(cx).focus.clone())
+            });
         let sidebar_shortcuts: [Option<String>; 9] = std::array::from_fn(|index| {
-            if !self.sidebar { return None; }
-            shortcut_focus.as_ref().and_then(|focus| shortcuts::hint(&SelectWorkspaceNumber { number: index + 1 }, focus, window))
+            if !self.sidebar || compact { return None; }
+            let action = SelectWorkspaceNumber { number: index + 1 };
+            if let Some(context) = &overview_keys {
+                return window.highest_precedence_binding_for_action_in_context(&action, context.clone())
+                    .map(|binding| crate::shortcut_label::binding_label(&binding, cfg!(target_os = "macos")));
+            }
+            shortcuts::hint(&action, shortcut_focus.as_ref()?, window)
         });
         let mut agent_attention = 0usize;
         let mut navigation_positions = Vec::new();
@@ -5316,7 +5333,8 @@ impl Render for WorkspaceWindow {
                                                     .when(!compact && (position < 8 || position + 1 == self.workspace_state.entries.len()), |row| {
                                                         let number = if position < 8 { position + 1 } else { 9 };
                                                         row.when_some(sidebar_shortcuts[number - 1].clone(), |row, hint| row.child(
-                                                            crate::keycap::binding(("workspace-shortcut", target), hint).max_w(px(64.))))
+                                                            crate::keycap::binding(("workspace-shortcut", target), hint.clone()).max_w(px(64.))
+                                                                .debug_selector(|| format!("{}-workspace-{hint}", overview_context.unwrap_or("Terminal")))))
                                                     }))
                                                         .when_some(workspace_statuses.get(&target).and_then(|status| status.badge()), |column, (text, tint)| {
                                                             column.child(gpui::div().id(("workspace-status", target)).text_xs().text_color(chrome_style::sidebar_status(tint)).truncate()

@@ -925,3 +925,32 @@ fn mission_keycaps_switch_modes_and_leave_shortcuts_working(cx: &mut gpui::TestA
     cx.simulate_keystrokes("2");
     cx.update(|_, cx| assert_eq!(root.read(cx).mission.as_ref().unwrap().mode, Mode::Rows));
 }
+
+#[gpui::test]
+fn sidebar_workspace_keycaps_follow_the_open_overview(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        cx.bind_keys([KeyBinding::new(
+            "f8",
+            super::SelectWorkspaceNumber { number: 2 },
+            None,
+        )])
+    });
+    let (root, cx) = cx.add_window_view(workspace);
+    cx.run_until_parked();
+    for (toggle, selector) in [
+        ("ctrl-alt-o", "MissionControl-workspace-F8"),
+        ("ctrl-alt-a", "Agents-workspace-F8"),
+    ] {
+        cx.simulate_keystrokes(toggle);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(selector).is_some());
+        cx.simulate_keystrokes("f8");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let view = root.read(cx);
+            assert!(view.dashboard.is_none() && view.mission.is_none());
+            assert_focused(view, 1, w, cx);
+        });
+    }
+}

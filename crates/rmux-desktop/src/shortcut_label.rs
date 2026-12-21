@@ -2,17 +2,18 @@
 use gpui::Modifiers;
 
 pub(crate) fn binding_hint(action: &dyn gpui::Action, focus: &gpui::FocusHandle, window: &gpui::Window, mac: bool) -> Option<String> {
-    window.highest_precedence_binding_for_action_in(action, focus).map(|binding|
-        binding.keystrokes().iter().map(|key| format_key_parts(key.key(), *key.modifiers(), mac))
-            .collect::<Vec<_>>().join(" "))
+    window.highest_precedence_binding_for_action_in(action, focus).map(|binding| binding_label(&binding, mac))
+}
+
+pub(crate) fn binding_label(binding: &gpui::KeyBinding, mac: bool) -> String {
+    binding.keystrokes().iter().map(|key| format_key_parts(key.key(), *key.modifiers(), mac))
+        .collect::<Vec<_>>().join(" ")
 }
 
 /// All effective aliases, highest precedence first. Shadowed/disabled bindings
 /// are filtered by GPUI; equivalent display spellings appear only once.
 pub(crate) fn binding_aliases(action: &dyn gpui::Action, focus: &gpui::FocusHandle, window: &gpui::Window, mac: bool) -> Option<String> {
-    let labels = window.bindings_for_action_in(action, focus).into_iter().rev().map(|binding|
-        binding.keystrokes().iter().map(|key| format_key_parts(key.key(), *key.modifiers(), mac))
-            .collect::<Vec<_>>().join(" "));
+    let labels = window.bindings_for_action_in(action, focus).into_iter().rev().map(|binding| binding_label(&binding, mac));
     join_aliases(labels)
 }
 fn join_aliases(labels: impl IntoIterator<Item = String>) -> Option<String> {
