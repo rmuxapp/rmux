@@ -1024,12 +1024,22 @@ queue one copy for manual launch or **D** to dismiss the offer.
 Both actions ask for confirmation. Dismiss keeps the history and
 future dates unchanged. Only one catch-up is available per schedule.
 After several missed times, rmux records the first missed minute it
-observes and skips the backlog. A later missed period replaces the offer.
+observes and skips the backlog. A later missed period or full board
+replaces the offer.
+
+**Skipped · Board full** also offers one manual catch-up, even for a
+one-time schedule. The card shows how many task slots are available
+and how many the whole workflow needs. If there are too few, press
+**B** to review Tasks. Removing a finished task requires confirmation.
+Return to Schedules with **L**, refresh with **R**, then press **C**
+to queue once or **D** to dismiss. If the board hits its storage limit
+even with free slots, remove unused tasks or templates before retrying.
+rmux checks space again when you confirm and queues all steps together.
+Freeing space alone never starts a catch-up.
 
 Use the assigned host. If automatic approval is active, wait for it to
 end or revoke it with **A** in Schedules before resolving the missed run.
-Runs skipped because the board was full or a previous run was still open
-are listed separately. For new overlap entries, **Run history** shows
+Overlapping runs stay skipped. For new overlap entries, **Run history** shows
 the first task that blocked the run and why. **Current status** shows
 that task's state as of the last refresh. Press **R** to refresh,
 **Enter** to open the task, **J** for a live terminal, **G** for its

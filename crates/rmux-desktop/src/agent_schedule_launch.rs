@@ -2007,6 +2007,90 @@ exec /bin/cat
     }
 
     #[gpui::test]
+    fn agent_schedule_full_board_manual_recovery(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        let mut board = tasks::load(&path).unwrap();
+        let mut spec = board.get(1).unwrap().spec.clone();
+        spec.workspace = "Previous review".into();
+        while board.free_task_slots() > 1 {
+            board = tasks::change(&path, Change::Add(spec.clone())).unwrap();
+        }
+        tasks::change(
+            &path,
+            Change::Edit(board.get(3).unwrap().clone(), Action::Cancel),
+        )
+        .unwrap();
+        scheduler::ensure_queued(&path, at, || true).unwrap();
+        let blocked = tasks::load(&path).unwrap();
+        let skipped = &blocked.schedules[0];
+        assert_eq!(skipped.missed, Some(at));
+        assert!(skipped.missed_for_space(at));
+        assert_eq!(blocked.free_task_slots(), 1);
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l h");
+        assert!(
+            gpui::VisualTestContext::from_window(h.into(), cx)
+                .debug_bounds("schedule-capacity")
+                .is_some()
+        );
+        keys(cx, "c");
+        assert!(cx.pending_prompt().is_none());
+        keys(cx, "b");
+        h.update(cx, |r, _, _| {
+            let state = &r.tool().tasks;
+            assert!(state.schedules.is_none());
+            assert_eq!(state.board.items[state.selected].id, 3);
+        })
+        .unwrap();
+        keys(cx, "delete");
+        assert!(cx.pending_prompt().unwrap().0.contains("Delete task"));
+        cx.simulate_prompt_answer("Delete task");
+        cx.run_until_parked();
+        keys(cx, "l h c");
+        assert!(cx.pending_prompt().unwrap().1.contains("manual launch"));
+        // A peer fills the last free slot during the confirmation.
+        let changed = tasks::change(&path, Change::Add(spec)).unwrap();
+        cx.simulate_prompt_answer("Queue once");
+        cx.run_until_parked();
+        let saved = tasks::load(&path).unwrap();
+        assert_eq!(saved.schedules[0], *skipped);
+        assert_eq!(saved.items, changed.items);
+        let extra = saved.items.last().unwrap().clone();
+        let b = tasks::change(&path, Change::Edit(extra.clone(), Action::Cancel)).unwrap();
+        tasks::change(
+            &path,
+            Change::Edit(b.get(extra.id).unwrap().clone(), Action::Delete),
+        )
+        .unwrap();
+        keys(cx, "r");
+        keys(cx, "c");
+        cx.simulate_prompt_answer("Queue once");
+        cx.run_until_parked();
+        let done = tasks::load(&path).unwrap();
+        assert_eq!(done.free_task_slots(), 0);
+        assert_eq!(done.schedules[0].missed, None);
+        assert_eq!(done.schedules[0].next, skipped.next);
+        let Outcome::CaughtUp(id) = done.schedules[0].history[0].outcome else {
+            panic!()
+        };
+        assert_eq!(done.get(id).unwrap().requires, [id + 1]);
+        assert!(done.get(id + 1).unwrap().phase == Phase::Queued);
+        assert!(
+            tasks::change(
+                &path,
+                Change::Schedule(Box::new(Op::CatchUp(skipped.clone())))
+            )
+            .is_err()
+        );
+    }
+
+    #[gpui::test]
     fn agent_schedule_missed_workflow_review(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
         let at = schedule.next.unwrap();

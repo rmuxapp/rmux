@@ -103,6 +103,15 @@ impl Panel {
         if let Some(cursor) = &self.runs {
             if let Some(current) = board.schedules.get(self.index) {
                 if self.selected_miss(current, cx) {
+                    if board.free_task_slots() < current.flow.steps.len() {
+                        return &[
+                            ("←→", "Run"),
+                            ("B", "Tasks"),
+                            ("R", "Refresh"),
+                            ("D", "Dismiss"),
+                            ("Esc", "Schedules"),
+                        ];
+                    }
                     return &[
                         ("←→", "Run"),
                         ("C", "Catch up"),
@@ -337,12 +346,32 @@ impl Root {
             }
             return true;
         }
-        if matches!(key, "c" | "d") {
+        if matches!(key, "b" | "c" | "d") {
             let Some(current) = board.schedules.get(s.index) else {
                 return false;
             };
             if !s.selected_miss(current, cx) {
                 return false;
+            }
+            if key == "b" {
+                if let Some(i) = board.items.iter().position(|item| {
+                    matches!(item.phase, Phase::Done | Phase::Cancelled | Phase::Failed)
+                        && tasks::live_terminal(item, cx).is_none()
+                        && !board
+                            .items
+                            .iter()
+                            .any(|other| other.requires.contains(&item.id))
+                }) {
+                    t.tasks.selected = i;
+                    t.tasks.scroll.scroll_to_item(i);
+                }
+                t.tasks.schedules = None;
+                b.focus.focus(w);
+                return true;
+            }
+            if key == "c" && board.free_task_slots() < current.flow.steps.len() {
+                t.message = "Make room in Tasks and refresh before catching up.".into();
+                return true;
             }
             let op = if key == "c" {
                 Op::CatchUp(current.clone())
@@ -594,20 +623,67 @@ fn starting_steps(schedule: &tasks::schedules::Schedule) -> Option<String> {
 fn schedule_local(schedule: &tasks::schedules::Schedule, at: i64) -> Option<String> {
     time::PreviewLabels::new(&schedule.expression, &schedule.zone)?.local_date(at)
 }
-fn missed_panel(schedule: &tasks::schedules::Schedule, at: i64, cx: &Cx) -> Div {
-    let card = panel()
+fn missed_panel(board: &Board, schedule: &tasks::schedules::Schedule, at: i64, cx: &Cx) -> Div {
+    let full = schedule.missed_for_space(at);
+    let mut card = panel()
         .p_4()
         .gap_2()
         .child(
             row()
-                .child(badge("Missed run", color::warning()).mr_2())
+                .child(
+                    badge(
+                        if full {
+                            "Skipped · Board full"
+                        } else {
+                            "Missed run"
+                        },
+                        color::warning(),
+                    )
+                    .mr_2(),
+                )
                 .child(muted(schedule.zone.clone()))
                 .child(muted(step_count(schedule)).ml_auto()),
         )
         .child(title(time::display(&schedule.zone, at)).text_base())
         .when_some(schedule_local(schedule, at), |d, date| d.child(muted(date)));
+    let needed = schedule.flow.steps.len();
+    let available = board.free_task_slots();
+    if full || available < needed {
+        let missing = needed.saturating_sub(available);
+        let instruction = match missing {
+            0 => "Enough task slots are open. Queueing also checks storage and previous runs."
+                .to_owned(),
+            1 => "Free one more slot in Tasks, then refresh. No steps were queued.".to_owned(),
+            n => format!("Free {n} more slots in Tasks, then refresh. No steps were queued."),
+        };
+        card = card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_3()
+                .rounded_md()
+                .bg(color::background())
+                .debug_selector(|| "schedule-capacity".into())
+                .child(
+                    title(format!(
+                        "Task slots · {available} available · {needed} needed"
+                    ))
+                    .text_sm(),
+                )
+                .child(muted(instruction)),
+        );
+    }
     if !can_resolve_missed(schedule, cx) {
         return card.child(muted("Wait for automatic approval to end or revoke it in Schedules before resolving this run."));
+    }
+    if available < needed {
+        return card.child(
+            row()
+                .mt_1()
+                .child(action("b", "View tasks", cx).mr_2())
+                .child(action("d", "Dismiss", cx)),
+        );
     }
     card.when_some(starting_steps(schedule), |d, first| {
         d.child(div().text_sm().text_color(color::foreground()).child(first))
@@ -801,8 +877,15 @@ fn schedule_status(entry: &tasks::schedules::Schedule) -> (&'static str, Rgba) {
         ("Check timing", color::warning())
     } else if !entry.on_host() {
         (entry.host_label(), color::warning())
-    } else if entry.missed.is_some() && !entry.paused {
-        ("Missed run", color::warning())
+    } else if let Some(at) = entry.missed.filter(|_| !entry.paused) {
+        (
+            if entry.missed_for_space(at) {
+                "Board full"
+            } else {
+                "Missed run"
+            },
+            color::warning(),
+        )
     } else if entry.paused {
         ("Paused", color::muted())
     } else if entry.next.is_none() {
@@ -1162,7 +1245,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         && current.on_host()
         && !current.needs_review
     {
-        detail = detail.child(missed_panel(current, at, cx));
+        detail = detail.child(missed_panel(board, current, at, cx));
     }
     if current.owner.released() {
         detail = detail.child(

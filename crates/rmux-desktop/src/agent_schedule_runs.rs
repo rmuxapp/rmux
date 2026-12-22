@@ -55,7 +55,8 @@ impl Panel {
         can_resolve_missed(schedule, cx)
             && self.runs.as_ref().is_none_or(|cursor| {
                 schedule.history.get(cursor.event).is_some_and(|event| {
-                    event.outcome == Outcome::Missed && Some(event.at) == schedule.missed
+                    matches!(event.outcome, Outcome::Missed | Outcome::Full)
+                        && Some(event.at) == schedule.missed
                 })
             })
     }
@@ -235,7 +236,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
     if c.event + 1 < current.history.len() {
         nav = nav.child(action("right", "Older", cx));
     }
-    let recover = event.outcome == Outcome::Missed
+    let recover = matches!(event.outcome, Outcome::Missed | Outcome::Full)
         && current.missed == Some(event.at)
         && current.on_host()
         && !current.needs_review;
@@ -256,7 +257,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
     );
     if recover {
         return body
-            .child(missed_panel(current, event.at, cx))
+            .child(missed_panel(board, current, event.at, cx))
             .child(steps(&current.flow, &[]).debug_selector(|| "missed-run-steps".into()));
     }
     if let Outcome::BlockedBy(id, phase) = event.outcome {
@@ -298,19 +299,26 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
     }
     if first(event).is_none() {
         let note = match event.outcome {
-            Outcome::Missed
+            Outcome::Missed | Outcome::Full
                 if current
                     .history
                     .iter()
                     .any(|e| e.at == event.at && matches!(e.outcome, Outcome::CaughtUp(_))) =>
             {
-                "Missed the scheduled minute. A catch-up copy was queued for manual launch."
+                if event.outcome == Outcome::Full {
+                    "The board was full. A catch-up copy was queued for manual launch."
+                } else {
+                    "Missed the scheduled minute. A catch-up copy was queued for manual launch."
+                }
             }
             Outcome::Missed => "Missed the scheduled minute. No catch-up is available here.",
             Outcome::Overlap => {
                 "Skipped because a previous run still had an open task or terminal."
             }
-            _ => "Skipped because the board had insufficient room for all steps.",
+            Outcome::Full => {
+                "The board had insufficient room for all steps. No catch-up is available here."
+            }
+            _ => unreachable!(),
         };
         return body.child(panel().child(muted(note)));
     }

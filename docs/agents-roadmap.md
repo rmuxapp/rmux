@@ -1743,3 +1743,21 @@ missing and invalid task references, history size reservation, and keyboard
 navigation to a temporary Git checkout and back. Offscreen GPUI renders
 covered 1160 × 800 dark and 740 × 850 light. The PTY test used rmuxctl
 with fixture providers. Live provider and multi-machine validation remain open.
+
+### Phase 5 · Recover a schedule after the board fills
+
+A run skipped for capacity now offers one manual catch-up, including
+one-time schedules. A newer missed or full occurrence replaces the
+offer. Overlaps stay skipped. Schedules and Run history show current
+task slots against the saved step count. B opens Tasks for review.
+Removing a task requires confirmation. The final queue operation checks
+space, overlap, assignment and revision under the board lock.
+
+57 scheduler tests and the macOS development build passed. A two-step
+fixture began with one free slot. A competing edit during confirmation
+left the entire workflow unqueued. After refresh one manual catch-up
+preserved dependencies and a duplicate was rejected. A separate one-time
+test filled the 4 MiB storage budget with templates, verified that making
+space alone queued nothing and recovered both steps. GPUI rendered
+1160 × 800 dark and 740 × 850 light offscreen. The rmuxctl PTY test
+used fixture providers. No live provider or second physical host was used.

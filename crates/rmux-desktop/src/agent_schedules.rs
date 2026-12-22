@@ -88,6 +88,12 @@ impl Source {
     }
 }
 impl Schedule {
+    pub fn missed_for_space(&self, at: i64) -> bool {
+        self.history
+            .iter()
+            .any(|e| e.at == at && e.outcome == Outcome::Full)
+    }
+
     pub fn resume_at(&self, now: i64) -> Result<i64> {
         ensure!(
             self.paused && !self.needs_review,
@@ -118,6 +124,22 @@ impl Schedule {
 }
 
 impl Board {
+    pub fn free_task_slots(&self) -> usize {
+        LIMIT.saturating_sub(self.items.len())
+    }
+
+    fn capacity_error(&self, index: usize) -> String {
+        let available = self.free_task_slots();
+        let needed = self.schedules[index].flow.steps.len();
+        if available < needed {
+            format!(
+                "Not enough task slots. This run needs {needed} and {available} are available. Remove finished tasks and refresh."
+            )
+        } else {
+            "The saved board would exceed its storage limit. Remove unused tasks or templates and refresh.".into()
+        }
+    }
+
     // Leave room for all history slots, next/missed timestamps and revisions.
     // A full board must still be able to record why it skipped a run.
     pub(super) fn fits(&self, mut bytes: usize) -> Result<bool> {
@@ -213,9 +235,7 @@ impl Board {
             Outcome::Overlap => anyhow::bail!(
                 "A previous task or terminal is still open. A run due now would be skipped."
             ),
-            Outcome::Full => anyhow::bail!(
-                "The board needs room for every step. Remove finished tasks before the next run."
-            ),
+            Outcome::Full => anyhow::bail!(self.capacity_error(index)),
             _ => anyhow::bail!("Cannot test this occurrence."),
         }
     }
@@ -357,7 +377,7 @@ impl Board {
                         let at = expected.missed.context("No missed run available.")?;
                         let first = match self.queue_occurrence(path, index)? {
                             Outcome::Queued(id) => id,
-                            Outcome::Full => anyhow::bail!("Not enough task board space."),
+                            Outcome::Full => anyhow::bail!(self.capacity_error(index)),
                             Outcome::BlockedBy(id, _) => anyhow::bail!(
                                 "Task #{id} or its terminal is still open. Check Tasks before catching up."
                             ),
@@ -395,7 +415,7 @@ impl Board {
                 self.queue_occurrence(path, i)?
             };
             let s = &mut self.schedules[i];
-            if outcome == Outcome::Missed {
+            if matches!(outcome, Outcome::Missed | Outcome::Full) {
                 s.missed = Some(at);
             }
             s.next = next;
@@ -1021,6 +1041,60 @@ mod tests {
         assert!(serde_json::to_vec(&largest)?.len() < 96);
         Ok(())
     }
+    #[test]
+    fn agent_schedule_once_storage_limit_recovery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let mut b = seed(&path)?;
+        let schedule = &mut b.schedules[0];
+        schedule.expression = "2030-01-02 08:30".into();
+        let at = Timing::parse(&schedule.expression, "UTC")?
+            .next(AT)?
+            .unwrap();
+        schedule.next = Some(at);
+        for step in &mut schedule.flow.steps {
+            step.spec.task = "x".repeat(8192);
+        }
+        // Fill storage with saved templates while leaving task slots free.
+        let mut filler = schedule.flow.clone();
+        filler.steps.truncate(1);
+        let mut bytes = serde_json::to_vec(&b)?.len() + 20;
+        loop {
+            filler.name = format!("Template {}", b.workflows.len());
+            bytes += serde_json::to_vec(&filler)?.len() + 1;
+            if !b.fits(bytes)? {
+                break;
+            }
+            b.workflows.push(filler.clone());
+        }
+        persist(&path, &b)?;
+        assert!(tick(&path, at, || true)?);
+        let mut skipped = load(&path)?;
+        let s = skipped.schedules[0].clone();
+        assert!(s.missed_for_space(at));
+        assert_eq!(s.missed, Some(at));
+        assert_eq!(s.next, None);
+        assert_eq!(skipped.items, b.items);
+        assert_eq!(skipped.next, b.next);
+        let catch = Operation::CatchUp(s.clone());
+        let error = skipped
+            .schedule_op(&path, catch.clone(), at + 1)
+            .unwrap_err();
+        assert!(error.to_string().contains("storage limit"));
+        assert_eq!(skipped.schedules[0], s);
+        assert_eq!(skipped.next, b.next);
+        skipped.workflows.clear();
+        persist(&path, &skipped)?;
+        assert!(!tick(&path, at + 60, || true)?);
+        let queued = change(&path, Change::Schedule(Box::new(catch.clone())))?;
+        assert_eq!(queued.schedules[0].next, None);
+        assert_eq!(queued.schedules[0].missed, None);
+        assert_eq!(queued.items.len(), 4);
+        assert_eq!(queued.items[3].requires, [3]);
+        assert!(change(&path, Change::Schedule(Box::new(catch))).is_err());
+        Ok(())
+    }
+
     #[test]
     fn agent_schedule_once_workflow_survives_source_removal() -> Result<()> {
         use super::super::workflows::Operation as WorkflowOp;
