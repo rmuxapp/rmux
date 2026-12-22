@@ -88,6 +88,13 @@ impl Source {
     }
 }
 impl Schedule {
+    pub fn missed_index(&self) -> Option<usize> {
+        let at = self.missed?;
+        self.history.iter().position(|event| {
+            event.at == at && matches!(event.outcome, Outcome::Missed | Outcome::Full)
+        })
+    }
+
     pub fn missed_for_space(&self, at: i64) -> bool {
         self.history
             .iter()
@@ -118,7 +125,12 @@ impl Schedule {
             .checked_add(1)
             .context("Schedule revision exhausted")?;
         self.history.insert(0, Event { at, outcome });
-        self.history.truncate(MAX_HISTORY);
+        // Keep the pending offer's reason and review link even if repeated
+        // overlaps push it beyond the rolling history window.
+        if self.history.len() > MAX_HISTORY {
+            let pinned = self.missed_index() == Some(MAX_HISTORY);
+            self.history.remove(MAX_HISTORY - usize::from(pinned));
+        }
         Ok(())
     }
 }
@@ -1041,6 +1053,36 @@ mod tests {
         assert!(serde_json::to_vec(&largest)?.len() < 96);
         Ok(())
     }
+    #[test]
+    fn agent_schedule_pending_miss_survives_history_rollover() -> Result<()> {
+        for outcome in [Outcome::Full, Outcome::Missed] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("board");
+            let mut board = seed(&path)?;
+            let s = &mut board.schedules[0];
+            s.missed = Some(AT);
+            s.record(AT, outcome)?;
+            for i in 1..=30 {
+                s.record(AT + i * 60, Outcome::Overlap)?;
+            }
+            s.next = Some(AT + 31 * 60);
+            persist(&path, &board)?;
+            let mut saved = load(&path)?;
+            let pending = saved.schedules[0].clone();
+            assert_eq!(pending.history.len(), MAX_HISTORY);
+            assert_eq!(pending.missed_index(), Some(MAX_HISTORY - 1));
+            assert_eq!(pending.history[0].at, AT + 30 * 60);
+            assert_eq!(pending.history[MAX_HISTORY - 2].at, AT + 8 * 60);
+            assert_eq!(pending.missed_for_space(AT), outcome == Outcome::Full);
+            saved.schedule_op(&path, Operation::DismissMissed(pending), AT + 30 * 60)?;
+            let s = &mut saved.schedules[0];
+            assert_eq!(s.missed_index(), None);
+            s.record(AT + 31 * 60, Outcome::Overlap)?;
+            assert!(s.history.iter().all(|e| e.at > AT));
+        }
+        Ok(())
+    }
+
     #[test]
     fn agent_schedule_once_storage_limit_recovery() -> Result<()> {
         let dir = tempfile::tempdir()?;

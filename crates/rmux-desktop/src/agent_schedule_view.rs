@@ -103,7 +103,9 @@ impl Panel {
         if let Some(cursor) = &self.runs {
             if let Some(current) = board.schedules.get(self.index) {
                 if self.selected_miss(current, cx) {
-                    if board.free_task_slots() < current.flow.steps.len() {
+                    if board.free_task_slots() < current.flow.steps.len()
+                        || catch_up_blocker(board, current.id, cx).is_some()
+                    {
                         return &[
                             ("←→", "Run"),
                             ("B", "Tasks"),
@@ -362,15 +364,27 @@ impl Root {
             if !s.selected_miss(current, cx) {
                 return false;
             }
+            let blocker = catch_up_blocker(board, current.id, cx);
+            if key == "c"
+                && let Some(i) = blocker
+            {
+                t.message = format!(
+                    "Task #{} is still open. Press B to inspect it.",
+                    board.items[i].id
+                );
+                return true;
+            }
             if key == "b" {
-                if let Some(i) = board.items.iter().position(|item| {
-                    matches!(item.phase, Phase::Done | Phase::Cancelled | Phase::Failed)
-                        && !board.attempt_locked(item)
-                        && tasks::live_terminal(item, cx).is_none()
-                        && !board
-                            .items
-                            .iter()
-                            .any(|other| other.requires.contains(&item.id))
+                if let Some(i) = blocker.or_else(|| {
+                    board.items.iter().position(|item| {
+                        matches!(item.phase, Phase::Done | Phase::Cancelled | Phase::Failed)
+                            && !board.attempt_locked(item)
+                            && tasks::live_terminal(item, cx).is_none()
+                            && !board
+                                .items
+                                .iter()
+                                .any(|other| other.requires.contains(&item.id))
+                    })
                 }) {
                     t.tasks.selected = i;
                     t.tasks.scroll.scroll_to_item(i);
@@ -391,7 +405,7 @@ impl Root {
             self.confirm_schedule(op, w, cx);
             return true;
         }
-        if s.runs.is_some() || key == "h" {
+        if s.runs.is_some() || matches!(key, "h" | "m") {
             return self.run_key(key, w, cx);
         }
         let current = board.schedules.get(s.index);
@@ -633,7 +647,36 @@ fn starting_steps(schedule: &tasks::schedules::Schedule) -> Option<String> {
 fn schedule_local(schedule: &tasks::schedules::Schedule, at: i64) -> Option<String> {
     time::PreviewLabels::new(&schedule.expression, &schedule.zone)?.local_date(at)
 }
-fn missed_panel(board: &Board, schedule: &tasks::schedules::Schedule, at: i64, cx: &Cx) -> Div {
+// Use the last board refresh for hints. Queueing still checks the live
+// lease under the board lock. Prefer an actionable step over its dependents.
+fn catch_up_blocker(board: &Board, schedule: u64, cx: &App) -> Option<usize> {
+    board
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.schedule == Some(schedule))
+        .filter_map(|(i, item)| {
+            let rank = match item.phase {
+                Phase::Review => 0,
+                Phase::Running => 1,
+                Phase::Queued if board.ready(item) => 2,
+                Phase::Queued => 4,
+                _ if board.attempt_locked(item) || held_by_terminal(item, cx) => 3,
+                _ => return None,
+            };
+            Some((rank, i))
+        })
+        .min()
+        .map(|(_, i)| i)
+}
+
+fn missed_panel(
+    board: &Board,
+    schedule: &tasks::schedules::Schedule,
+    at: i64,
+    show_review: bool,
+    cx: &Cx,
+) -> Div {
     let full = schedule.missed_for_space(at);
     let mut card = panel()
         .p_4()
@@ -654,7 +697,17 @@ fn missed_panel(board: &Board, schedule: &tasks::schedules::Schedule, at: i64, c
                 .child(muted(schedule.zone.clone()))
                 .child(muted(step_count(schedule)).ml_auto()),
         )
-        .child(title(time::display(&schedule.zone, at)).text_base())
+        .child(
+            row()
+                .child(title(time::display(&schedule.zone, at)).text_base())
+                .when(show_review, |r| {
+                    r.child(
+                        action("m", "Review steps", cx)
+                            .ml_auto()
+                            .debug_selector(|| "review-missed".into()),
+                    )
+                }),
+        )
         .when_some(schedule_local(schedule, at), |d, date| d.child(muted(date)));
     let needed = schedule.flow.steps.len();
     let available = board.free_task_slots();
@@ -687,6 +740,30 @@ fn missed_panel(board: &Board, schedule: &tasks::schedules::Schedule, at: i64, c
     if !can_resolve_missed(schedule, cx) {
         return card.child(muted("Wait for automatic approval to end or revoke it in Schedules before resolving this run."));
     }
+    if let Some(index) = catch_up_blocker(board, schedule.id, cx) {
+        let item = &board.items[index];
+        let reason = match item.phase {
+            Phase::Review => "needs review",
+            Phase::Running => "is still in progress",
+            Phase::Queued => "is still queued",
+            _ => "still has an open terminal or locked attempt",
+        };
+        return card
+            .child(muted(format!(
+                "Task #{} {reason}. Finish the run, then refresh.",
+                item.id
+            )))
+            .child(
+                row()
+                    .mt_1()
+                    .child(
+                        action("b", format!("Open task #{}", item.id), cx)
+                            .mr_2()
+                            .debug_selector(|| "missed-blocker".into()),
+                    )
+                    .child(action("d", "Dismiss", cx)),
+            );
+    }
     if available < needed {
         return card.child(
             row()
@@ -715,7 +792,7 @@ fn can_assign(s: &tasks::schedules::Schedule) -> bool {
             && !s.needs_review
             && s.next.is_some())
 }
-fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
+fn action(key: &'static str, label: impl Into<SharedString>, cx: &Cx) -> Stateful<Div> {
     button(
         SharedString::from(format!("schedule-{key}")),
         label,
@@ -1255,7 +1332,13 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         && current.on_host()
         && !current.needs_review
     {
-        detail = detail.child(missed_panel(board, current, at, cx));
+        detail = detail.child(missed_panel(
+            board,
+            current,
+            at,
+            current.missed_index().is_some(),
+            cx,
+        ));
     }
     if current.owner.released() {
         detail = detail.child(

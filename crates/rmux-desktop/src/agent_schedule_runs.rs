@@ -125,6 +125,14 @@ impl Root {
         if current.history.is_empty() {
             return false;
         }
+        if key == "m"
+            && current.on_host()
+            && !current.needs_review
+            && let Some(index) = current.missed_index()
+        {
+            s.runs = Some(Cursor::open(&state.board, current, index));
+            return true;
+        }
         if key == "h" && s.runs.is_none() {
             s.runs = Some(Cursor::open(&state.board, current, 0));
             return true;
@@ -260,7 +268,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
     );
     if recover {
         return body
-            .child(missed_panel(board, current, event.at, cx))
+            .child(missed_panel(board, current, event.at, false, cx))
             .child(steps(&current.flow, &[]).debug_selector(|| "missed-run-steps".into()));
     }
     if let Outcome::BlockedBy(id, phase) = event.outcome {

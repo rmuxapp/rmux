@@ -1042,12 +1042,15 @@ tasks and terminals remain. Recreate a schedule to change its settings or
 if **Check timing** appears after time-zone rules change.
 
 Use **R** to refresh and **Enter** on a schedule to jump to its latest
-remaining task. Each of up to 32 schedules keeps the last 24 events.
+remaining task. Each of up to 32 schedules keeps up to 24 events.
+An unresolved catch-up offer keeps its place in history alongside
+the 23 newest events, even after many skipped runs.
 When rmux misses a scheduled minute, the **Missed run** card shows the
 date, zone, local time when different and number of saved steps. For
 workflows, **Ready first** identifies steps without prerequisites, listing
-up to two names and a count of any others. Press **H** for Run history.
-Use **←→** to find the matching missed run and **Page Up/Down** to inspect
+up to two names and a count of any others. Press **M** to review the
+pending missed run directly from Schedules or Run history. **H** opens
+the newest event. Use **←→** to browse and **Page Up/Down** to inspect
 the saved prompts, providers, checkouts and dependencies. **Esc** returns
 to your previous position in Schedules.
 
@@ -1071,6 +1074,11 @@ Freeing space alone never starts a catch-up.
 
 Use the assigned host. If automatic approval is active, wait for it to
 end or revoke it with **A** in Schedules before resolving the missed run.
+If a run is still open, the card shows a blocking task in place of
+**Catch up**. Press **B** to open it. For workflows, rmux prioritizes
+a step awaiting review, a running step or a ready prerequisite over a
+dependent step. Finish the open run, then refresh with **R**.
+
 Overlapping runs stay skipped. For new overlap entries, **Run history** shows
 the first task that blocked the run and why. **Current status** shows
 that task's state as of the last refresh. Press **R** to refresh,

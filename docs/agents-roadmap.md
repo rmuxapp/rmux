@@ -2020,3 +2020,22 @@ post number and text to the local model fixture and finishes the turn.
 Offscreen GPUI captures at 1040 × 730 showed Waiting, Cancelled and Matched
 during this sequence. Live model decisions and interruption in other CLI
 versions remain unverified.
+
+### Phase 5 · Review an older catch-up offer
+
+Run history reserves one of its 24 entries for an unresolved missed or
+board-full occurrence. **M** opens that entry and its saved steps directly.
+Old boards that already discarded the entry cannot recover its reason.
+When open work prevents a catch-up, **B** opens a blocking task. The
+card prefers a ready prerequisite over a queued dependent. Run history
+still reports the first blocker observed at the time of each skip.
+
+The persistence check saved and reloaded both kinds of offer after 30
+later events, then verified dismissal releases the reserved slot. The
+GPUI check advanced a two-step workflow through 26 later dates, opened
+the ready prerequisite, jumped from the newest entry to the retained
+one and dismissed without changing tasks or history. Offscreen renders
+covered Schedules and Run history at 1150 × 880 dark and 740 × 860 light.
+All 60 focused scheduling tests passed on macOS, including the rmuxctl
+PTY fixture. The development build passed. These checks used local test
+boards and simulated dates.

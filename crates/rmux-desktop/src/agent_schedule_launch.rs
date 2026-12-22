@@ -2091,6 +2091,62 @@ exec /bin/cat
     }
 
     #[gpui::test]
+    fn agent_schedule_review_older_miss(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        scheduler::ensure_queued(&path, at + 61, || true).unwrap();
+        // A queued workflow blocks later dates, but review must remain available.
+        for day in 1..=26 {
+            scheduler::ensure_queued(&path, at + day * 86400, || true).unwrap();
+        }
+        let before = tasks::load(&path).unwrap();
+        assert_eq!(before.schedules[0].missed_index(), Some(23));
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        cx.simulate_window_resize(h.into(), gpui::size(px(740.), px(860.)));
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l");
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        assert!(visual.debug_bounds("review-missed").is_some());
+        assert!(visual.debug_bounds("missed-blocker").is_some());
+        keys(cx, "c");
+        assert!(cx.pending_prompt().is_none());
+        keys(cx, "b");
+        h.update(cx, |r, _, _| {
+            let state = &r.tool().tasks;
+            assert!(state.schedules.is_none());
+            assert_eq!(state.board.items[state.selected].id, 4);
+        })
+        .unwrap();
+        let selected = |cx: &mut gpui::TestAppContext| {
+            h.update(cx, |r, _, _| {
+                let schedules = r.tool().tasks.schedules.as_ref().unwrap();
+                schedules.runs.as_ref().unwrap().event
+            })
+            .unwrap()
+        };
+        keys(cx, "l h");
+        assert_eq!(selected(cx), 0);
+        keys(cx, "escape m");
+        assert_eq!(selected(cx), 23);
+        assert!(visual.debug_bounds("missed-run-steps").is_some());
+        keys(cx, "left");
+        assert_eq!(selected(cx), 22);
+        keys(cx, "m");
+        assert_eq!(selected(cx), 23);
+        keys(cx, "d");
+        cx.simulate_prompt_answer("Dismiss");
+        cx.run_until_parked();
+        let after = tasks::load(&path).unwrap();
+        assert_eq!(after.schedules[0].missed, None);
+        assert_eq!(before.items, after.items);
+        assert_eq!(before.schedules[0].history, after.schedules[0].history);
+    }
+
+    #[gpui::test]
     fn agent_schedule_missed_workflow_review(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
         let at = schedule.next.unwrap();
