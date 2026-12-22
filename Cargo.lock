@@ -5554,7 +5554,7 @@ dependencies = [
 
 [[package]]
 name = "rmux-cli"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "libc",
  "rmux-protocol",
@@ -5565,7 +5565,7 @@ dependencies = [
 
 [[package]]
 name = "rmux-core"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "anyhow",
  "serde",
@@ -5576,7 +5576,7 @@ dependencies = [
 
 [[package]]
 name = "rmux-desktop"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -5625,11 +5625,11 @@ dependencies = [
 
 [[package]]
 name = "rmux-protocol"
-version = "0.1.35"
+version = "0.1.36"
 
 [[package]]
 name = "rmux-terminal"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
