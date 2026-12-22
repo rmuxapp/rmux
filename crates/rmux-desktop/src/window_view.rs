@@ -233,6 +233,7 @@ impl WorkspaceWindow {
             crate::agent_channel::enforce_preferences(cx);
             this.enforce_device_settings(cx);
             this.enforce_memory_settings(cx);
+            this.enforce_recovery_settings(cx);
             this.enforce_summary_settings(cx);
             this.enforce_github_settings(cx);
             cx.notify();
@@ -241,6 +242,7 @@ impl WorkspaceWindow {
             crate::agent_channel::enforce_preferences(cx);
             this.enforce_device_settings(cx);
             this.enforce_memory_settings(cx);
+            this.enforce_recovery_settings(cx);
             this.enforce_summary_settings(cx);
             this.enforce_github_settings(cx);
             if this.settings_state.is_some() { cx.notify(); }

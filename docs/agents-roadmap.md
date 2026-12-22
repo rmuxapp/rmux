@@ -1267,3 +1267,31 @@ arrived after local expiry and the text stayed hidden. Renders covered
 390 × 740 dark and 320 × 740 light. Both listeners ran on loopback.
 Physical sleep, a live tailnet, push delivery and remote provider launches
 remain outside this fixture.
+
+### Phase 1 follow-up — recovery checks during command preparation
+
+Hibernate checks that the current user can execute rmuxctl and the
+provider before stopping a terminal. Both Hibernate and Resume recheck
+the saved record and checkout after command lookup. A settings change
+that withdraws recovery permission invalidates a pending History
+confirmation, even if the user turns recovery back on. Resume checks
+permission again before starting the provider.
+
+The macOS fixture retained the original process after disabling the
+helper or revoking recovery during confirmation. Switching the session
+file during command preparation and toggling privacy during a queued
+resume both left the workspace count unchanged. Restoring the file and
+confirming again opened the recorded session ID without sending the
+original prompt. Offscreen GPUI captures at 740 × 850 light and 1180 ×
+800 dark used temporary files and local terminals. These checks do not
+prove that a live provider can restore a particular conversation.
+
+### History and task lock lifetime
+
+Concurrent checks encountered intermittent busy locks on fresh temporary
+boards and archives. Duplicating the open file descriptor reproduced a
+lock that outlived the last rmux owner. History writes and recovery leases
+now explicitly unlock at the end of ownership. The Unix regression test
+keeps a duplicate descriptor alive through reacquisition, verifies that a
+background owner still excludes competitors and checks that closing the
+duplicate cannot release the new owner's lock.

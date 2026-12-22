@@ -83,10 +83,7 @@ fn runtime(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
     let program = dirs
         .iter()
         .map(|p| p.join(&args[1]))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .find(|p| executable(p))
         .context("Missing provider")?;
     let resolved = program.canonicalize()?;
     let identity = rmux_protocol::scheduled_identity(&program.metadata()?);

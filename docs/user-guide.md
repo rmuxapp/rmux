@@ -1412,6 +1412,11 @@ commits can advance on the recorded branch. A detached checkout must
 still point to the full saved commit. Changing branches after closing
 the session requires restoring the recorded branch before resuming.
 
+While confirming Resume or Hibernate in History, changing profiles,
+turning on privacy mode or disabling history or recovery cancels the
+pending action. If you restore the setting, start again from History. Resume checks the
+record and checkout again after preparing the launch command.
+
 Older records without checkout identity remain searchable. Open those
 conversations directly in the provider. **Delete** removes the rmux
 record only. Disabling recovery hides the action and leaves existing
@@ -1430,8 +1435,9 @@ entry offers **Resume** once shutdown finishes. Recovery depends on the
 provider keeping the conversation available. It cannot recover a draft or
 restart a background job.
 
-rmux checks the saved record, local session file, provider executable and
-live terminal again after confirmation. If the turn has changed, there is
+After confirmation, rmux checks the saved record, local session file and
+live terminal again. It also checks whether your account can run both
+rmuxctl and the provider. If the turn has changed, there is
 new input, or output arrives during confirmation, inspect the terminal
 and refresh History. An agent that is working, idle, awaiting approval or
 reporting an error cannot be hibernated.

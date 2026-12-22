@@ -291,6 +291,8 @@ impl Root {
             &["Cancel", "Hibernate"],
             cx,
         );
+        let permission = self.begin_recovery(&path);
+        self.tool().message.clear();
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
         cx.spawn_in(w, async move |root, cx| {
             let confirmed = matches!(answer.await, Ok(1));
@@ -311,6 +313,8 @@ impl Root {
                         _ => anyhow::bail!("Unsupported provider"),
                     };
                     target.argv(command(provider, &target.id)?)?;
+                    // PATH lookup may block. Recheck the saved session after it.
+                    check.checked_target(&archive)?;
                     Ok::<_, anyhow::Error>(())
                 })
                 .await;
@@ -329,6 +333,10 @@ impl Root {
                         return;
                     }
                     let result = validation.and_then(|_| {
+                        ensure!(
+                            permission.upgrade().as_deref() == Some(&path),
+                            "Recovery settings changed. Review this session again."
+                        );
                         let term = r
                             .completed_terminal(&entry, w, cx)
                             .filter(|t| t.entity_id() == terminal)
@@ -436,6 +444,8 @@ impl Root {
             &["Cancel", "Resume"],
             cx,
         );
+        let permission = self.begin_recovery(&path);
+        self.tool().message.clear();
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
         cx.spawn_in(w, async move |root, cx| {
             let confirmed = matches!(answer.await, Ok(1));
@@ -451,6 +461,11 @@ impl Root {
                             && !b.tools.history.pending
                             && b.tools.history.entries.contains(&entry)
                     }) {
+                        if permission.upgrade().as_deref() != Some(&path) {
+                            r.tool().message = "Resume cancelled. Review your recovery settings.".into();
+                            cx.notify();
+                            return;
+                        }
                         r.launch_with(w, cx, Some((path, entry)), command);
                     }
                 })
@@ -761,24 +776,24 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
                     );
             }
         }
-        actions = actions.child(
-            button(
-                ("history-delete", i),
-                "Delete",
-                false,
-                cx,
-                move |r, w, cx| r.remove_history(Some(id.clone()), w, cx),
-            )
-            .when(selected, |d| d.child(crate::keycap::cap("Del"))),
-        );
+        let delete = button(
+            ("history-delete", i),
+            "Delete",
+            false,
+            cx,
+            move |r, w, cx| r.remove_history(Some(id.clone()), w, cx),
+        )
+        .when(selected, |d| d.child(crate::keycap::cap("Del")));
         let status = row()
             .child(badge(e.status.clone(), tint).mr_2())
             .child(muted(detail));
         let needs_footer = width < 640. || (width < 960. && e.resume.is_some());
-        let (header, footer) = if needs_footer {
-            (status, Some(actions.mt_1()))
+        let (header, footer) = if needs_footer && e.resume.is_some() {
+            (status.child(delete.ml_auto()), Some(actions.mt_1()))
+        } else if needs_footer {
+            (status, Some(actions.child(delete).mt_1()))
         } else {
-            (status.child(actions.ml_auto()), None)
+            (status.child(actions.child(delete).ml_auto()), None)
         };
         list = list.child(
             panel()
@@ -932,6 +947,20 @@ mod tests {
         // A folder becoming a repository while the prompt is visible must
         // keep the original process alive, even when the user confirms.
         if !device {
+            let wait_for_error = |cx: &mut gpui::TestAppContext, message: &str| {
+                for _ in 0..200 {
+                    cx.run_until_parked();
+                    if h.update(cx, |r, _, _| r.tool().message.contains(message)).unwrap() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                h.update(cx, |r, _, cx| {
+                    assert!(r.tool().message.contains(message), "{}", r.tool().message);
+                    assert!(!pane(r, 0, cx).read(cx).session.process_exited());
+                })
+                .unwrap();
+            };
             h.update(cx, |r, w, cx| {
                 r.hibernate_with(saved.clone(), w, cx, |provider, id| {
                     super::client_command("/bin/cat".into(), provider, id)
@@ -942,27 +971,31 @@ mod tests {
             fs::create_dir(&git).unwrap();
             fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
             cx.simulate_prompt_answer("Hibernate");
-            for _ in 0..200 {
-                cx.run_until_parked();
-                if h.update(cx, |r, _, _| {
-                    r.tool().message.contains("Could not hibernate")
-                })
-                .unwrap()
-                {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            h.update(cx, |r, _, cx| {
-                assert!(
-                    r.tool().message.contains("checkout"),
-                    "{}",
-                    r.tool().message
-                );
-                assert!(!pane(r, 0, cx).read(cx).session.process_exited());
+            wait_for_error(cx, "checkout");
+            fs::rename(&git, dir.path().join("aside")).unwrap();
+            // A temporary opt-out must invalidate even an open confirmation.
+            h.update(cx, |r, w, cx| {
+                r.hibernate_with(saved.clone(), w, cx, |provider, id| {
+                    super::client_command("/bin/cat".into(), provider, id)
+                });
             })
             .unwrap();
-            fs::rename(&git, dir.path().join("aside")).unwrap();
+            cx.update(|cx| cx.global_mut::<Preferences>().agents_resume = false);
+            cx.update(|cx| cx.global_mut::<Preferences>().agents_resume = true);
+            cx.simulate_prompt_answer("Hibernate");
+            wait_for_error(cx, "Recovery settings changed");
+            // An installed but non-executable helper cannot recover this session.
+            let helper = dir.path().join("disabled client");
+            fs::write(&helper, b"fixture").unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o600)).unwrap();
+            h.update(cx, |r, w, cx| {
+                r.hibernate_with(saved.clone(), w, cx, move |provider, id| {
+                    super::client_command(helper, provider, id)
+                });
+            })
+            .unwrap();
+            cx.simulate_prompt_answer("Hibernate");
+            wait_for_error(cx, "not executable");
         }
         for answer in ["Cancel", "Hibernate"] {
             h.update(cx, |r, w, cx| {
@@ -1037,6 +1070,63 @@ mod tests {
             h.update(cx, |r, _, _| assert_eq!(r.workspace_state.active, active))
                 .unwrap();
         } else {
+            h.update(cx, |r, w, cx| {
+                r.resume_with(updated.clone(), w, cx, |_, _| panic!("revoked resume"));
+            })
+            .unwrap();
+            cx.update(|cx| cx.global_mut::<Preferences>().agents_resume = false);
+            cx.update(|cx| cx.global_mut::<Preferences>().agents_resume = true);
+            cx.simulate_prompt_answer("Resume");
+            cx.run_until_parked();
+            h.update(cx, |r, _, _| {
+                assert!(r.tool().message.contains("Resume cancelled"));
+            })
+            .unwrap();
+            // Change the transcript during command discovery, after the first
+            // identity check. Do not start a workspace or consume the lease.
+            let original = profile.path().join("original");
+            let replaced = file.clone();
+            let backup = original.clone();
+            let helper = client.clone();
+            h.update(cx, |r, w, cx| {
+                r.resume_with(updated.clone(), w, cx, move |provider, id| {
+                    fs::rename(&replaced, backup)?;
+                    fs::write(replaced, b"replacement")?;
+                    super::client_command(helper, provider, id)
+                });
+            })
+            .unwrap();
+            cx.simulate_prompt_answer("Resume");
+            cx.run_until_parked();
+            h.update(cx, |r, _, _| {
+                assert!(r.tool().message.contains("replaced"), "{}", r.tool().message);
+                assert_eq!(r.workspace_state.entries.len(), 2);
+            })
+            .unwrap();
+            assert!(!received.exists());
+            fs::rename(&original, &file).unwrap();
+            assert!(!updated.checked_target(&path).unwrap().live());
+
+            // Revocation while launch is queued must survive re-enabling.
+            let helper = client.clone();
+            h.update(cx, |r, w, cx| {
+                r.launch_with(w, cx, Some((path.clone(), updated.clone())), move |provider, id| {
+                    super::client_command(helper, provider, id)
+                });
+                assert!(r.tool().busy);
+                cx.global_mut::<Preferences>().agents_privacy = true;
+            })
+            .unwrap();
+            cx.update(|cx| cx.global_mut::<Preferences>().agents_privacy = false);
+            cx.run_until_parked();
+            h.update(cx, |r, _, _| {
+                assert!(r.tool().message.contains("Resume cancelled"), "{}", r.tool().message);
+                assert!(!r.tool().message.contains(&updated.directory));
+                assert_eq!(r.workspace_state.entries.len(), 2);
+            })
+            .unwrap();
+            assert!(!received.exists());
+            assert!(!updated.checked_target(&path).unwrap().live());
             for answer in ["Cancel", "Resume"] {
                 let client = client.clone();
                 h.update(cx, |r, w, cx| {

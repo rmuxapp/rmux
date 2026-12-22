@@ -138,6 +138,7 @@ pub(super) struct Tools {
     page: Page,
     memory: memory::Memory,
     history: history::History,
+    recovery: Option<std::sync::Arc<PathBuf>>,
     tasks: task_view::Tasks,
     task_return: Option<task_view::ReturnTo>,
     scheduled: schedule_inbox::Queue,
@@ -498,6 +499,19 @@ fn field(t: &Tools, i: usize, label: &str) -> Div {
         )
 }
 impl Root {
+    fn begin_recovery(&mut self, path: &Path) -> std::sync::Weak<PathBuf> {
+        let owner = self.tool().recovery.insert(std::sync::Arc::new(path.to_owned()));
+        std::sync::Arc::downgrade(owner)
+    }
+    pub(in crate::window_view) fn enforce_recovery_settings(&mut self, cx: &App) {
+        if let Some(b) = &mut self.dashboard
+            && let Some(file) = &b.tools.recovery
+            && (!crate::agent_resume::enabled(cx)
+                || crate::agent_history::active_path(cx).as_ref() != Some(file.as_ref()))
+        {
+            b.tools.recovery = None;
+        }
+    }
     fn tool(&mut self) -> &mut Tools {
         &mut self.dashboard.as_mut().unwrap().tools
     }
@@ -1394,9 +1408,13 @@ impl Root {
         self.tool().busy = true;
         focus.focus(w);
         self.tool().message = "Preparing workspace…".into();
+        // A queued resume belongs to this window and the consenting profile.
+        // Once revoked, re-enabling recovery cannot authorize the old request.
+        let recovery = resume.as_ref().map(|(file, _)| self.begin_recovery(file));
         let remember = !only && crate::agent_resume::enabled(cx);
         let executor = cx.background_executor().clone();
         let summary = task.chars().take(160).collect::<String>();
+        let resuming = resume.is_some();
         let job = cx.background_executor().spawn(async move {
             ensure!(dir.is_dir(), "Folder does not exist");
             let mut environment = if only {
@@ -1417,8 +1435,8 @@ impl Root {
             } else {
                 None
             };
-            let cmd = if let Some((archive, entry)) = resume {
-                let target = entry.checked_target(&archive)?;
+            let cmd = if let Some((archive, entry)) = &resume {
+                let target = entry.checked_target(archive)?;
                 capture
                     .as_mut()
                     .context("Provider recovery disabled")?
@@ -1484,6 +1502,13 @@ impl Root {
                     if let Some((attachment, permission)) = &attachment {
                         attachment.check_permission(permission)?;
                     }
+                    if let Some((archive, entry)) = &resume {
+                        entry.checked_target(archive)?;
+                        ensure!(
+                            recovery.as_ref().and_then(std::sync::Weak::upgrade).as_deref() == Some(archive),
+                            "Check your profile, history and privacy settings."
+                        );
+                    }
                     Ok((note, board))
                 })?;
                 if let Some(capture) = &capture {
@@ -1508,6 +1533,7 @@ impl Root {
                     let current = r.dashboard.as_ref().is_some_and(|b| b.focus == focus);
                     if current {
                         r.tool().busy = false;
+                        r.tool().recovery = None;
                         r.tool().memory.finish();
                     }
                     let result = (|| -> Result<()> {
@@ -1543,7 +1569,14 @@ impl Root {
                     })();
                     if let Err(e) = result {
                         if current && r.dashboard.is_some() {
-                            r.tool().message = format!("{e:#}");
+                            r.tool().message = if resuming {
+                                // The outer launch context includes the project path.
+                                format!("Resume cancelled. {}", e.root_cause())
+                            } else {
+                                format!("{e:#}")
+                            };
+                        } else if resuming {
+                            r.notice = Some("Could not resume. Check History and recovery settings.".into());
                         } else {
                             r.notice = Some(format!("Agent launch: {e:#}"));
                         }
@@ -2950,6 +2983,16 @@ fn provider_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     }
     Vec::new()
 }
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // Check this user's access, including ACLs, without starting the program.
+    path.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
+}
+
 fn agent_command(provider: usize, task: &str) -> Result<Vec<std::ffi::OsString>> {
     ensure!(
         !task.trim().is_empty() && !task.trim_start().starts_with('-') && !task.contains('\0'),
@@ -2963,7 +3006,6 @@ fn agent_command(provider: usize, task: &str) -> Result<Vec<std::ffi::OsString>>
     let argv = client_command(client, provider, task)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let paths = provider_environment()
             .into_iter()
             .next()
@@ -2974,10 +3016,7 @@ fn agent_command(provider: usize, task: &str) -> Result<Vec<std::ffi::OsString>>
         ensure!(
             std::env::split_paths(&paths)
                 .filter(|p| p.is_absolute())
-                .any(|p| p
-                    .join(program)
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)),
+                .any(|p| executable(&p.join(program))),
             "{} is unavailable on the app's PATH. Check your CLI setup before launching.",
             program.to_string_lossy()
         );
@@ -2989,6 +3028,8 @@ fn client_command(client: PathBuf, provider: usize, task: &str) -> Result<Vec<st
         client.is_file(),
         "Install rmuxctl beside rmux to launch agents"
     );
+    #[cfg(unix)]
+    ensure!(executable(&client), "rmuxctl is not executable. Check its permissions.");
     let name = match provider {
         0 => "codex",
         1 => "claude",
