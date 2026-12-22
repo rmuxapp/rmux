@@ -52,6 +52,12 @@ impl Root {
             }
         }
         if !host.update(reports) {
+            if host.proxy_failed()
+                && let Some(b) = &mut self.dashboard
+                && b.tools.page == Page::Devices
+            {
+                b.tools.message="Tailscale Serve stopped. Check that Tailscale is installed, signed in and HTTPS is enabled, then retry.".into();
+            }
             self.remote = None;
             cx.notify();
             return false;
@@ -65,14 +71,18 @@ impl Root {
         }
         true
     }
-    fn start_devices(&mut self, cx: &mut Cx) {
+    fn start_devices(&mut self, tailscale: bool, cx: &mut Cx) {
         let Some(profile) = agent_tasks::path(cx) else {
             return;
         };
         if self.remote.is_some() {
             return;
         }
-        match Host::start(profile) {
+        match if tailscale {
+            Host::open(profile, true)
+        } else {
+            Host::start(profile)
+        } {
             Ok(mut host) => {
                 host.task = Some(cx.spawn(async move |root, cx| {
                     loop {
@@ -185,11 +195,16 @@ impl Root {
                 }
                 _ => {}
             }
-        } else if key == "p" {
+        } else if key == "p" || (cfg!(unix) && key == "t") {
             let Some(permit) = cx.global::<PromptGate>().acquire() else {
                 return;
             };
-            let answer=w.prompt(PromptLevel::Warning,"Open device pairing?",Some("Start a loopback listener for up to eight hours. Use a trusted SSH tunnel. Each device needs your approval to see status in this window. Switching on privacy mode stops sharing."),&["Cancel","Start pairing"],cx);
+            let tail = key == "t";
+            let answer = if tail {
+                w.prompt(PromptLevel::Warning,"Share status over Tailscale?",Some("Start private HTTPS with Tailscale Serve for up to eight hours. Certificate logs publish this computer’s full DNS name. Anyone on your tailnet who scans the one-time code can see current and future agent status in this window. Keep the code private. Privacy mode stops sharing."),&["Cancel","Start Tailscale"],cx)
+            } else {
+                w.prompt(PromptLevel::Warning,"Open device pairing?",Some("Start a loopback listener for up to eight hours. Use a trusted SSH tunnel. Each device needs your approval to see status in this window. Switching on privacy mode stops sharing."),&["Cancel","Start pairing"],cx)
+            };
             cx.spawn_in(w, async move |root, cx| {
                 let ok = matches!(answer.await, Ok(1));
                 drop(permit);
@@ -200,7 +215,7 @@ impl Root {
                                 .as_ref()
                                 .is_some_and(|b| b.tools.page == Page::Devices)
                         {
-                            r.start_devices(cx);
+                            r.start_devices(tail, cx);
                             cx.notify();
                         }
                     });
@@ -216,6 +231,42 @@ fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
     })
     .child(crate::keycap::cap(key.to_uppercase()))
 }
+fn invitation(qr: std::sync::Arc<qrcodegen::QrCode>) -> impl IntoElement {
+    use gpui::{Bounds, canvas, fill, point, rgb, size};
+    let modules = qr.size() + 8;
+    let scale = (240 / modules).max(2);
+    let edge = px((scale * modules) as f32);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            w.paint_quad(fill(bounds, rgb(0xffffff)));
+            let offset = |i: i32| px(((i + 4) * scale) as f32);
+            for y in 0..qr.size() {
+                let mut x = 0;
+                while x < qr.size() {
+                    if !qr.get_module(x, y) {
+                        x += 1;
+                        continue;
+                    }
+                    let start = x;
+                    while x < qr.size() && qr.get_module(x, y) {
+                        x += 1;
+                    }
+                    let origin = bounds.origin + point(offset(start), offset(y));
+                    w.paint_quad(fill(
+                        Bounds::new(
+                            origin,
+                            size(px(((x - start) * scale) as f32), px(scale as f32)),
+                        ),
+                        rgb(0x000000),
+                    ));
+                }
+            }
+        },
+    )
+    .size(edge)
+    .flex_shrink_0()
+}
 pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
     let mut body = div().flex().flex_col().gap_3().max_w(px(780.)).mx_auto();
     if agent_tasks::path(cx).is_none() {
@@ -226,9 +277,10 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
     let Some(host) = &root.remote else {
         return body.child(panel().p_5().gap_3()
             .child(row().child(title("Monitor this window")).child(badge("Off",color::muted()).ml_2()))
-            .child(muted("See agent status and progress on a phone or another computer through an SSH tunnel. Each device needs your approval."))
+            .child(muted("See agent status and progress on a phone or another computer."))
             .child(muted("Shares numbered workspaces, tabs and panes. Names, folders, prompts and terminal contents stay private. Devices cannot type or launch commands."))
-            .child(row().child(primary(action("p","Start pairing",cx)))));
+            .when(cfg!(unix),|d|d.child(muted("Use Tailscale on both devices for a one-time QR code, or connect with an SSH tunnel and approve matching codes.")))
+            .child(row().when(cfg!(unix),|d|d.child(primary(action("t","Connect via Tailscale",cx)).py_1())).child(action("p","Pair via SSH",cx))));
     };
     let info = host.info();
     let port = host.port;
@@ -243,7 +295,28 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
             "This window · {} min remaining · Up to four devices",
             info.minutes
         )));
-    if let Some(code) = info.pending {
+    if let Some(authority) = &info.tail {
+        if authority.is_empty() {
+            return body.child(
+                panel()
+                    .child(title("Starting Tailscale Serve…"))
+                    .child(muted(
+                        "Waiting for a private HTTPS address. Press X to cancel.",
+                    )),
+            );
+        }
+        body = body.child(muted(format!("Tailscale · {authority}")));
+    }
+    if let Some(qr) = info.qr {
+        body=body.child(panel().p_4().child(row().gap_4().child(invitation(qr)).child(
+            div().flex().flex_col().gap_2().flex_1().min_w(px(210.))
+            .child(title("Scan with your phone"))
+            .child(muted("Connect to the same tailnet, then scan with your camera and open the private link. Keep the browser tab open."))
+            .child(div().text_sm().text_color(color::warning()).child(format!("One use · {}s left",info.seconds)))
+            .child(muted("Anyone on your tailnet with this code can view status. Keep it private."))
+            .child(row().child(action("p","Replace code",cx)))
+        )));
+    } else if let Some(code) = info.pending {
         body = body.child(
             panel()
                 .p_4()
@@ -260,7 +333,7 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                 )
                 .child(
                     row()
-                        .child(primary(action("a", "Review access", cx)))
+                        .child(primary(action("a", "Review access", cx)).py_1())
                         .child(action("n", "Reject", cx)),
                 ),
         );
@@ -328,7 +401,16 @@ mod tests {
             cx.set_global(AppearanceBaseline(prefs.clone()));
         });
         let (root, cx) = cx.add_window_view(workspace);
-        cx.simulate_keystrokes("ctrl-alt-a d p");
+        cx.simulate_keystrokes("ctrl-alt-a d");
+        #[cfg(unix)]
+        {
+            cx.simulate_keystrokes("t");
+            cx.run_until_parked();
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(root.read(cx).remote.is_none()));
+        }
+        cx.simulate_keystrokes("p");
         cx.run_until_parked();
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();

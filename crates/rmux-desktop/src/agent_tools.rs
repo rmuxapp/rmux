@@ -1602,6 +1602,8 @@ impl Root {
                             ("Enter", "Open terminal"),
                             ("Esc", "Close feed"),
                         ]
+                    } else if t.page == Page::Devices && self.remote.is_none() && cfg!(unix) {
+                        &[("T", "Tailscale"), ("P", "SSH"), ("Esc", "Back")]
                     } else if t.page == Page::Devices {
                         &[
                             ("P", "Pair"),

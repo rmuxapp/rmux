@@ -1,9 +1,12 @@
-//! Window-scoped status sharing over loopback. The peer must reach this exact
-//! port through a trusted tunnel. No automation, PTY or filesystem dispatch.
+//! Window-scoped read-only status over loopback or an explicit Serve session.
+#[cfg(unix)]
+#[path = "agent_serve.rs"]
+pub(crate) mod serve_proxy;
 use anyhow::{Context, Result, ensure};
 use http_body_util::Full;
 use hyper::{Request, Response, body::Bytes, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
+use qrcodegen::{QrCode, QrCodeEcc};
 use std::{
     convert::Infallible,
     net::{Ipv4Addr, TcpListener},
@@ -41,7 +44,13 @@ impl Grant {
         self.key.as_bytes().ct_eq(key.as_bytes()).into()
     }
 }
+#[derive(Default)]
+struct Tail {
+    authority: String,
+    ticket: Option<(String, Arc<QrCode>)>,
+}
 struct State {
+    tail: Option<Tail>,
     host: String,
     until: Instant,
     invite: Option<Instant>,
@@ -55,6 +64,7 @@ impl State {
     fn fresh(now: Instant) -> Result<Self> {
         Ok(Self {
             host: random::<5>()?,
+            tail: None,
             until: now + SESSION,
             invite: Some(now + INVITE),
             pending: None,
@@ -77,6 +87,40 @@ impl State {
             self.invite = None;
             self.reports.clear();
         }
+        if self.invite.is_none()
+            && let Some(tail) = &mut self.tail
+        {
+            tail.ticket = None;
+        }
+    }
+    fn invite(&mut self, now: Instant) -> Result<()> {
+        self.prune(now);
+        ensure!(self.pending.is_none() && self.devices.len() < LIMIT && now < self.until);
+        if let Some(tail) = &mut self.tail {
+            ensure!(!tail.authority.is_empty());
+            let key = random::<32>()?;
+            let qr = QrCode::encode_text(
+                &format!("https://{}/#{key}", tail.authority),
+                QrCodeEcc::Medium,
+            )
+            .map_err(|_| anyhow::anyhow!("Cannot encode invitation"))?;
+            tail.ticket = Some((key, Arc::new(qr)));
+        }
+        self.invite = Some((now + INVITE).min(self.until));
+        Ok(())
+    }
+    fn claim(&mut self, key: &str, now: Instant) -> Result<String> {
+        self.prune(now);
+        let (secret, _) = self
+            .tail
+            .as_ref()
+            .and_then(|t| t.ticket.as_ref())
+            .context("Closed")?;
+        ensure!(bool::from(secret.as_bytes().ct_eq(key.as_bytes())));
+        let json = self.pair(now)?;
+        let code = self.pending.as_ref().unwrap().code.clone();
+        ensure!(self.approve(&code, now));
+        Ok(json)
     }
     fn approve(&mut self, code: &str, now: Instant) -> bool {
         self.prune(now);
@@ -138,6 +182,9 @@ pub struct Host {
     pub task: Option<gpui::Task<()>>,
 }
 pub struct Info {
+    pub tail: Option<String>,
+    pub qr: Option<Arc<QrCode>>,
+    pub seconds: u64,
     pub host: String,
     pub minutes: u64,
     pub inviting: bool,
@@ -146,10 +193,17 @@ pub struct Info {
 }
 impl Host {
     pub fn start(profile: PathBuf) -> Result<Self> {
+        Self::open(profile, false)
+    }
+    pub fn open(profile: PathBuf, tailscale: bool) -> Result<Self> {
+        ensure!(!tailscale || cfg!(unix));
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         socket.set_nonblocking(true)?;
         let port = socket.local_addr()?.port();
         let state = Arc::new(Mutex::new(State::fresh(Instant::now())?));
+        if tailscale {
+            state.lock().unwrap().tail = Some(Tail::default());
+        }
         let server = state.clone();
         let (stop, end) = async_channel::bounded(1);
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -167,7 +221,19 @@ impl Host {
                         let _ = end.recv().await;
                     },
                     async {
-                        let _ = tokio::time::timeout(SESSION, serve(listener, port, server)).await;
+                        let proxy = async {
+                            #[cfg(unix)]
+                            if tailscale {
+                                let _ = serve_proxy::run(port, server.clone()).await;
+                                return;
+                            }
+                            std::future::pending::<()>().await
+                        };
+                        let _ = tokio::time::timeout(
+                            SESSION,
+                            futures_lite::future::or(proxy, serve(listener, port, server.clone())),
+                        )
+                        .await;
                     },
                 ));
             })?;
@@ -183,6 +249,9 @@ impl Host {
         self.state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+    pub fn proxy_failed(&self) -> bool {
+        self.stop.is_closed() && self.lock().tail.is_some()
     }
     pub fn update(&self, reports: Vec<Report>) -> bool {
         let mut state = self.lock();
@@ -203,6 +272,14 @@ impl Host {
         let now = Instant::now();
         state.prune(now);
         Info {
+            tail: state.tail.as_ref().map(|t| t.authority.clone()),
+            qr: state
+                .tail
+                .as_ref()
+                .and_then(|t| t.ticket.as_ref().map(|(_, qr)| qr.clone())),
+            seconds: state
+                .invite
+                .map_or(0, |e| e.saturating_duration_since(now).as_secs() + 1),
             host: state.host.clone(),
             minutes: state
                 .until
@@ -224,12 +301,7 @@ impl Host {
         }
     }
     pub fn invite(&self) {
-        let mut state = self.lock();
-        let now = Instant::now();
-        state.prune(now);
-        if state.pending.is_none() && state.devices.len() < LIMIT && now < state.until {
-            state.invite = Some(now + INVITE)
-        }
+        let _ = self.lock().invite(Instant::now());
     }
     pub fn approve(&self, code: &str) -> bool {
         self.lock().approve(code, Instant::now())
@@ -280,13 +352,20 @@ fn respond(status: u16, mime: &str, body: impl Into<Bytes>) -> Reply {
       .body(Full::new(body.into())).unwrap()
 }
 fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
-    let host = format!("127.0.0.1:{port}");
     let header = |key: &str| {
         let mut values = req.headers().get_all(key).iter();
         let value = values.next()?.to_str().ok()?;
         values.next().is_none().then_some(value)
     };
     let deny = || respond(403, "text/plain", "Denied");
+    let Ok(mut state) = shared.lock() else {
+        return deny();
+    };
+    let (host, scheme) = match &state.tail {
+        Some(t) if t.authority.is_empty() => return deny(),
+        Some(t) => (t.authority.clone(), "https"),
+        None => (format!("127.0.0.1:{port}"), "http"),
+    };
     if header("host") != Some(host.as_str())
         || req.uri().authority().is_some()
         || req.uri().query().is_some()
@@ -315,16 +394,14 @@ fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
         };
     }
     if req.method() != "POST"
-        || header("origin") != Some(format!("http://{host}").as_str())
+        || header("origin") != Some(format!("{scheme}://{host}").as_str())
         || header("x-rmux") != Some("1")
     {
         return deny();
     }
-    let Ok(mut state) = shared.lock() else {
-        return deny();
-    };
+
     let now = Instant::now();
-    if path == "/pair" {
+    if path == "/pair" && state.tail.is_none() {
         return match state.pair(now) {
             Ok(data) => respond(200, "application/json", data),
             Err(_) => deny(),
@@ -334,6 +411,10 @@ fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
         return deny();
     };
     match path {
+        "/claim" => match state.claim(key, now) {
+            Ok(json) => respond(200, "application/json", json),
+            Err(_) => deny(),
+        },
         "/status" => {
             let (code, data) = state.status(key, now);
             respond(code, "application/json", data)
@@ -352,7 +433,7 @@ fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn post(path: &str, key: &str) -> Request<()> {
+    pub(super) fn post(path: &str, key: &str) -> Request<()> {
         Request::post(path)
             .header("Host", "127.0.0.1:4593")
             .header("Origin", "http://127.0.0.1:4593")
@@ -360,6 +441,23 @@ mod tests {
             .header("Authorization", format!("Bearer {key}"))
             .body(())
             .unwrap()
+    }
+    #[test]
+    fn agent_remote_tailnet_ticket_rotation_and_expiry() {
+        let now = Instant::now();
+        let mut s = State::fresh(now).unwrap();
+        s.tail = Some(Tail {
+            authority: "demo.test.ts.net:4593".into(),
+            ticket: None,
+        });
+        let key = |s: &State| s.tail.as_ref().unwrap().ticket.as_ref().unwrap().0.clone();
+        s.invite(now).unwrap();
+        let first = key(&s);
+        s.invite(now).unwrap();
+        let second = key(&s);
+        assert!(s.claim(&first, now).is_err());
+        assert!(s.claim(&second, now + INVITE).is_err());
+        assert!(s.devices.is_empty() && s.tail.unwrap().ticket.is_none());
     }
     #[test]
     fn agent_remote_local_mode_rejects_tailnet_proxy() {

@@ -329,8 +329,30 @@ provider configuration nor hook trust changes when you enable the dashboard.
 ### Monitor one window from another device
 
 **Agents → Devices** (**D**) is an experimental, read-only view. Sharing
-starts off. Press **P** and confirm **Start pairing** to listen on a random
-IPv4 loopback port for this window. Opening Devices alone starts nothing.
+starts off. Opening Devices alone starts nothing. Choose one method per window.
+
+**Tailscale on macOS or Linux**
+
+1. Connect the computer and phone to the same tailnet. This requires
+   [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve),
+   HTTPS and access to the selected port under your tailnet policy. The
+   desktop expects Tailscale.app in /Applications or the Linux CLI at
+   `/usr/bin/tailscale`. [Certificate logs](https://tailscale.com/docs/how-to/set-up-https-certificates)
+   publicly list the computer’s full DNS name.
+2. Press **T** and confirm **Start Tailscale**. rmux runs Serve in the
+   foreground on a random HTTPS port for this window. It never starts Funnel.
+3. Scan the QR code with your phone and open the link within two minutes.
+   Anyone who can reach this service and scan the code gets immediate
+   read-only access. Keep it out of screenshots and screen shares. Your
+   scanner may keep a copy. Press **P** to replace a code or invite another
+   device. A code works once. Use the device ID on the phone to revoke it.
+4. Keep the tab open. If Serve stops, check Tailscale sign-in, HTTPS and
+   permissions on the host before trying again.
+
+**SSH**
+
+Press **P** and confirm **Start pairing** to listen on a random IPv4
+loopback port for this window.
 
 1. On another computer, use the SSH local forward shown in Devices. Replace
    `user@host` with the login and hostname for the machine running rmux.
@@ -343,7 +365,10 @@ IPv4 loopback port for this window. Opening Devices alone starts nothing.
 3. Compare the host ID and code on both screens. Press **A** on the host to
    review and approve matching codes. Press **N** to reject unexpected
    requests. Anyone able to reach the port can request pairing.
-4. The browser shows live status, progress, a generic provider label and
+
+**Both connection methods**
+
+The browser shows live status, progress, a generic provider label and
    numbered locations for this window, including future sessions. Status is
    reported by programs. Names, paths, prompts and terminal output stay
    local. There are no terminal input, launch or resume controls here.
@@ -351,7 +376,7 @@ IPv4 loopback port for this window. Opening Devices alone starts nothing.
 A host session lasts up to eight hours. Up to four browser tabs can pair.
 Repeat on another host with a different port and use a separate tab.
 Host IDs identify sharing sessions and change on restart. The browser
-keeps access in memory. It retries while visible after a tunnel interruption
+keeps access in memory. It retries while visible after a connection interruption
 and clears the display on connection failure. Five consecutive failures or reloading require a new
 pairing. **Disconnect** asks the host to revoke access. If offline, revoke
 on the host too.

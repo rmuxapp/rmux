@@ -1,6 +1,9 @@
 "use strict";
 const el = id => document.getElementById(id);
 let session, timer;
+const tail = location.protocol === "https:";
+let invitation = location.hash.slice(1);
+if (location.hash) history.replaceState(null, "", "/");
 async function request(path, key) {
     const headers = { "X-rmux": "1" };
     if (key) headers.Authorization = "Bearer " + key;
@@ -20,7 +23,7 @@ function reset(message) {
     session = undefined;
     clearView(message);
     el("host").textContent = "Devices";
-    el("pairing").hidden = false;
+    el("pairing").hidden = tail;
     el("leave").hidden = true;
 }
 function item(tag, text) {
@@ -70,30 +73,41 @@ async function poll(peer) {
     } catch {
         if (peer !== session || document.hidden) return;
         peer.failures = (peer.failures || 0) + 1;
-        if (peer.failures >= 5) return reset("Host unavailable. Check your tunnel and pair again.");
+        if (peer.failures >= 5) return reset("Host unavailable. Check your connection and pair again.");
         clearView("Disconnected · Retrying this host…");
     }
     if (peer === session && !document.hidden) timer = setTimeout(() => poll(peer), 2000);
 }
-el("pair").onclick = async () => {
+async function pair(secret) {
     el("pair").disabled = true;
     try {
-        const response = await request("/pair");
+        const response = await request(tail ? "/claim" : "/pair", secret);
         if (!response.ok) throw Error();
         session = await response.json();
-        el("host").textContent = "Host " + session.host;
+        el("host").textContent = tail ? "Device " + session.code : "Host " + session.host;
         el("pairing").hidden = true;
         el("leave").hidden = false;
         poll(session);
     } catch {
-        reset("Unable to pair. Check your tunnel and start pairing in Agents → Devices.");
+        reset(tail ? "Code expired or already used. Scan a new code from Devices." : "Unable to pair. Check your tunnel and start pairing in Agents → Devices.");
     } finally {
         el("pair").disabled = false;
     }
-};
+}
+if (tail) {
+    reset("Scan a new code from Agents → Devices.");
+    if (/^[a-f0-9]{64}$/.test(invitation)) {
+        clearView("Connecting over Tailscale…");
+        pair(invitation);
+    }
+} else {
+    clearView("Pair with the window showing this port. Use a trusted SSH tunnel.");
+    el("pair").onclick = () => pair();
+}
+invitation = "";
 el("leave").onclick = () => {
     const peer = session;
-    reset("Disconnected. Revoke the device on your computer if the tunnel was offline.");
+    reset("Disconnected. Revoke the device on your computer if the connection was offline.");
     if (peer) request("/disconnect", peer.key).catch(() => {});
 };
 document.addEventListener("visibilitychange", () => {

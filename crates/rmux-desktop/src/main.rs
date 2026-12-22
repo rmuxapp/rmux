@@ -5591,6 +5591,13 @@ fn workspace_titlebar() -> Option<TitlebarOptions> {
 }
 
 fn main() {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rmux-serve-helper")) {
+        if agent_remote::serve_proxy::helper().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut initial_directory = None;
     let mut initial_environment = Vec::new();
     let mut initial_command_label = None;

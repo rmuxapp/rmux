@@ -61,7 +61,7 @@ Real provider redraws after resizing, accessibility and native key dispatch
 are still open checks. Session activity shows observed status transitions.
 Checkout totals include edits made by other processes.
 
-Devices has an experimental per-window, loopback-only status view. The host
+Devices has an experimental per-window, read-only status view. The host
 starts after confirmation and approves individual grants by matching the
 browser code. Tests exercise cross-origin refusal, pre-approval denial,
 disconnect, expiry, stale snapshots, revocation, maximum grants, denied
@@ -70,9 +70,17 @@ control routes and privacy shutdown. A temporary headless Chrome run at
 displayed three agents and cleared cards after revocation. Offscreen GPUI
 renders cover the approval flow. Physical mobile devices, SSH forwarding,
 multiple machines and independent security review remain unverified.
-The loopback mode rejects simulated Tailscale Serve pairing requests with
-either a preserved or rewritten Host. An opt-in HTTPS origin and separate
-device authorization are still needed for phone access without SSH.
+
+Tailscale Serve is an opt-in alternative on Unix. A foreground helper
+watches the parent pipe. A separate single-use QR invitation grants status
+access directly. Nine focused tests plus an offscreen render passed.
+Fixtures checked exact HTTPS origin, rejected public or mismatched banners,
+proxy arguments, parent disconnect, ticket rotation, expiry, replay,
+credential separation, revocation and cancellation. SSH mode rejects
+simulated tailnet requests. A headless phone page at 390 × 780 with mocked
+HTTPS responses verified fragment removal, layout, revocation and reload.
+Live Serve, certificate issuance, scanning with a phone and actual process
+teardown on a real tailnet remain unverified.
 Push delivery, terminal access, launch and resume remain open.
 
 GitHub in Worktrees previews origin locally, then requests an explicit read
