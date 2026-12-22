@@ -75,7 +75,7 @@ async function network(offline) {
     await send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 }
 
-const watchdog = setTimeout(() => { browser.kill(); process.exit(1); }, 60000);
+const watchdog = setTimeout(() => { browser.kill(); process.exit(1); }, 75000);
 try {
     for (const [i, port] of ports.entries()) {
         sessionId = undefined;
@@ -90,9 +90,11 @@ try {
         await until("!!document.getElementById('pair')?.onclick");
         await evaluate("el('pair').click()");
         await until("!el('code').hidden && el('code').textContent.length === 8");
+        assert(await evaluate("session.access.mono > performance.now() && el('access').hidden"));
         const code = await evaluate("el('code').textContent");
         writeFileSync(join(dir, "code-" + i), code);
         await until(online);
+        assert(await evaluate("!el('access').hidden && el('access').textContent.includes('h ') && !el('access').classList.contains('soon')"));
         hosts.push(await evaluate("el('host').textContent"));
         assert.match(hosts[i], /^[a-f0-9]{10}$/);
         assert.equal(await evaluate("el('device').textContent"), code);
@@ -257,7 +259,27 @@ try {
     await until("el('identity').hidden && el('status').textContent.includes('Access ended') && " + empty);
     assert.equal(await evaluate("document.title"), "rmux · Agents");
     assert(await evaluate("!el('answer').value && el('reply').hidden && !el('host').textContent"));
+    assert(await evaluate("el('access').hidden && !el('access').textContent"));
     await capture("mobile-access-ended");
+
+    // A fresh pairing on the first listener has only seconds remaining.
+    // Lose the connection before expiry. The tab must forget its key
+    // without a 401, and later responses cannot restore its identity.
+    await evaluate("el('pair').click()");
+    await until("!el('code').hidden && el('code').textContent.length === 8");
+    writeFileSync(join(dir, "code-0"), await evaluate("el('code').textContent"));
+    await until(online);
+    assert(await evaluate("el('access').classList.contains('soon')"));
+    assert(await evaluate(`const originalEnd = session.access.mono;
+        trackAccess(session, {mono:performance.now(), wall:Date.now()}, 3600000);
+        session.access.mono === originalEnd`));
+    await capture("mobile-access-ending");
+    await network(true);
+    await until("el('identity').hidden && el('status').textContent.includes('Access expired') && " + empty);
+    assert(await evaluate("!session && el('retry').hidden && el('access').hidden && !el('device').textContent && !el('host').textContent"));
+    await network(false);
+    assert(await evaluate("!el('expired').hidden && el('pairing').hidden && el('invite').hidden && el('restart').textContent.includes('new port')"));
+    await capture("mobile-access-expired");
     await activate(1);
     await until(online);
     assert.equal(await evaluate("el('host').textContent"), hosts[1]);

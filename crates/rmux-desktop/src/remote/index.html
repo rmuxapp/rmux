@@ -10,9 +10,14 @@
 <header><strong>rmux</strong><span id="connection">Devices</span></header>
 <div id="identity" hidden>
 <span>Host <b id="host"></b></span><span>Device <b id="device"></b></span>
+<span id="access" hidden></span>
 </div>
 <h1>Agents</h1>
 <p id="status" role="status">Connecting to rmux…</p>
+<section id="expired" hidden>
+<strong>Connect again</strong>
+<p id="restart"></p>
+</section>
 <button id="retry" hidden>Reconnect to host</button>
 <section id="pairing">
 <p>Read-only access to current and future agent status in this window. Keep this tab open. Reloading requires pairing again.</p>

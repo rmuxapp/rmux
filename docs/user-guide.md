@@ -404,9 +404,19 @@ Pairing alone gives no terminal access. A device can propose a reply only
 when invited. Launch and resume requests require a separate offer and desktop
 approval. A device cannot supply a command or send keystrokes.
 
-A host session lasts up to eight hours. On macOS and Linux, the session
-and its shorter permissions count time asleep. If the host cannot read
-its elapsed clock, sharing stops. Up to four browser tabs can pair.
+A host session lasts up to eight hours from the start of sharing. After
+approval, **Host access** shows the time remaining for that host. The
+last five minutes show a countdown in minutes and seconds. Terminal
+access, replies and offers have separate, shorter limits. On macOS and
+Linux, the host counts time asleep. Sharing stops if its clock fails.
+
+The tab clears its session at the deadline even if it is offline. A
+suspended browser checks again when it resumes. A slow connection or a
+forward jump in the phone’s clock can end local access early. To connect
+again, open **Agents → Devices** on the computer. Scan a fresh Tailscale
+invitation or use the new SSH address and port.
+
+Up to four browser tabs can pair.
 To monitor several computers, pair each in a separate tab. Use distinct
 local ports for SSH tunnels. Match the **Host** ID in the tab title with
 Devices on the computer. The **Device** ID identifies the specific tab to

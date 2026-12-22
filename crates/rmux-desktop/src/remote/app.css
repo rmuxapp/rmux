@@ -89,3 +89,10 @@ button:disabled {opacity:.65}
   #connection[data-state=online] {color:#127041}
   #connection[data-state=offline] {color:#885600}
 }
+
+#restart {margin:.5rem 0 0}
+#access {flex-basis:100%; font-variant-numeric:tabular-nums; font-size:.8125rem}
+#access.soon {color:#f7c57d; font-weight:600}
+@media (prefers-color-scheme:light) {
+  #access.soon {color:#885600}
+}

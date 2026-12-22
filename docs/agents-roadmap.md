@@ -1121,3 +1121,20 @@ checks covered the 200-entry limit, invalid timestamps and preservation
 of an archive with duplicate IDs. Offscreen GPUI captures used sample
 summaries at 1240 × 830 dark and 740 × 850 light. Provider sessions were
 fixtures. Live provider recovery remains unverified.
+
+### Phase 4 follow-up — mobile session expiry
+
+A pairing response bounds the lifetime of the in-memory grant before
+the first status poll. Approved tabs show time remaining for host access.
+Status updates can shorten the local deadline. Sleep, reconnects and
+delayed responses cannot grant additional time on the host. A phone
+clock jump or slow request can shorten the browser's estimate.
+
+22 focused macOS checks passed. Headless Chrome paired with two local
+listeners and verified a pending tab hid its countdown. After revocation
+and fresh pairing, the first host advertised a six-second deadline.
+A longer synthetic update could not extend it. While offline, the tab
+cleared the session, host and device IDs, and reconnect controls. The
+other tab continued to submit and withdraw a fixture request. Captures
+used 390 × 740 dark and 320 × 740 light viewports. A physical phone,
+live Tailscale network and real push delivery remain unverified.

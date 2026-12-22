@@ -174,7 +174,10 @@ impl State {
         let code = random::<4>()?.to_uppercase();
         ensure!(!self.devices.iter().any(|g| g.code == code), "Retry");
         let key = random::<32>()?;
-        let json = serde_json::json!({"key":key,"code":code,"host":self.host}).to_string();
+        let json = serde_json::json!({
+            "key": key, "code": code, "host": self.host,
+            "hostMs": self.until.saturating_sub(now).as_millis()
+        }).to_string();
         self.invite = None;
         self.pending = Some(Grant {
             dispatch: Default::default(),
@@ -204,7 +207,14 @@ impl State {
         peer.last = now;
         (
             200,
-            serde_json::json!({"host":self.host,"reports":self.reports,"dispatch":peer.dispatch.status(now),"view":peer.view.as_ref().map(|v|v.status(now)),"alerts":peer.alerts.as_ref().map(push::Alerts::status)}).to_string(),
+            serde_json::json!({
+                "host": self.host,
+                "accessMs": peer.expires.min(self.until).saturating_sub(now).as_millis(),
+                "reports": self.reports,
+                "dispatch": peer.dispatch.status(now),
+                "view": peer.view.as_ref().map(|v|v.status(now)),
+                "alerts": peer.alerts.as_ref().map(push::Alerts::status)
+            }).to_string(),
         )
     }
 }
@@ -646,7 +656,14 @@ mod tests {
         assert_eq!(state.status(&key, wake).0, 503);
         assert!(state.pair(wake).is_err());
         state.updated = wake;
-        assert_eq!(state.status(&key, wake).0, 200);
+        let (status, json) = state.status(&key, wake);
+        assert_eq!(status, 200);
+        let reply: serde_json::Value = serde_json::from_str(&json)?;
+        assert_eq!(reply["accessMs"], (8 * 3600 - 900) * 1000);
+        let last = now + SESSION - Duration::from_millis(250);
+        state.updated = last;
+        let reply: serde_json::Value = serde_json::from_str(&state.status(&key, last).1)?;
+        assert_eq!(reply["accessMs"], 250);
         assert_eq!(state.status(&key, now + SESSION).0, 401);
         let mut state = State::fresh(now)?;
         state.pair(now)?;
@@ -708,7 +725,8 @@ mod tests {
             .arg(dir.path())
             .args(hosts.iter().map(|host| host.port.to_string()))
             .spawn()?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(65);
+        let mut short_session = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(80);
         loop {
             if let Some(status) = browser.try_wait()? {
                 ensure!(status.success(), "Browser check failed");
@@ -726,6 +744,11 @@ mod tests {
                 {
                     std::fs::remove_file(code_path)?;
                     if index == 0 {
+                        if short_session {
+                            let mut state = host.lock();
+                            state.until = device_time() + Duration::from_secs(6);
+                            state.devices[0].expires = state.until;
+                        }
                         host.allow_view(&code, target)?;
                         host.refresh_views(|_| Some(Some("Synthetic terminal text".into())));
                         host.invite_reply(&code, target, stamp)?;
@@ -773,9 +796,12 @@ mod tests {
                 }
                 host.refresh_views(|_| Some(Some("Synthetic terminal text".into())));
                 if index == 0 && dir.path().join("revoke").exists() {
+                    std::fs::remove_file(dir.path().join("revoke"))?;
                     for (code, _, _) in host.info().devices {
                         host.revoke(&code);
                     }
+                    short_session = true;
+                    host.invite();
                 }
                 host.update(vec![Report {
                     terminal: 123,

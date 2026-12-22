@@ -25,12 +25,49 @@ let grantUntil = 0, grantTimer;
 const frameLifetime = 6000;
 // Browser timers and performance.now() may stop during suspension. Use
 // both elapsed clocks and retire any status that outlives its request.
-let snapshot, freshnessTimer;
+let snapshot, freshnessTimer, accessTimer;
+// The host owns this deadline. Charge the full round trip and never
+// extend it on refresh, reconnect or a wall-clock adjustment.
+function trackAccess(peer, start, ms) {
+    if (!Number.isSafeInteger(ms) || ms < 0 || ms > 8 * 3600 * 1000) throw Error();
+    peer.access = {
+        mono: Math.min(peer.access?.mono ?? Infinity, start.mono + ms),
+        wall: Math.min(peer.access?.wall ?? Infinity, start.wall + ms)
+    };
+    return checkAccess();
+}
+function checkAccess() {
+    const end = session?.access;
+    if (!end) return true;
+    const left = Math.min(end.mono - performance.now(), end.wall - Date.now());
+    if (left <= 0) {
+        reset("Access expired. This tab has cleared its session.");
+        el("pairing").hidden = el("invite").hidden = true;
+        el("expired").hidden = false;
+        el("restart").textContent = tail
+            ? "Open Agents → Devices on the computer and scan a new Tailscale invitation."
+            : "Start sharing in Agents → Devices on the computer. Update the SSH tunnel to the new port if needed, then open the new address.";
+        return false;
+    }
+    const seconds = Math.ceil(left / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const label = seconds <= 300 ? minutes + ":" + String(seconds % 60).padStart(2, "0")
+        : minutes >= 60 ? Math.floor(minutes / 60) + "h " + minutes % 60 + "m" : minutes + "m";
+    const node = el("access");
+    node.hidden = !session.approved;
+    node.classList.toggle("soon", seconds <= 300);
+    const text = "Host access · " + label + " left";
+    if (node.textContent !== text) node.textContent = text;
+    clearTimeout(accessTimer);
+    accessTimer = setTimeout(checkAccess, Math.min(left, seconds <= 300 ? 1000 : 30000));
+    return true;
+}
 function statusExpired(start) {
     const wall = Date.now() - start.wall;
     return wall < 0 || wall >= frameLifetime || performance.now() - start.mono >= frameLifetime;
 }
 function checkStatus() {
+    if (!checkAccess()) return false;
     if (!snapshot || !statusExpired(snapshot)) return true;
     clearTimeout(timer);
     const peer = session = {...session};
@@ -326,6 +363,10 @@ function clearView(message, keepScreen = false) {
 }
 function reset(message) {
     clearTimeout(timer);
+    clearTimeout(accessTimer);
+    el("expired").hidden = true;
+    el("access").hidden = true;
+    el("access").textContent = "";
     session = undefined;
     clearView(message);
     connection("Devices");
@@ -387,6 +428,8 @@ async function poll(peer) {
             if (!checkStatus()) return;
             if (statusExpired(start)) throw Error();
             if (peer.host !== data.host) return reset("Host changed. Pair again.");
+            peer.approved = true;
+            if (!trackAccess(peer, start, data.accessMs)) return;
             trackStatus(start);
             render(data.reports);
             if (!submitting && version === offerVersion) showOffer(data.dispatch, requested);
@@ -413,9 +456,13 @@ async function pair(secret) {
     el("invite").hidden = true;
     el("pair").disabled = true;
     try {
+        const start = {mono: performance.now(), wall: Date.now()};
         const response = await request(tail ? "/claim" : "/pair", secret);
         if (!response.ok) throw Error();
         session = await response.json();
+        // Bound the in-memory credential even if the first status poll fails.
+        // A tunnel pairing is still pending until the desktop approves it.
+        if (!trackAccess(session, start, session.hostMs)) return;
         document.title = "rmux · " + session.host;
         el("host").textContent = session.host;
         el("device").textContent = session.code;
@@ -474,7 +521,7 @@ function pause() {
     }
 }
 function resume() {
-    if (!session || document.hidden || !el("retry").hidden) return;
+    if (!session || document.hidden || !checkAccess() || !el("retry").hidden) return;
     clearTimeout(timer);
     session = {...session};
     connection("Connecting");
@@ -484,7 +531,7 @@ function resume() {
 // A disconnect can precede a failed poll. Invalidate in-flight responses
 // right away, but keep the same device and the bounded retry policy.
 window.addEventListener("offline", () => {
-    if (!session || document.hidden || !el("retry").hidden) return;
+    if (!session || document.hidden || !checkAccess() || !el("retry").hidden) return;
     clearTimeout(timer);
     session = {...session};
     connection("Reconnecting", "offline");
