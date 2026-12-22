@@ -1,6 +1,8 @@
 //! Secondary views owned by Agents. Review writes the Git index only after explicit confirmation.
 #[path = "agent_history_view.rs"]
 mod history;
+#[path = "agent_memory.rs"]
+mod memory;
 #[path = "agent_task_view.rs"]
 mod task_view;
 use crate::agent_tasks;
@@ -100,6 +102,7 @@ enum Page {
 #[derive(Default)]
 pub(super) struct Tools {
     page: Page,
+    memory: memory::Memory,
     history: history::History,
     tasks: task_view::Tasks,
     channel_revision: u64,
@@ -392,6 +395,7 @@ impl Root {
             self.show_agent_tools("b", None, w, cx);
             return;
         }
+        b.tools.memory = Default::default();
         b.tools.page = Page::Cards;
         b.tools.history = history::History::default();
         b.tools.tasks = task_view::Tasks::default();
@@ -433,6 +437,7 @@ impl Root {
         let t = &mut b.tools;
         b.feed = feed::Panel::default();
         t.tasks = task_view::Tasks::default();
+        t.memory = Default::default();
         t.usage = false;
         t.page = match key {
             "b" => Page::Tasks,
@@ -484,6 +489,9 @@ impl Root {
                     EditEvent::Submitted { .. } if b.tools.tasks.drafting => r.save_task(w, cx),
                     EditEvent::Submitted { .. } => b.focus.focus(w),
                     EditEvent::Changed(_) => {
+                        if i == 0 {
+                            b.tools.memory = Default::default();
+                        }
                         if b.tools.page == Page::History {
                             b.tools.history.go_to(0);
                         }
@@ -641,6 +649,28 @@ impl Root {
             return;
         }
         let key = k.key.as_str();
+        if t.page == Page::Launch
+            && !t.tasks.drafting
+            && t.memory.editor.is_none()
+            && b.focus.is_focused(w)
+            && key == "u"
+            && crate::agent_usage::allowed(cx)
+        {
+            t.usage = !t.usage;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if t.page == Page::Launch
+            && (b.focus.is_focused(w) || (t.memory.editor.is_some() && key == "tab"))
+            && self.memory_action(key, w, cx)
+        {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        let b = self.dashboard.as_mut().unwrap();
+        let t = &mut b.tools;
         if t.page == Page::Tasks
             && t.tasks.workflow_guide().is_some()
             && !b.focus.is_focused(w)
@@ -943,7 +973,7 @@ impl Root {
     ) {
         let Some(b) = &self.dashboard else { return };
         let t = &b.tools;
-        if t.busy || t.tasks.drafting {
+        if t.busy || t.tasks.drafting || t.memory.editor.is_some() {
             return;
         }
         if self.command_launching
@@ -1035,10 +1065,18 @@ impl Root {
         } else {
             None
         };
+        let attachment = match t.attachment(cx) {
+            Ok(value) => value,
+            Err(e) => {
+                self.tool().message = e.to_string();
+                return;
+            }
+        };
         let usage = (t.page == Page::Launch && t.usage && crate::agent_usage::allowed(cx))
             .then(|| cx.background_executor().clone());
         let focus = b.focus.clone();
         self.command_launching = true;
+        self.tool().memory = Default::default();
         self.tool().busy = true;
         focus.focus(w);
         self.tool().message = "Preparing workspace…".into();
@@ -1074,7 +1112,11 @@ impl Root {
             } else if only {
                 vec![]
             } else {
-                command(provider, &task)?
+                let prompt = match &attachment {
+                    Some(note) => note.prompt(&dir, provider, &task)?,
+                    None => task,
+                };
+                command(provider, &prompt)?
             };
             let run = queued
                 .map(|(file, item, spec)| agent_tasks::Run::start(&file, item, spec))
@@ -1083,8 +1125,11 @@ impl Root {
                 let path = if isolate {
                     git::create(&dir, &base, &branch)?
                 } else {
-                    dir
+                    dir.clone()
                 };
+                if let Some(note) = &attachment {
+                    note.recheck(&dir, provider)?;
+                }
                 let (first, second) = LaunchSettings {
                     scroll,
                     colors,
@@ -1334,7 +1379,7 @@ impl Root {
                             ))
                             .child(title(heading)),
                     )
-                    .when(!t.busy, |d| d.child(feed::toggle(b, cx)))
+                    .when(!t.busy, |d| d.child(feed::toggle(b, cx).ml_3()))
                     .when(t.patch.is_some() && !t.busy, |d| {
                         d.child(
                             button("review-refresh", "Refresh", false, cx, |r, w, cx| {
@@ -1470,7 +1515,7 @@ fn usage_control(
         notes.push("Codex needs the optional PostModelRequest hook for token counts.");
     }
     row()
-        .child(button("agent-usage", label, enabled, cx, toggle))
+        .child(button("agent-usage", label, enabled, cx, toggle).child(crate::keycap::cap("U")))
         .child(muted(notes.join(" ")).text_xs().flex_1().min_w(px(180.)))
 }
 
@@ -1482,6 +1527,9 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
         return panel()
             .child(muted("Tasks are hidden by privacy or profile settings."))
             .child(button("close-task", "Back", false, cx, Root::back_to_cards));
+    }
+    if agent && t.memory.editor.is_some() {
+        return memory::view(t, cx);
     }
     let mut form = panel().px_5().py_4().gap_3().child(
         row()
@@ -1513,6 +1561,7 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                 cx,
                 move |r, _, cx| {
                     let t = r.tool();
+                    t.memory = Default::default();
                     t.provider = p.provider;
                     t.split = p.split;
                     t.isolated = p.isolated;
@@ -1540,12 +1589,18 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                     .gap_1()
                     .child(
                         button("codex", "Codex", t.provider == 0, cx, |r, _, _| {
+                            if r.tool().provider != 0 {
+                                r.tool().memory = Default::default();
+                            }
                             r.tool().provider = 0
                         })
                         .h(px(34.)),
                     )
                     .child(
                         button("claude", "Claude Code", t.provider == 1, cx, |r, _, _| {
+                            if r.tool().provider != 1 {
+                                r.tool().memory = Default::default();
+                            }
                             r.tool().provider = 1
                         })
                         .h(px(34.)),
@@ -1591,6 +1646,9 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                     },
                 )),
         );
+    }
+    if agent && !t.tasks.drafting && memory::profile(cx).is_some() {
+        form = form.child(memory::control(t, cx));
     }
     if agent && !t.tasks.drafting && crate::agent_usage::allowed(cx) {
         form = form.child(usage_control(
@@ -1802,7 +1860,7 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
             .when(previews && !c.message.is_empty(), |d| {
                 d.child(div().text_sm().child(c.message.clone()))
             });
-        if previews {
+        if previews && !c.lines.is_empty() {
             let mut log = div()
                 .bg(color::background())
                 .p_4()
@@ -1820,7 +1878,7 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
             }
             detail =
                 detail.child(log.child(muted("Terminal preview · Read only").mt_3().text_xs()));
-        } else {
+        } else if !previews {
             detail = detail.child(muted("Terminal previews are hidden."));
         }
         if let Some(branch) = &c.branch {
@@ -1839,10 +1897,10 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         }
         if c.attention() {
             detail = detail.child(
-                muted(if c.quiet {
-                    "Still marked working, with no recent progress update. Check the terminal before taking action."
+                muted(if let Some(minutes) = c.quiet_minutes {
+                    format!("No progress update for {minutes} min. The agent still reports working. Check the terminal before taking action.")
                 } else {
-                    "Check the current prompt in the terminal. Snoozing only pauses this reminder."
+                    "Check the current prompt in the terminal. Snoozing only pauses this reminder.".into()
                 })
                 .text_size(px(13.)),
             );
@@ -1869,13 +1927,16 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                     ))
                 })
                 .when(matches!(t.bucket, 0 | 2), |d| {
-                    d.child(button(
-                        "snooze",
-                        if c.snoozed { "Restore" } else { "Snooze 15m" },
-                        false,
-                        cx,
-                        move |r, w, cx| r.request_action(target, true, w, cx),
-                    ))
+                    d.child(
+                        button(
+                            "snooze",
+                            if c.snoozed { "Restore" } else { "Snooze 15m" },
+                            false,
+                            cx,
+                            move |r, w, cx| r.request_action(target, true, w, cx),
+                        )
+                        .child(crate::keycap::cap("S")),
+                    )
                 })
                 .child(
                     primary(button(

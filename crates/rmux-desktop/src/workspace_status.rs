@@ -60,13 +60,13 @@ pub(super) struct WorkspaceStatus {
     count: usize,
 }
 impl WorkspaceStatus {
-    pub fn include(&mut self, program: Option<&Summary>, progress: Option<Progress>, exited: bool) {
+    pub fn include(&mut self, program: Option<&Summary>, progress: Option<Progress>, exited: bool, quiet: bool) {
         if exited { return; }
         let (priority, text, tint, count) = if let Some(summary) = program {
             let record = &summary.record;
-            let (label, tint) = crate::pane_view::task_badge(record);
+            let (label, tint) = if quiet { ("Quiet", 0xf0b85b) } else { crate::pane_view::task_badge(record) };
             let priority = match record.state {
-                State::Blocked => 5, State::Error => 4, State::Working => 3,
+                State::Blocked => 6, State::Error => 5, State::Working if quiet => 4, State::Working => 3,
                 State::Done => 2, State::Idle => 1,
             };
             let mut text = if record.app.is_empty() { label.to_owned() } else { format!("{} · {label}", record.app) };
@@ -130,21 +130,31 @@ mod tests {
     fn unnamed_and_other_app_reports_are_not_dropped() {
         for (app, expected) in [("", "Done"), ("claude", "claude · Done"), ("Claude", "Claude · Done"), ("build", "build · Done")] {
             let mut summary = WorkspaceStatus::default();
-            summary.include(Some(&report(app, State::Done)), None, false);
+            summary.include(Some(&report(app, State::Done)), None, false, false);
             assert_eq!(summary.badge().unwrap().0, expected);
         }
     }
 
     #[test]
+    fn agent_quiet_badge_precedes_work_but_preserves_error_priority() {
+        let mut summary = WorkspaceStatus::default();
+        summary.include(Some(&report("", State::Working)), None, false, false);
+        summary.include(Some(&report("Codex", State::Working)), None, false, true);
+        assert_eq!(summary.badge().unwrap().0, "Codex · Quiet +1");
+        summary.include(Some(&report("", State::Error)), None, false, false);
+        assert_eq!(summary.badge().unwrap().0, "Error +2");
+    }
+
+    #[test]
     fn all_tabs_contribute_and_attention_then_work_take_priority() {
         let mut summary = WorkspaceStatus::default();
-        summary.include(Some(&report("", State::Done)), None, false);
-        summary.include(Some(&report("", State::Working)), None, false);
+        summary.include(Some(&report("", State::Done)), None, false, false);
+        summary.include(Some(&report("", State::Working)), None, false, false);
         assert_eq!(summary.badge().unwrap().0, "Working +1");
-        summary.include(Some(&report("", State::Error)), None, false);
+        summary.include(Some(&report("", State::Error)), None, false, false);
         let mut blocked = report("Claude", State::Blocked);
         blocked.record.kind = Kind::Permission;
-        summary.include(Some(&blocked), None, false);
+        summary.include(Some(&blocked), None, false, false);
         assert_eq!(summary.badge().unwrap().0, "Claude · Approval +3");
     }
 
@@ -152,22 +162,22 @@ mod tests {
     fn progress_is_included_without_double_counting_program_status() {
         let progress = Some(Progress { state: ProgressState::Running, percent: Some(42) });
         let mut summary = WorkspaceStatus::default();
-        summary.include(None, progress, false);
+        summary.include(None, progress, false, false);
         assert_eq!(summary.badge().unwrap().0, "Working 42%");
         let mut report = report("", State::Working);
         report.record.progress = Some(60);
         report.count = 2;
         let mut summary = WorkspaceStatus::default();
-        summary.include(Some(&report), progress, false);
+        summary.include(Some(&report), progress, false, false);
         assert_eq!(summary.badge().unwrap().0, "Working 60% +1");
     }
 
     #[test]
     fn exited_and_cleared_terminals_leave_no_stale_badge() {
         let mut summary = WorkspaceStatus::default();
-        summary.include(Some(&report("Claude", State::Working)), None, true);
-        summary.include(None, Some(Progress { state: ProgressState::Error, percent: None }), true);
-        summary.include(None, None, false);
+        summary.include(Some(&report("Claude", State::Working)), None, true, false);
+        summary.include(None, Some(Progress { state: ProgressState::Error, percent: None }), true, false);
+        summary.include(None, None, false, false);
         assert!(summary.badge().is_none());
     }
 }

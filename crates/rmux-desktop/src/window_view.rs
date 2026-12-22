@@ -4936,7 +4936,7 @@ impl Render for WorkspaceWindow {
                         }
                         workspace_statuses.entry(entry.workspace.entity_id())
                             .or_insert_with(crate::workspace_status::WorkspaceStatus::default)
-                            .include(terminal.program_status.as_ref(), terminal.progress, terminal.process_exit.is_some());
+                            .include(terminal.program_status.as_ref(), terminal.progress, terminal.process_exit.is_some(), terminal.agent_quiet());
                         if let Some(candidate) = terminal.notifications.unread_preview()
                             && preview.as_ref().is_none_or(|(arrival, _)| candidate.0 > *arrival) {
                             preview = Some(candidate);

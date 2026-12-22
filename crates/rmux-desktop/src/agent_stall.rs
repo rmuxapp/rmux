@@ -22,6 +22,10 @@ impl TerminalView {
                 .is_some_and(|s| s.count == 1 && s.record.state == State::Working)
     }
 
+    pub(crate) fn agent_quiet_minutes(&self) -> Option<u64> {
+        self.stall.quiet.map(|at| at.elapsed().as_secs() / 60)
+    }
+
     pub(crate) fn agent_needs_attention(&self) -> bool {
         self.agent_quiet()
             || self

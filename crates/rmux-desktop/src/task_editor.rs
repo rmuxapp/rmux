@@ -59,6 +59,12 @@ impl Layout {
     }
 }
 impl TextField {
+    pub fn project_note(text: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(text, cx);
+        input.multiline = true;
+        input.placeholder = Some("Build commands, conventions, project decisions…");
+        input
+    }
     pub fn task(cx: &mut Context<Self>) -> Self {
         let mut input = Self::new("", cx);
         input.multiline = true;

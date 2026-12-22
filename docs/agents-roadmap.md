@@ -147,3 +147,18 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   notice, resumed progress and exercised muted, multiple-report and
   privacy cases. Native notification delivery, long sleep and wake,
   and live provider timing still need verification.
+
+- Local project memory supports an explicit save, single-launch attachment
+  and confirmed deletion. The combined headless run passed 110 tests.
+  Fifteen focused checks then passed, including virtual keyboard editing,
+  privacy revocation, cancellation and a fixture PTY launch that received
+  notes while the persisted task stayed unchanged. Storage tests checked
+  stale edits, malformed files, folder replacement, symlinks, access mode,
+  mismatched providers and deletion after a move.
+- A separate temporary GPUI test renderer used the macOS font system
+  and a Metal texture with synthetic reports and terminal output. The
+  1050 × 810 dark-theme captures exposed a cramped Inbox heading, an
+  inconsistent workspace badge and a clipped last line in the dashboard.
+  Rechecked the rendered cards after adjusting the preview line budget.
+  Native window behavior, accessibility, other viewport sizes and real
+  provider launches still need checking.

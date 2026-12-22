@@ -1,0 +1,793 @@
+//! User-written project notes. Attachments are one-shot and are never part of a task spec.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Read};
+
+const MAX_FILE: u64 = 2 * 1024 * 1024;
+const MAX_PROJECTS: usize = 128;
+
+pub(super) fn profile(cx: &App) -> Option<PathBuf> {
+    let get = |p: &Preferences| {
+        if !p.agents_enabled || p.agents_privacy {
+            return None;
+        }
+        p.agent_memory_path()
+    };
+    let path = get(cx.global::<Preferences>())?;
+    (get(&cx.try_global::<crate::preferences::AppearanceBaseline>()?.0).as_ref() == Some(&path))
+        .then_some(path)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Folder {
+    path: PathBuf,
+    #[cfg(unix)]
+    identity: [u64; 2],
+}
+impl Folder {
+    fn resolve(path: &Path) -> Result<Self> {
+        ensure!(path.is_absolute(), "Choose an absolute repository path.");
+        let path = path
+            .canonicalize()
+            .context("Choose an existing project folder.")?;
+        let meta = path.metadata()?;
+        ensure!(
+            meta.is_dir() && valid_path(&path),
+            "Choose a valid project folder."
+        );
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            [meta.dev(), meta.ino()]
+        };
+        Ok(Self {
+            path,
+            #[cfg(unix)]
+            identity,
+        })
+    }
+}
+fn valid_path(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .to_str()
+            .is_some_and(|s| s.len() <= 4096 && !s.chars().any(hidden))
+}
+fn hidden(c: char) -> bool {
+    c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+fn validate(text: &str) -> Result<()> {
+    ensure!(
+        !text.trim().is_empty()
+            && text.len() <= 4096
+            && !text.chars().any(|c| c != '\n' && c != '\t' && hidden(c)),
+        "Enter up to 4096 bytes of project notes without hidden control characters."
+    );
+    Ok(())
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    folder: Folder,
+    text: String,
+}
+
+fn load(path: &Path) -> Result<Vec<Note>> {
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        other => other?,
+    };
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_FILE,
+        "Invalid project memory file."
+    );
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "Expected a regular project memory file.");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid takes no arguments.
+        ensure!(
+            meta.uid() == unsafe { libc::geteuid() }
+                && meta.mode() & 0o077 == 0
+                && meta.nlink() == 1,
+            "Project memory requires a private file owned by this user."
+        );
+    }
+    let mut bytes = vec![];
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_FILE,
+        "Project memory is too large."
+    );
+    let notes: Vec<Note> = serde_json::from_slice(&bytes)
+        .context("Cannot read project memory. Existing file preserved.")?;
+    ensure!(notes.len() <= MAX_PROJECTS, "Too many projects in memory.");
+    for (i, n) in notes.iter().enumerate() {
+        ensure!(
+            valid_path(&n.folder.path) && !notes[..i].iter().any(|other| other.folder == n.folder),
+            "Invalid or duplicate memory folder."
+        );
+        validate(&n.text)?;
+    }
+    Ok(notes)
+}
+
+enum Change {
+    Read,
+    Save(Folder, Option<Note>, String),
+    Delete(Note),
+}
+fn change(path: &Path, dir: &Path, op: Change) -> Result<(Option<Folder>, Vec<Note>)> {
+    let _lock = if matches!(op, Change::Read) {
+        None
+    } else {
+        Some(
+            crate::recovery::Lease::acquire(path.into())
+                .context("Project memory is busy. Try again.")?,
+        )
+    };
+    let mut notes = load(path)?;
+    // A missing folder must not prevent deleting an orphaned note.
+    let folder = Folder::resolve(dir).ok();
+    match op {
+        Change::Read => return Ok((folder, notes)),
+        Change::Save(expected, old, text) => {
+            ensure!(
+                folder.as_ref() == Some(&expected),
+                "Project folder changed. Reopen memory."
+            );
+            validate(&text)?;
+            let existing = notes.iter().position(|n| n.folder == expected);
+            ensure!(
+                existing.map(|i| &notes[i]) == old.as_ref(),
+                "Project memory changed elsewhere. Reopen before saving."
+            );
+            let note = Note {
+                folder: expected,
+                text,
+            };
+            if let Some(i) = existing {
+                notes[i] = note;
+            } else {
+                ensure!(
+                    notes.len() < MAX_PROJECTS,
+                    "Memory is full. Delete an unused note."
+                );
+                notes.push(note);
+            }
+        }
+        Change::Delete(old) => {
+            let i = notes
+                .iter()
+                .position(|n| n == &old)
+                .context("Note changed or deleted. Reopen memory.")?;
+            notes.remove(i);
+        }
+    }
+    let bytes = serde_json::to_vec(&notes)?;
+    ensure!(bytes.len() as u64 <= MAX_FILE, "Project memory is full.");
+    crate::snapshot::atomic_save(path, &bytes)?;
+    Ok((folder, notes))
+}
+
+#[derive(Clone)]
+pub(super) struct Attachment {
+    file: PathBuf,
+    directory: PathBuf,
+    provider: usize,
+    note: Note,
+}
+impl Attachment {
+    pub(super) fn recheck(&self, dir: &Path, provider: usize) -> Result<()> {
+        ensure!(
+            provider == self.provider
+                && dir == self.directory
+                && Folder::resolve(dir)? == self.note.folder,
+            "Project or provider changed. Review memory again."
+        );
+        ensure!(
+            load(&self.file)?.contains(&self.note),
+            "Project memory changed or was deleted. Review it again."
+        );
+        Ok(())
+    }
+    pub(super) fn prompt(&self, dir: &Path, provider: usize, task: &str) -> Result<String> {
+        self.recheck(dir, provider)?;
+        let prompt = format!(
+            "{task}\n\nProject notes supplied by the user:\n{}",
+            self.note.text
+        );
+        ensure!(
+            prompt.len() <= 8192,
+            "Task plus project memory exceeds 8192 bytes."
+        );
+        Ok(prompt)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Memory {
+    pub(super) editor: Option<Editor>,
+    pub(super) attached: Option<Attachment>,
+}
+pub(super) struct Editor {
+    file: PathBuf,
+    dir: PathBuf,
+    folder: Option<Folder>,
+    notes: Vec<Note>,
+    field: Entity<TextField>,
+    other: Option<usize>,
+}
+impl Editor {
+    fn current(&self) -> Option<&Note> {
+        if let Some(i) = self.other {
+            return self.notes.get(i);
+        }
+        self.notes
+            .iter()
+            .find(|n| Some(&n.folder) == self.folder.as_ref())
+    }
+    fn dirty(&self, cx: &App) -> bool {
+        self.other.is_none()
+            && self.field.read(cx).value() != self.current().map_or("", |n| n.text.as_str())
+    }
+}
+
+impl Tools {
+    pub(in crate::window_view::agent_dashboard) fn forget_memory(&mut self, cx: &App) {
+        let file = profile(cx);
+        if self
+            .memory
+            .editor
+            .as_ref()
+            .is_some_and(|e| Some(&e.file) != file.as_ref())
+            || self
+                .memory
+                .attached
+                .as_ref()
+                .is_some_and(|a| Some(&a.file) != file.as_ref())
+        {
+            self.memory = Memory::default();
+            self.message =
+                "Project memory closed because privacy or profile settings changed.".into();
+        }
+    }
+    pub(super) fn attachment(&self, cx: &App) -> Result<Option<Attachment>> {
+        let Some(a) = self.memory.attached.as_ref() else {
+            return Ok(None);
+        };
+        ensure!(
+            self.page == Page::Launch
+                && profile(cx).as_ref() == Some(&a.file)
+                && self.repo(cx) == a.directory
+                && self.provider == a.provider,
+            "Project or provider changed. Remove or review the attached note."
+        );
+        Ok(Some(a.clone()))
+    }
+}
+
+impl Root {
+    fn memory_request(&mut self, op: Change, w: &mut Window, cx: &mut Cx) {
+        let Some(file) = profile(cx) else { return };
+        let Some(board) = self.dashboard.as_mut() else {
+            return;
+        };
+        let t = &mut board.tools;
+        if t.page != Page::Launch || t.tasks.drafting || t.busy {
+            return;
+        }
+        let dir = t.repo(cx);
+        if !matches!(op, Change::Read)
+            && !t
+                .memory
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.file == file && e.dir == dir)
+        {
+            return;
+        }
+        let message = match &op {
+            Change::Read => "",
+            Change::Save(..) => "Saved on this device. Attach separately to share.",
+            Change::Delete(_) => "Project note deleted.",
+        };
+        board.focus.focus(w);
+        let focus = board.focus.clone();
+        t.busy = true;
+        t.message.clear();
+        t.memory.attached = None;
+        let job = cx.background_executor().spawn({
+            let file = file.clone();
+            let dir = dir.clone();
+            async move { change(&file, &dir, op) }
+        });
+        cx.spawn_in(w, async move |root, cx| {
+            let result = job.await;
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    let Some(board) = &mut r.dashboard else {
+                        return;
+                    };
+                    if board.focus != focus || board.tools.page != Page::Launch {
+                        return;
+                    }
+                    let t = &mut board.tools;
+                    t.busy = false;
+                    cx.notify();
+                    if profile(cx).as_ref() != Some(&file) || t.repo(cx) != dir {
+                        t.memory = Memory::default();
+                        t.message = "Project or profile changed. Reopen memory.".into();
+                        return;
+                    }
+                    let (folder, notes) = match result {
+                        Ok(data) => data,
+                        Err(e) => {
+                            t.message = e.to_string();
+                            return;
+                        }
+                    };
+                    let text = notes
+                        .iter()
+                        .find(|n| Some(&n.folder) == folder.as_ref())
+                        .map_or("", |n| n.text.as_str());
+                    let field = cx.new(|cx| TextField::project_note(text, cx));
+                    cx.subscribe_in(&field, w, |r, field, event: &EditEvent, w, cx| {
+                        let Some(b) = &mut r.dashboard else { return };
+                        if !b
+                            .tools
+                            .memory
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| &e.field == field)
+                        {
+                            return;
+                        }
+                        match event {
+                            EditEvent::Cancelled | EditEvent::Submitted { .. } => b.focus.focus(w),
+                            EditEvent::Changed(_) => b.tools.message.clear(),
+                        }
+                        cx.notify();
+                    })
+                    .detach();
+                    t.memory.editor = Some(Editor {
+                        file,
+                        dir,
+                        folder,
+                        notes,
+                        field,
+                        other: None,
+                    });
+                    t.message = message.into();
+                    board.focus.focus(w);
+                })
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn memory_action(&mut self, key: &str, w: &mut Window, cx: &mut Cx) -> bool {
+        let Some(board) = self.dashboard.as_mut() else {
+            return false;
+        };
+        let t = &mut board.tools;
+        if t.page != Page::Launch || t.tasks.drafting || t.busy {
+            return false;
+        }
+        t.forget_memory(cx);
+        let Some(e) = t.memory.editor.as_mut() else {
+            match key {
+                "m" if profile(cx).is_some() => self.memory_request(Change::Read, w, cx),
+                "x" if t.memory.attached.is_some() => t.memory.attached = None,
+                _ => return false,
+            }
+            return true;
+        };
+        let dirty = e.dirty(cx);
+        let current = e.current().cloned();
+        let folder = e.folder.clone();
+        let field = e.field.clone();
+        if field.read(cx).is_composing() {
+            return true;
+        }
+        match key {
+            "tab" | "e" if folder.is_some() && e.other.is_none() => {
+                if field.read(cx).focus.is_focused(w) {
+                    board.focus.focus(w)
+                } else {
+                    field.read(cx).focus.focus(w)
+                }
+            }
+            "s" if dirty && folder.is_some() => {
+                let text = field.read(cx).value().to_string();
+                self.memory_request(Change::Save(folder.unwrap(), current, text), w, cx);
+            }
+            "a" if !dirty && e.other.is_none() && current.is_some() => {
+                t.memory.attached = Some(Attachment {
+                    file: e.file.clone(),
+                    directory: e.dir.clone(),
+                    provider: t.provider,
+                    note: current.unwrap(),
+                });
+                t.memory.editor = None;
+                t.message.clear();
+                board.focus.focus(w);
+            }
+            "escape" if !dirty => {
+                t.memory.editor = None;
+                t.message.clear();
+                board.focus.focus(w);
+            }
+            "escape" | "d" if key == "escape" || (!dirty && current.is_some()) => {
+                let deleting = key == "d";
+                let Some(permit) = cx.global::<PromptGate>().acquire() else {
+                    return true;
+                };
+                let (question, detail, verb) = if deleting {
+                    (
+                        "Delete this project note?",
+                        format!(
+                            "Remove the local note for {}. Previously shared copies remain with the provider.",
+                            current.as_ref().unwrap().folder.path.display()
+                        ),
+                        "Delete note",
+                    )
+                } else {
+                    (
+                        "Discard your edits?",
+                        "Saved project memory will stay unchanged.".to_owned(),
+                        "Discard",
+                    )
+                };
+                let answer = w.prompt(
+                    PromptLevel::Warning,
+                    question,
+                    Some(&detail),
+                    &["Cancel", verb],
+                    cx,
+                );
+                cx.spawn_in(w, async move |root, cx| {
+                    let ok = matches!(answer.await, Ok(1));
+                    drop(permit);
+                    if !ok {
+                        return;
+                    }
+                    let _ = cx.update(|w, cx| {
+                        root.update(cx, |r, cx| {
+                            let Some(b) = &mut r.dashboard else { return };
+                            if !b.tools.memory.editor.as_ref().is_some_and(|e| {
+                                e.field == field
+                                    && e.current() == current.as_ref()
+                                    && Some(&e.file) == profile(cx).as_ref()
+                            }) {
+                                return;
+                            }
+                            if deleting {
+                                r.memory_request(Change::Delete(current.unwrap()), w, cx)
+                            } else {
+                                b.tools.memory.editor = None;
+                                b.tools.message.clear();
+                                b.focus.focus(w);
+                            }
+                            cx.notify();
+                        })
+                    });
+                })
+                .detach();
+            }
+            "left" | "right" if !dirty => {
+                let choices = std::iter::once(None)
+                    .chain(
+                        e.notes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, n)| Some(&n.folder) != folder.as_ref())
+                            .map(|(i, _)| Some(i)),
+                    )
+                    .collect::<Vec<_>>();
+                let pos = choices.iter().position(|&v| v == e.other).unwrap_or(0);
+                e.other = choices
+                    [(pos + if key == "left" { choices.len() - 1 } else { 1 }) % choices.len()];
+                t.message.clear();
+                board.focus.focus(w);
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
+    button(
+        SharedString::from(format!("memory-{key}")),
+        label,
+        false,
+        cx,
+        move |r, w, cx| {
+            r.memory_action(key, w, cx);
+        },
+    )
+    .child(crate::keycap::cap(match key {
+        "escape" => "Esc".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        _ => key.to_uppercase(),
+    }))
+}
+
+pub(super) fn control(t: &Tools, cx: &Cx) -> Div {
+    let mut line = row().child(action("m", "Project memory", cx));
+    if let Some(attachment) = &t.memory.attached {
+        line = line
+            .child(badge(
+                if attachment.provider == 0 {
+                    "Attached to Codex"
+                } else {
+                    "Attached to Claude Code"
+                },
+                color::accent(),
+            ))
+            .child(action("x", "Remove", cx));
+    } else {
+        line = line.child(muted("Nothing attached").text_xs());
+    }
+    line
+}
+
+pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
+    let e = t.memory.editor.as_ref().unwrap();
+    let dirty = e.dirty(cx);
+    let other = e.other.is_some();
+    let current = e.current();
+    let dir = current
+        .map(|n| &n.folder.path)
+        .or_else(|| e.folder.as_ref().map(|f| &f.path))
+        .unwrap_or(&e.dir);
+    let mut body = panel()
+        .p_5()
+        .gap_3()
+        .child(
+            row()
+                .child(action("escape", "‹ Launch", cx))
+                .child(title("Project memory")),
+        )
+        .child(badge(
+            if other {
+                "Other folder · Read only"
+            } else {
+                "Launch folder"
+            },
+            color::accent(),
+        ))
+        .child(div().text_sm().child(dir.display().to_string()))
+        .child(muted("Notes are saved in plain text on this device. Keep secrets out.").text_xs());
+    if other {
+        body=body.child(muted("Open this folder in the launcher to edit its note. You can delete it here even if the folder has moved."));
+    } else if e.folder.is_none() {
+        body = body.child(muted(
+            "Choose an existing project folder in Launch to save or attach a note.",
+        ));
+    } else {
+        body = body
+            .child(
+                row()
+                    .justify_between()
+                    .child(action("e", "Edit", cx))
+                    .child(crate::keycap::pair("Shift+Enter", "New line")),
+            )
+            .child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(color::selected_border())
+                    .bg(color::background())
+                    .child(e.field.clone()),
+            )
+            .child(
+                muted(format!(
+                    "{} / 4096 bytes · {}",
+                    e.field.read(cx).value().len(),
+                    if dirty {
+                        "Unsaved changes"
+                    } else if current.is_some() {
+                        "Saved locally"
+                    } else {
+                        "No saved note"
+                    }
+                ))
+                .text_xs(),
+            );
+    }
+    let mut actions = row();
+    if dirty {
+        actions = actions.child(primary(action("s", "Save locally", cx)));
+    } else {
+        if current.is_some() {
+            actions = actions.child(action("d", "Delete", cx).text_color(color::danger()));
+        }
+        if !other && current.is_some() {
+            let provider = if t.provider == 0 {
+                "Codex"
+            } else {
+                "Claude Code"
+            };
+            body=body.child(muted(format!("Attach appends this note to the task sent to {provider} as a command argument for this launch only. The provider may keep a copy.")).text_sm());
+            actions = actions.child(primary(action("a", "Attach once", cx)));
+        }
+        if e.notes.iter().any(|n| Some(&n.folder) != e.folder.as_ref()) {
+            body = body.child(row().child(action("left", "Previous", cx)).child(action(
+                "right",
+                "Next folder",
+                cx,
+            )));
+        }
+    }
+    body.child(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Attachment, Change, Folder, change, load, validate};
+    use std::fs;
+
+    #[test]
+    fn agent_memory_is_scoped_and_rejects_conflicting_edits() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("memory.json");
+        let a = dir.path().join("one");
+        let b = dir.path().join("two");
+        fs::create_dir(&a)?;
+        fs::create_dir(&b)?;
+        let folder = Folder::resolve(&a)?;
+        assert!(change(&file, &a, Change::Read)?.1.is_empty());
+        assert!(!file.exists());
+        let save = || Change::Save(folder.clone(), None, "first".into());
+        let first = change(&file, &a, save())?.1.remove(0);
+        let attach = Attachment {
+            file: file.clone(),
+            directory: a.clone(),
+            provider: 0,
+            note: first.clone(),
+        };
+        assert!(attach.prompt(&a, 0, "task")?.ends_with("first"));
+        assert!(attach.prompt(&a, 1, "task").is_err());
+        assert!(attach.prompt(&b, 0, "task").is_err());
+        assert!(attach.prompt(&a, 0, &"x".repeat(8192)).is_err());
+        assert!(change(&file, &a, save()).is_err());
+        change(
+            &file,
+            &b,
+            Change::Save(Folder::resolve(&b)?, None, "unrelated".into()),
+        )?;
+        assert!(!attach.prompt(&a, 0, "task")?.contains("unrelated"));
+        let edit = || Change::Save(folder.clone(), Some(first.clone()), "second".into());
+        let second = change(&file, &a, edit())?.1.remove(0);
+        assert!(attach.prompt(&a, 0, "task").is_err());
+        assert!(change(&file, &a, edit()).is_err());
+        assert!(change(&file, &a, Change::Delete(first)).is_err());
+        fs::rename(&a, dir.path().join("moved"))?;
+        assert!(
+            change(
+                &file,
+                &a,
+                Change::Save(folder.clone(), Some(second.clone()), "x".into())
+            )
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::create_dir(&a)?;
+            assert_ne!(folder, Folder::resolve(&a)?);
+            assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o077, 0);
+            let alias = dir.path().join("link");
+            std::os::unix::fs::symlink(&file, &alias)?;
+            assert!(load(&alias).is_err());
+        }
+        let notes = change(&file, &a, Change::Delete(second))?.1;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text, "unrelated");
+        fs::write(&file, "{bad")?;
+        assert!(change(&file, &b, Change::Delete(notes[0].clone())).is_err());
+        assert_eq!(fs::read_to_string(&file)?, "{bad");
+        for text in ["   ", "hello\0", "hide\u{202e}", "🦀".repeat(1025).as_str()] {
+            assert!(validate(text).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, feature = "ui-tests"))]
+    #[gpui::test]
+    fn agent_memory_edit_attach_revoke_and_delete(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            Preferences,
+            preferences::AppearanceBaseline,
+            window_view::agent_ui_tests::{setup, workspace},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(tmp.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let file = prefs.agent_memory_path().unwrap();
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs.clone()));
+        });
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a n");
+        h.update(cx, |r, _, cx| {
+            let t = r.tool();
+            t.fields[0].update(cx, |f, cx| {
+                f.replace_draft(tmp.path().to_str().unwrap(), cx)
+            });
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "enter u");
+        h.update(cx, |r, _, _| assert!(r.tool().usage)).unwrap();
+        cx.simulate_keystrokes(h.into(), "u m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "e a shift-enter s enter");
+        assert!(!file.exists());
+        cx.simulate_keystrokes(h.into(), "s");
+        cx.run_until_parked();
+        assert_eq!(load(&file).unwrap()[0].text, "a\ns");
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).unwrap().is_none())
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "a");
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).unwrap().is_some());
+            assert_eq!(r.tool().spec(cx).task, "");
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "x");
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).unwrap().is_none())
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "a");
+        cx.update(|cx| {
+            prefs.agents_privacy = true;
+            cx.set_global(prefs.clone());
+        });
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).ok().flatten().is_none())
+        })
+        .unwrap();
+        cx.update(|cx| {
+            prefs.agents_privacy = false;
+            cx.set_global(prefs);
+        });
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).unwrap().is_none())
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "d");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(load(&file).unwrap().len(), 1);
+        cx.simulate_keystrokes(h.into(), "d");
+        cx.simulate_prompt_answer("Delete note");
+        cx.run_until_parked();
+        assert!(load(&file).unwrap().is_empty());
+    }
+}

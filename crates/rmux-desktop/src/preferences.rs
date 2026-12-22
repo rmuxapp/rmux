@@ -919,6 +919,11 @@ impl Preferences {
         if !self.agents_enabled || !self.agents_history || self.agents_privacy {return None;}
         self.source.as_ref().map(|path|path.with_extension("agent-history.json"))
     }
+    pub fn agent_memory_path(&self) -> Option<PathBuf> {
+        let mut path = self.source.as_ref()?.as_os_str().to_os_string();
+        path.push(".agent-memory.json");
+        Some(path.into())
+    }
     pub fn agent_presets_path(&self) -> Option<std::path::PathBuf> {
         self.source.as_ref().map(|path| path.with_extension("agents.json"))
     }

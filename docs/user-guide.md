@@ -349,6 +349,40 @@ layout options beside the settings file in `config.agents.json` for the
 default configuration. Use the same name to update a preset. Type a fresh
 task and new branch for each launch. Neither is saved in the preset.
 
+### Keep project memory
+
+In **Agents → New agent** or a single saved task’s launch review, choose
+the project folder and open **Project memory**. For keyboard access,
+press **Enter** to leave a text field, then **M**.
+
+- Press **E** to edit the note. **Shift+Enter** adds a line. Press
+  **Enter** to finish editing, then **S** to save on this device.
+- Choose **Attach once** (**A**) to append the displayed saved note to
+  the task for the selected provider. Check the attachment in the
+  launcher and use **Remove** (**X**) to take it off. Opening the editor
+  again clears the attachment. Review and attach again after changing
+  providers or folders, or after a failed launch attempt.
+- **D** asks before deleting the note. If other projects have notes,
+  the left and right arrows let you find them by path for deletion,
+  including folders you moved or removed. Only the launch folder’s note
+  can be edited or attached. **Esc** returns to the launcher.
+
+Notes are plain text beside the settings file in
+`config.json.agent-memory.json` for the default profile. Each exact
+resolved folder has its own note, up to 4096 bytes across 128 projects
+with a 2 MiB file limit. On Unix rmux also checks the folder’s device
+and inode. A new isolated worktree can receive the source folder’s
+explicitly attached note on launch. Existing worktrees and subfolders
+have separate notes. Privacy mode hides memory and clears pending
+attachments and drafts.
+
+Saving a note alone sends nothing. Launching with an attachment sends
+the combined prompt as a command argument, which may appear in process
+listings, terminal output and provider history. Keep secrets out.
+Deleting a note cannot recall previously shared copies. Saved tasks,
+templates and presets exclude attachments. Team launches and resumed
+sessions do not automatically receive notes.
+
 ### Read the cards
 
 Elapsed time starts when rmux observes a report and stops on completion
@@ -499,8 +533,8 @@ Resume and retry require a new team launch to share updates again.
 ### Check usage for a launch
 
 On macOS and Linux, choose **Show usage** in the agent launch form or
-team review. It starts off for each launch. Each participating terminal
-gets its own local channel. The card shows the latest reading for a single
+team review. It starts off for each launch. Press **U** with the launch form or team review focused to toggle usage.
+Each participating terminal gets its own local channel. The card shows the latest reading for a single
 matching agent. With previews enabled, press **Space** for the source,
 units and time since the last status report. A dash means unavailable.
 Context usage at 90% or above and readings at least two minutes old

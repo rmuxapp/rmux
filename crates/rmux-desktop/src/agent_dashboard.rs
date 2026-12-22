@@ -60,6 +60,7 @@ struct Card {
     review: bool,
     snoozed: bool,
     quiet: bool,
+    quiet_minutes: Option<u64>,
 }
 
 impl Card {
@@ -258,6 +259,7 @@ impl WorkspaceWindow {
                     },
                     badge: if quiet { "Quiet" } else { badge },
                     quiet,
+                    quiet_minutes: view.agent_quiet_minutes(),
                     state: record.state,
                     progress: record.progress,
                     usage: if summary.count == 1 && crate::agent_usage::allowed(cx) {
@@ -568,6 +570,7 @@ impl WorkspaceWindow {
         let prefs = cx.global::<Preferences>();
         let previews = prefs.agents_previews && !prefs.agents_privacy;
         let completed = prefs.agents_completed;
+        self.dashboard.as_mut().unwrap().tools.forget_memory(cx);
         let dialog = self.dashboard.as_ref().unwrap().tools.dialog();
         let overlay = dialog.then(|| self.agent_tool_view(window, cx));
         if !dialog && self.dashboard.as_ref().unwrap().tools.active() {
@@ -726,7 +729,6 @@ impl WorkspaceWindow {
                     reserved *= 2.;
                     if c.last_report.is_some() { reserved += 26.; }
                 }
-                let line_count = (((card_height - 165. - reserved) / 18.).floor() as usize).clamp(2, 14);
                 let task = if previews && !c.task.is_empty() {
                     &c.task
                 } else {
@@ -830,7 +832,11 @@ impl WorkspaceWindow {
                     if !c.message.is_empty() && &c.message != task && !c.lines.contains(&c.message)
                     {
                         pane = pane.child(div().text_sm().truncate().child(c.message.clone()));
+                        reserved += 30.;
                     }
+                    // Keep the most recent complete line visible below the status and usage.
+                    if c.progress.is_none() { reserved -= 12.; }
+                    let line_count = (((card_height - 166. - reserved) / 18.).floor() as usize).clamp(1, 14);
                     let mut output = div()
                         .flex_1()
                         .min_h_0()

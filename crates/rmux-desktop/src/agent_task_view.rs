@@ -96,6 +96,7 @@ impl Root {
                     match result {
                         Ok(board) => {
                             if adding || workflow {
+                                t.memory = Default::default();
                                 t.page = Page::Tasks;
                                 t.fields.clear();
                                 t._scan = None;
@@ -240,6 +241,7 @@ impl Root {
         if !t.tasks.team.review.is_empty() {
             match key {
                 "escape" => t.tasks.team.review.clear(),
+                "u" if crate::agent_usage::allowed(cx) => t.tasks.team.usage = !t.tasks.team.usage,
                 "c" if cfg!(unix) => t.tasks.team.messaging = !t.tasks.team.messaging,
                 "enter" => self.confirm_team(w, cx, agent_command),
                 _ => return false,
@@ -614,6 +616,12 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(tasks::load(&path).unwrap().items[0].phase, Phase::Queued);
         cx.simulate_keystrokes(h.into(), "enter");
+        cx.simulate_keystrokes(h.into(), "enter m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "e x shift-enter y enter s");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "a");
+        let expected = format!("codex\n{task}\n\nProject notes supplied by the user:\nx\ny\n");
         let client = dir.path().join("client");
         fs::write(
             &client,
@@ -631,20 +639,19 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         for _ in 0..100 {
-            if fs::read_to_string(dir.path().join("received")).ok()
-                == Some(format!("codex\n{task}\n"))
-            {
+            if fs::read_to_string(dir.path().join("received")).ok() == Some(expected.clone()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
             fs::read_to_string(dir.path().join("received")).unwrap(),
-            format!("codex\n{task}\n")
+            expected
         );
         let b = tasks::load(&path).unwrap();
         assert_eq!(b.items[0].phase, Phase::Running);
         assert_eq!(b.items[0].attempts, 1);
+        assert_eq!(b.items[0].spec.task, task);
         h.update(cx, |r, _, cx| {
             let terminal =
                 crate::window_view::agent_ui_tests::pane(r, r.workspace_state.active, cx);
