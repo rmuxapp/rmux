@@ -1847,6 +1847,7 @@ impl Root {
                         } else if b.focus.is_focused(w) {
                             &[
                                 ("↑↓", "Session"),
+                                ("Space", "Details"),
                                 ("R", "Refresh"),
                                 ("Tab", "Search"),
                                 ("Esc", "Back"),

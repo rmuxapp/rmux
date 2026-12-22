@@ -76,8 +76,24 @@ impl Entry {
             fields.iter().any(|v| v.to_lowercase().contains(&word))
         })
     }
+    pub fn reported_at(&self) -> String {
+        let Some(ts) = i64::try_from(self.updated)
+            .ok()
+            .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        else {
+            return "Time unavailable".into();
+        };
+        let zone = jiff::tz::TimeZone::system();
+        format!(
+            "{} UTC{}",
+            zone.to_datetime(ts).strftime("%b %d, %Y · %H:%M:%S"),
+            zone.to_offset(ts)
+        )
+    }
     pub fn age(&self) -> String {
-        let seconds = now().saturating_sub(self.updated);
+        let Some(seconds) = now().checked_sub(self.updated) else {
+            return "Future timestamp".into();
+        };
         match seconds {
             0..60 => "Just now".into(),
             60..3600 => format!("{}m ago", seconds / 60),
@@ -365,6 +381,14 @@ fn load(path: &Path) -> Result<Vec<Entry>> {
         archive.version == 1 && archive.sessions.len() <= LIMIT,
         "Unsupported agent history format"
     );
+    let mut ids = std::collections::HashSet::new();
+    ensure!(
+        archive
+            .sessions
+            .iter()
+            .all(|e| !e.id.is_empty() && ids.insert(&e.id)),
+        "Invalid or duplicate session identifier"
+    );
     Ok(archive.sessions)
 }
 
@@ -548,6 +572,24 @@ mod tests {
         assert!(saved.checked_target(&path).is_err());
         assert!(update(&path, Op::Hibernated(saved)).is_err());
         assert!(load(&path)?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn agent_history_ambiguous_ids_and_invalid_time() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("history.json");
+        let mut other = sample(1);
+        assert!(other.reported_at().contains(" UTC"));
+        other.updated = u64::MAX;
+        assert_eq!(other.reported_at(), "Time unavailable");
+        assert_eq!(other.age(), "Future timestamp");
+        let data = serde_json::to_vec(&Archive {
+            version: 1,
+            sessions: vec![sample(1), other.clone()],
+        })?;
+        fs::write(&path, &data)?;
+        assert!(update(&path, Op::Delete(other)).is_err());
+        assert_eq!(fs::read(&path)?, data);
         Ok(())
     }
     #[test]

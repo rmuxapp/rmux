@@ -9,12 +9,20 @@ pub(super) struct History {
     entries: Vec<Entry>,
     page: usize,
     selected: usize,
+    expanded: bool,
     scroll: ScrollHandle,
     pending: bool,
 }
 
 impl History {
+    fn toggle_details(&mut self, index: usize) {
+        self.expanded = self.selected != index || !self.expanded;
+        self.selected = index;
+        self.scroll.scroll_to_item(index);
+    }
+
     pub(super) fn go_to(&mut self, page: usize) {
+        self.expanded = false;
         self.page = page;
         self.selected = 0;
         self.scroll = ScrollHandle::new();
@@ -43,12 +51,27 @@ impl Root {
             .collect::<Vec<_>>();
         let index = h.page * PAGE_SIZE + h.selected;
         match key {
+            "space" if index < entries.len() => h.toggle_details(h.selected),
+            "pageup" | "pagedown" | "home" | "end" if !entries.is_empty() => {
+                let next = match key {
+                    "home" => 0,
+                    "end" => entries.len() - 1,
+                    "pageup" => index.saturating_sub(PAGE_SIZE),
+                    _ => (index + PAGE_SIZE).min(entries.len() - 1),
+                };
+                h.go_to(next / PAGE_SIZE);
+                h.selected = next % PAGE_SIZE;
+                h.scroll.scroll_to_item(h.selected);
+            }
             "up" | "down" if !entries.is_empty() => {
                 let next = if key == "up" {
                     index.saturating_sub(1)
                 } else {
                     (index + 1).min(entries.len() - 1)
                 };
+                if next != index {
+                    h.expanded = false;
+                }
                 if next / PAGE_SIZE != h.page {
                     h.go_to(next / PAGE_SIZE);
                 }
@@ -132,11 +155,13 @@ impl Root {
         }
         let query = t.value(0, cx);
         let h = &t.history;
+        let expanded = h.expanded;
+        let prior_index = h.page * PAGE_SIZE + h.selected;
         let selected = h
             .entries
             .iter()
             .filter(|e| e.matches(&query))
-            .nth(h.page * PAGE_SIZE + h.selected)
+            .nth(prior_index)
             .map(|e| e.id.clone());
         t.history.entries.clear();
         t._scan = Some(cx.spawn(async move |root, cx| {
@@ -157,13 +182,18 @@ impl Root {
                         Ok(entries) => {
                             if query == t.value(0, cx)
                                 && let Some(id) = selected
-                                && let Some(index) = entries
+                            {
+                                let matches = entries
                                     .iter()
                                     .filter(|e| e.matches(&query))
-                                    .position(|e| e.id == id)
-                            {
+                                    .collect::<Vec<_>>();
+                                let same = matches.iter().position(|e| e.id == id);
+                                let index = same.unwrap_or_else(|| {
+                                    prior_index.min(matches.len().saturating_sub(1))
+                                });
                                 t.history.go_to(index / PAGE_SIZE);
                                 t.history.selected = index % PAGE_SIZE;
+                                t.history.expanded = expanded && same.is_some();
                                 t.history.scroll.scroll_to_item(t.history.selected);
                             }
                             t.history.entries = entries;
@@ -460,15 +490,29 @@ impl Root {
             };
             (title, "Clear all", Op::Clear(t.history.entries.clone()))
         };
-        let detail = if matches!(op, Op::Clear(_)) {
-            "This removes all local summaries, including those outside your search. Active sessions can report again. Terminals and provider sessions stay open."
+        let detail = if let Op::Delete(entry) = &op {
+            let mut lines = vec![format!(
+                "{} · {} · {}",
+                entry.provider,
+                entry.status,
+                entry.reported_at()
+            )];
+            for text in [&*entry.task, &*entry.directory, entry.branch_label()] {
+                if !text.is_empty() {
+                    lines.push(text.to_owned());
+                }
+            }
+            format!(
+                "{}\n\nThis permanently removes the local summary. Active sessions can report again. Terminals and provider sessions stay open.",
+                lines.join("\n")
+            )
         } else {
-            "This permanently removes the local summary. Active sessions can report again. Terminals and provider sessions stay open."
+            "This removes all local summaries, including those outside your search. Active sessions can report again. Terminals and provider sessions stay open.".to_owned()
         };
         let answer = w.prompt(
             PromptLevel::Warning,
             &title,
-            Some(detail),
+            Some(&detail),
             &["Cancel", action],
             cx,
         );
@@ -567,16 +611,20 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
         "{count} {unit} · Last reported status · Stored on this device"
     )));
     if h.page > 0 {
-        nav = nav.child(button("history-prev", "Previous", false, cx, |r, _, _| {
-            let h = &mut r.tool().history;
-            h.go_to(h.page.saturating_sub(1))
-        }));
+        nav = nav.child(
+            button("history-prev", "Previous", false, cx, |r, w, cx| {
+                r.history_key("pageup", w, cx);
+            })
+            .when(focused, |d| d.child(crate::keycap::cap("PgUp"))),
+        );
     }
     if results.len() > (h.page + 1) * PAGE_SIZE {
-        nav = nav.child(button("history-next", "Next", false, cx, |r, _, _| {
-            let h = &mut r.tool().history;
-            h.go_to(h.page + 1)
-        }));
+        nav = nav.child(
+            button("history-next", "Next", false, cx, |r, w, cx| {
+                r.history_key("pagedown", w, cx);
+            })
+            .when(focused, |d| d.child(crate::keycap::cap("PgDn"))),
+        );
     }
     content = content.child(nav);
     let mut list = div()
@@ -625,7 +673,39 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
             format!("{provider} · {}", e.age())
         };
         let selected = focused && i % PAGE_SIZE == h.selected;
-        let mut actions = row();
+        let expanded = h.expanded && i % PAGE_SIZE == h.selected;
+        let detail_id = id.clone();
+        let mut actions = row().child(
+            button(
+                ("history-details", i),
+                if expanded { "Collapse" } else { "Details" },
+                expanded,
+                cx,
+                move |r, w, cx| {
+                    let Some(b) = &mut r.dashboard else { return };
+                    let t = &mut b.tools;
+                    let h = &t.history;
+                    if t.page != Page::History
+                        || h.pending
+                        || h.source != crate::agent_history::active_path(cx)
+                        || h.page != i / PAGE_SIZE
+                    {
+                        return;
+                    }
+                    let query = t.value(0, cx);
+                    if h.entries
+                        .iter()
+                        .filter(|e| e.matches(&query))
+                        .nth(i)
+                        .is_some_and(|e| e.id == detail_id)
+                    {
+                        t.history.toggle_details(i % PAGE_SIZE);
+                        b.focus.focus(w);
+                    }
+                },
+            )
+            .when(selected, |d| d.child(crate::keycap::cap("Space"))),
+        );
         if let Some(target) = e
             .resume
             .as_ref()
@@ -694,7 +774,7 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
         let status = row()
             .child(badge(e.status.clone(), tint).mr_2())
             .child(muted(detail));
-        let needs_footer = width < 480. || (width < 820. && e.resume.is_some());
+        let needs_footer = width < 640. || (width < 960. && e.resume.is_some());
         let (header, footer) = if needs_footer {
             (status, Some(actions.mt_1()))
         } else {
@@ -710,11 +790,34 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
                     title(heading)
                         .text_base()
                         .w_full()
-                        .line_clamp(2)
-                        .overflow_hidden(),
+                        .when(!expanded, |d| d.line_clamp(2).overflow_hidden()),
                 )
-                .when(!sub.is_empty(), |d| {
+                .when(!expanded && !sub.is_empty(), |d| {
                     d.child(muted(sub).w_full().line_clamp(2).overflow_hidden())
+                })
+                .when(expanded, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(color::border())
+                            .debug_selector(|| "history-session-details".into())
+                            .child(muted(format!("Last update · {}", e.reported_at())))
+                            .when(!e.branch_label().is_empty(), |d| {
+                                d.child(muted(format!("Branch · {}", e.branch_label())))
+                            })
+                            .when(!e.directory.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .font_family(FONT_FAMILY)
+                                        .child(e.directory.clone()),
+                                )
+                            }),
+                    )
                 })
                 .children(footer),
         );
@@ -1049,9 +1152,15 @@ mod tests {
             .unwrap();
         }
         peer.update(cx, |r, w, cx| {
-            for _ in 0..13 {
-                assert!(r.history_key("down", w, cx));
-            }
+            assert!(r.history_key("end", w, cx));
+            assert_eq!(r.tool().history.selected, 2);
+            assert!(r.history_key("pageup", w, cx));
+            assert_eq!(r.tool().history.page, 0);
+            assert!(r.history_key("home", w, cx));
+            assert!(r.history_key("pagedown", w, cx));
+            assert!(r.history_key("down", w, cx));
+            assert!(r.history_key("space", w, cx));
+            assert!(r.tool().history.expanded);
             assert_eq!(r.tool().history.page, 1);
         })
         .unwrap();
@@ -1060,15 +1169,33 @@ mod tests {
                 assert!(r.history_key("delete", w, cx));
             })
             .unwrap();
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert!(
+            detail.contains("Review cart 14")
+                && detail.contains("/tmp/shop")
+                && detail.contains("feat/orders")
+        );
         cx.simulate_prompt_answer("Delete");
         settle(cx);
         peer.update(cx, |r, _, cx| {
             let t = r.tool();
             assert_eq!(t.value(0, cx), "cart codex orders");
             let h = &t.history;
+            assert!(h.expanded);
             assert_eq!(h.entries.len(), 14);
             assert_eq!(h.entries[h.page * super::PAGE_SIZE + h.selected].id, "id-1");
             assert!(!h.entries.iter().any(|e| e.id == "id-14"));
+        })
+        .unwrap();
+
+        peer.update(cx, |r, w, cx| assert!(r.history_key("delete", w, cx)))
+            .unwrap();
+        cx.simulate_prompt_answer("Delete");
+        settle(cx);
+        peer.update(cx, |r, _, _| {
+            let h = &r.tool().history;
+            assert_eq!((h.page, h.selected, h.expanded), (1, 0, false));
+            assert_eq!(h.entries[super::PAGE_SIZE].id, "id-0");
         })
         .unwrap();
 
@@ -1096,7 +1223,7 @@ mod tests {
         archive(Op::Save(other));
         cx.simulate_prompt_answer("Clear all");
         settle(cx);
-        assert_eq!(archive(Op::List).len(), 15);
+        assert_eq!(archive(Op::List).len(), 14);
         first
             .update(cx, |r, w, cx| {
                 assert!(r.tool().message.contains("History changed"));
@@ -1213,7 +1340,12 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        cx.simulate_keystrokes(h.into(), "enter space");
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        assert!(visual.debug_bounds("history-session-details").is_some());
         h.update(cx, |r, w, cx| {
+            assert!(r.tool().history.expanded);
             assert_eq!(r.tool().history.entries, sessions);
             r.remove_history(None, w, cx);
         })

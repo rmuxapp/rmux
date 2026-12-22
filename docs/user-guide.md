@@ -1294,8 +1294,13 @@ folder or branch. Combine terms such as `checkout done`. Choose **Refresh**
 to load reports received since opening History.
 
 Press **Enter** in search to focus the results. Use **↑** and **↓** to
-move across results and pages. **Enter** opens the confirmation for
-Hibernate or Resume when available. **Delete** opens the deletion prompt,
+move across results. **Page Up/Down** jumps by 12 matches and **Home/End**
+selects the first or last match. Press **Space** or click **Details** to
+read the full saved summary, folder, branch and local update time with
+UTC offset. Press **Space** again to collapse it.
+
+**Enter** opens the confirmation for Hibernate or Resume when available.
+**Delete** shows the session details before you confirm deletion.
 **R** refreshes the list and **Tab** returns to search.
 
 The default profile keeps up to 200 summaries in
@@ -1315,6 +1320,8 @@ new data and asks you to review the refreshed list.
 
 History refreshes in other windows of the same app after deletion.
 Each window keeps its search and the selected session if it still matches.
+If that session is removed, the next match or the last remaining one is
+selected with its details collapsed.
 In a separate rmux process, use **R** to refresh. Active sessions can
 report again. Privacy mode immediately
 hides history and pauses recording. Disabling history leaves existing data

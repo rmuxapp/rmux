@@ -1104,3 +1104,20 @@ touch to create an untracked file, then refreshed after a tracked edit.
 Offscreen 1250 × 850 dark and 780 × 850 light captures show both warnings
 beside Exit 0. Non-UTF-8 path records and unavailable enumeration used
 synthetic inputs. This filesystem rejected an actual non-UTF-8 filename.
+
+### Phase 1 follow-up — distinguish saved sessions
+
+History supports inline expansion with Space, page navigation and local
+timestamps with UTC offsets. Deletion identifies the saved task, folder
+and branch when present. A missing or duplicate ID prevents ambiguous
+archive updates. If another window removes an earlier result, expanded
+details follow the same session. Removing that session collapses details
+and selects the nearest remaining match.
+
+13 macOS history, hibernation and resume tests passed. A new process
+loaded 15 archived summaries. Two virtual windows searched, paged,
+expanded and deleted entries, including stale confirmations. Storage
+checks covered the 200-entry limit, invalid timestamps and preservation
+of an archive with duplicate IDs. Offscreen GPUI captures used sample
+summaries at 1240 × 830 dark and 740 × 850 light. Provider sessions were
+fixtures. Live provider recovery remains unverified.
