@@ -20,6 +20,31 @@ fn activate_destination(window: &mut Window, cx: &mut App) {
 }
 
 
+/// Only an explicit click on a current OS notification can activate rmux.
+#[cfg(unix)]
+pub(super) fn focus_schedule_notification(id: u64, cx: &mut App) {
+    if agent_tasks::schedules::alerts::native_message(id, cx).is_none() {
+        return;
+    }
+    for handle in cx.windows() {
+        let Some(handle) = handle.downcast::<WorkspaceWindow>() else {
+            continue;
+        };
+        if handle
+            .update(cx, |root, w, cx| {
+                if !root.open_schedule_alert(id, w, cx) {
+                    return false;
+                }
+                activate_destination(w, cx);
+                true
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+    }
+}
+
 /// Resolve current ownership at click time, including detached/moved terminals.
 #[cfg(unix)]
 pub(super) fn focus_native_notification(terminal: &WeakEntity<TerminalView>, revision: u64, cx: &mut App) {
@@ -5421,6 +5446,7 @@ impl Render for WorkspaceWindow {
                         )).child(gpui::div().flex_1().min_h_0().child(entry.workspace.clone()))
                     })
                     .when_some(self.memory_rows.as_ref(), |div, rows| div.child(memory_view::panel(rows, self.memory_application, self.memory_sampled_at, self.memory_sort, self.memory_loading, self.memory_scroll.clone(), self.memory_focus.as_ref(), self.memory_selected, cx)))
+                    .when_some(self.schedule_toast(window, cx), |div, toast| div.child(toast))
                     .when_some(self.notice.clone(), |div, notice| div.child(self.notice_toast(notice, false, cx))),
             )
             .when_some(window.pending_input_keystrokes().filter(|keys| !keys.is_empty()), |root, keys| root.child(

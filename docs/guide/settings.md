@@ -305,6 +305,7 @@ hooks and existing CLI automation continue running.
 | `agents_count` | true | Count attention requests in this window's sidebar |
 | `agents_previews` | true | Show short, read-only viewport excerpts while open |
 | `agents_notifications` | true | Show launcher and quiet-agent notifications while Agents is enabled |
+| `agents_schedule_alerts` | false | Show counts of newly failed, reviewable and ready scheduled tasks. Requires Agent notifications and privacy mode off |
 | `agents_stall_minutes` | 0 | [Quiet agent alerts](../user-guide.md#spot-quiet-agents) after 1–1440 minutes without progress. Zero disables them |
 | `agents_completed` | true | Include completed reports on the dashboard and menu bar |
 | `agents_startup` | false | Open the dashboard on a normal launch |

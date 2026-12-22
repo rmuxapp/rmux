@@ -9,6 +9,8 @@ mod history;
 mod memory;
 #[path = "agent_schedule_inbox.rs"]
 mod schedule_inbox;
+#[path="agent_schedule_toast.rs"]
+mod schedule_toast;
 #[path = "agent_sources.rs"]
 mod sources;
 #[path = "agent_task_view.rs"]

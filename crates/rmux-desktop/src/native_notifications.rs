@@ -9,9 +9,12 @@ pub(super) struct Dispatcher {
     responses: Vec<(Arc<AtomicBool>, Task<()>)>,
 }
 impl Global for Dispatcher {}
-struct Request {
-    terminal: WeakEntity<TerminalView>,
-    revision: u64,
+enum Request {
+    Terminal {
+        terminal: WeakEntity<TerminalView>,
+        revision: u64,
+    },
+    Schedule(u64),
 }
 
 // Use activation events: GPUI's macOS active_window() returns mainWindow, which
@@ -32,31 +35,89 @@ fn allowed(terminal_focused: bool, cx: &App) -> bool {
 }
 
 pub(super) fn enqueue(revision: u64, cx: &mut Context<TerminalView>) {
-    if !allowed(false, cx) { return; }
+    if !allowed(false, cx) {
+        return;
+    }
+    queue(
+        Request::Terminal {
+            terminal: cx.weak_entity(),
+            revision,
+        },
+        cx,
+    );
+}
+
+fn schedule_allowed(cx: &App) -> bool {
+    let active = &cx.global::<Dispatcher>().active_windows;
+    allowed(false, cx) && !cx.windows().iter().any(|window| active.contains(window))
+}
+pub(super) fn enqueue_schedule(id: u64, cx: &mut App) {
+    if schedule_allowed(cx) {
+        queue(Request::Schedule(id), cx);
+    }
+}
+
+fn queue(request: Request, cx: &mut App) {
     if cx.global::<Dispatcher>().sender.is_none() {
         let (sender, receiver) = async_channel::bounded::<Request>(8);
         cx.global_mut::<Dispatcher>().sender = Some(sender);
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |cx| {
             let mut rate = RateLimit::default();
             while let Ok(request) = receiver.recv().await {
                 // Recheck settings/focus/read state after queueing. Requests hold no
                 // terminal or message allocation alive after its pane is closed.
-                let message = request.terminal.update(cx, |terminal, cx| {
-                    if !allowed(terminal.input_focused, cx) { return None; }
-                    terminal.notifications.iter().find(|record| record.unread && record.message.revision == request.revision)
-                        .map(|record| record.message.clone())
-                }).ok().flatten();
-                let Some(message) = message else { continue; };
+                let message = match &request {
+                    Request::Terminal { terminal, revision } => terminal
+                        .update(cx, |terminal, cx| {
+                            if !allowed(terminal.input_focused, cx) {
+                                return None;
+                            }
+                            terminal
+                                .notifications
+                                .iter()
+                                .find(|record| record.unread && record.message.revision == *revision)
+                                .map(|record| {
+                                    (
+                                        record.message.title.clone(),
+                                        record.message.body.clone(),
+                                        "Open Terminal",
+                                    )
+                                })
+                        })
+                        .ok()
+                        .flatten(),
+                    Request::Schedule(id) => cx
+                        .update(|cx| {
+                            if !schedule_allowed(cx) {
+                                return None;
+                            }
+                            let body = agent_tasks::schedules::alerts::native_message(*id, cx)?;
+                            Some(("Scheduled tasks".into(), body, "Open Inbox"))
+                        })
+                        .ok()
+                        .flatten(),
+                };
+                let Some((title, body, action)) = message else {
+                    continue;
+                };
                 #[cfg(unix)]
-                if !cx.update(|cx| {
-                    let pending = &mut cx.global_mut::<Dispatcher>().responses;
-                    pending.retain(|(done, _)| !done.load(Ordering::Acquire));
-                    pending.len() < 16
-                }).unwrap_or(false) { continue; }
-                if !rate.admit(std::time::Instant::now()) { continue; }
-                let result = cx.background_executor().spawn(async move {
-                    deliver(&message.title, &message.body)
-                }).await;
+                if !cx
+                    .update(|cx| {
+                        let pending = &mut cx.global_mut::<Dispatcher>().responses;
+                        pending.retain(|(done, _)| !done.load(Ordering::Acquire));
+                        pending.len() < 16
+                    })
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                if !rate.admit(std::time::Instant::now()) {
+                    continue;
+                }
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { deliver(&title, &body, action) })
+                    .await;
                 match result {
                     Ok(delivery) => {
                         #[cfg(unix)]
@@ -65,17 +126,26 @@ pub(super) fn enqueue(revision: u64, cx: &mut Context<TerminalView>) {
                         let _ = delivery;
                     }
                     Err(error) => {
-                        let _ = request.terminal.update(cx, |terminal, cx| {
+                        let Request::Terminal { terminal, .. } = request else {
+                            continue;
+                        };
+                        let _ = terminal.update(cx, |terminal, cx| {
                             terminal.error = Some(format!("Desktop notification failed: {error}"));
                             cx.notify();
                         });
                     }
                 }
             }
-        }).detach();
+        })
+        .detach();
     }
     // Floods retain their in-app history; OS delivery is best effort and bounded.
-    let _ = cx.global::<Dispatcher>().sender.as_ref().unwrap().try_send(Request { terminal: cx.weak_entity(), revision });
+    let _ = cx
+        .global::<Dispatcher>()
+        .sender
+        .as_ref()
+        .unwrap()
+        .try_send(request);
 }
 
 #[cfg(target_os = "macos")]
@@ -92,7 +162,12 @@ fn observe_response(delivery: Delivery, request: Request, cx: &mut App) {
     let executor = cx.background_executor().clone();
     let task = cx.spawn(async move |cx| {
         if wait_for_click(delivery, executor).await {
-            let _ = cx.update(|cx| window_view::focus_native_notification(&request.terminal, request.revision, cx));
+            let _ = cx.update(|cx| match request {
+                Request::Terminal { terminal, revision } => {
+                    window_view::focus_native_notification(&terminal, revision, cx)
+                }
+                Request::Schedule(id) => window_view::focus_schedule_notification(id, cx),
+            });
         }
         completed.store(true, Ordering::Release);
     });
@@ -126,7 +201,7 @@ async fn wait_for_click(delivery: Delivery, executor: BackgroundExecutor) -> boo
     result.unwrap_or(false)
 }
 
-fn deliver(title: &str, body: &str) -> Result<Delivery> {
+fn deliver(title: &str, body: &str, _action: &str) -> Result<Delivery> {
     #[cfg(target_os = "macos")]
     {
         notify_rust::check_bundle()?;
@@ -154,7 +229,7 @@ fn deliver(title: &str, body: &str) -> Result<Delivery> {
             .body(&body);
         #[cfg(unix)]
         {
-            notification.action("default", "Open Terminal").timeout(120_000);
+            notification.action("default", _action).timeout(120_000);
             Ok(notification.show()?)
         }
         #[cfg(not(unix))]

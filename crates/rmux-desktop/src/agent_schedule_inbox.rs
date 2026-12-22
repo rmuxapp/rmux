@@ -38,10 +38,7 @@ impl Queue {
             .items
             .iter()
             .rev()
-            .filter(|item| {
-                item.schedule.is_some()
-                    && (matches!(item.phase, Phase::Failed | Phase::Review) || board.ready(item))
-            })
+            .filter(|item| board.scheduled_decision(item))
             .map(|item| Entry {
                 id: item.id,
                 attempt: item.attempt_id,
@@ -64,6 +61,11 @@ impl Root {
         let t = &mut b.tools;
         if !t.inbox() {
             return;
+        }
+        if t.bucket == 4
+            && let Some((id, _)) = tasks::schedules::alerts::popup(cx)
+        {
+            tasks::schedules::alerts::dismiss(id, cx);
         }
         let source = tasks::path(cx);
         if t.scheduled.source != source {
@@ -327,6 +329,9 @@ mod tests {
         let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
         prefs.agents_enabled = true;
         prefs.agents_completed = false;
+        prefs.agents_notifications = true;
+        prefs.native_notifications = false;
+        prefs.agents_schedule_alerts = false;
         let path = cx.update(|cx| {
             cx.set_global(prefs.clone());
             cx.set_global(AppearanceBaseline(prefs));
@@ -377,12 +382,37 @@ mod tests {
                 .report(action)
                 .unwrap();
         }
+        use schedules::alerts;
+        let board = tasks::load(&path).unwrap();
         let h = cx.add_window(workspace);
+        h.update(cx, |r, w, cx| {
+            cx.global_mut::<Preferences>().agents_schedule_alerts = true;
+            alerts::sample_fixture(None, cx);
+            alerts::sample_fixture(Some(&board), cx);
+            assert!(alerts::current(cx).is_none());
+            cx.global_mut::<AppearanceBaseline>()
+                .0
+                .agents_schedule_alerts = true;
+            alerts::sample_fixture(None, cx);
+            alerts::sample_fixture(Some(&board), cx);
+            let (first, counts) = alerts::popup(cx).unwrap();
+            assert_eq!(counts.message(), "1 failed · 1 awaiting review");
+            assert!(alerts::native_message(first, cx).is_none());
+            alerts::sample_fixture(Some(&board), cx);
+            let (second, counts) = alerts::popup(cx).unwrap();
+            assert_eq!(counts.message(), "1 ready to launch");
+            assert!(!r.open_schedule_alert(first, w, cx));
+            assert!(r.dashboard.is_none());
+            assert!(r.open_schedule_alert(second, w, cx));
+            assert!(alerts::current(cx).is_none());
+            assert_eq!(r.tool().bucket, 4);
+        })
+        .unwrap();
         let keys = |cx: &mut gpui::TestAppContext, k: &str| {
             cx.simulate_keystrokes(h.into(), k);
             cx.run_until_parked();
         };
-        keys(cx, "ctrl-alt-a i 5");
+        cx.run_until_parked();
         h.update(cx, |r, _, cx| {
             let t = r.tool();
             assert_eq!(t.bucket, 4);
@@ -414,7 +444,28 @@ mod tests {
         h.update(cx, |r, _, _| assert!(r.tool().page == Page::Tasks))
             .unwrap();
         keys(cx, "escape i 5");
-        cx.update(|cx| cx.global_mut::<Preferences>().agents_privacy = true);
+        keys(cx, "escape escape");
+        let latest = cx.update(|cx| {
+            alerts::sample_fixture(None, cx);
+            alerts::sample_fixture(Some(&board), cx);
+            let (latest, counts) = alerts::popup(cx).unwrap();
+            cx.global_mut::<Preferences>().native_notifications = true;
+            assert!(alerts::native_message(latest, cx).is_none());
+            cx.global_mut::<AppearanceBaseline>().0.native_notifications = true;
+            assert_eq!(alerts::native_message(latest, cx), Some(counts.message()));
+            latest
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(13));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(alerts::popup(cx).is_none());
+            assert!(alerts::native_message(latest, cx).is_some());
+            cx.global_mut::<Preferences>().agents_privacy = true;
+            assert!(alerts::native_message(latest, cx).is_none());
+        });
+        keys(cx, "ctrl-alt-a i");
         cx.run_until_parked();
         h.update(cx, |r, _, cx| assert_eq!(r.tool().scheduled.count(cx), 0))
             .unwrap();

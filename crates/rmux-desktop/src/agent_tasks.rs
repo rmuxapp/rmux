@@ -149,6 +149,10 @@ impl Board {
     pub fn get(&self, id: u64) -> Option<&Item> {
         self.items.iter().find(|x| x.id == id)
     }
+    pub fn scheduled_decision(&self, item: &Item) -> bool {
+        item.schedule.is_some()
+            && (matches!(item.phase, Phase::Failed | Phase::Review) || self.ready(item))
+    }
     pub fn ready(&self, item: &Item) -> bool {
         item.phase == Phase::Queued
             && item

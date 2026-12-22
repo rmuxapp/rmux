@@ -1,5 +1,7 @@
 //! Schedules expand reviewed snapshots under the same lock as the task board.
 //! A single atomic replacement commits both the new IDs and the next due time.
+#[path = "agent_schedule_alerts.rs"]
+pub(crate) mod alerts;
 #[path = "agent_schedule_time.rs"]
 pub mod time;
 use super::{Board, LIMIT, Lease, Phase, load, persist, run_lock, workflows::Workflow};
@@ -432,6 +434,9 @@ pub fn notice(cx: &gpui::App, path: &Path, seen: u64) -> Option<&'static str> {
 // A cache hit never authorizes a write. Always re-read under the lease when due.
 #[derive(Default)]
 struct Watch {
+    before_tick: Option<Vec<alerts::Decision>>,
+    sample: Vec<alerts::Decision>,
+    revision: u64,
     file: Option<(std::path::PathBuf, std::time::SystemTime, u64)>,
     next: Option<i64>,
 }
@@ -441,14 +446,25 @@ impl Watch {
             .symlink_metadata()
             .ok()
             .and_then(|m| Some((path.to_owned(), m.modified().ok()?, m.len())));
-        if file.is_some() && self.file == file && self.next.is_none_or(|at| at > now) {
+        self.before_tick = None;
+        let revision = super::revision();
+        if file.is_some()
+            && self.revision == revision
+            && self.file == file
+            && self.next.is_none_or(|at| at > now)
+        {
             return Ok(false);
         }
         self.file = None;
         let board = load(path)?;
         if board.due(now) {
-            return tick(path, now, allowed);
+            self.before_tick = Some(alerts::snapshot(&board));
+            let changed = tick(path, now, allowed)?;
+            self.sample = alerts::snapshot(&load(path)?);
+            return Ok(changed);
         }
+        self.revision = revision;
+        self.sample = alerts::snapshot(&board);
         self.next = board
             .schedules
             .iter()
@@ -467,12 +483,14 @@ pub fn install(cx: &mut gpui::App) {
     };
     let revision = Arc::new(AtomicU64::new(0));
     let prefs = revision.clone();
-    cx.observe_global::<crate::Preferences>(move |_| {
+    cx.observe_global::<crate::Preferences>(move |cx| {
+        alerts::recheck(cx);
         prefs.fetch_add(1, Ordering::SeqCst);
     })
     .detach();
     let baseline = revision.clone();
-    cx.observe_global::<crate::preferences::AppearanceBaseline>(move |_| {
+    cx.observe_global::<crate::preferences::AppearanceBaseline>(move |cx| {
+        alerts::recheck(cx);
         baseline.fetch_add(1, Ordering::SeqCst);
     })
     .detach();
@@ -500,6 +518,12 @@ pub fn install(cx: &mut gpui::App) {
                     if super::path(cx).as_ref() != Some(&path) {
                         return;
                     }
+                    if result.is_ok() && revision.load(Ordering::SeqCst) == expected {
+                        if let Some(before) = watch.before_tick.take() {
+                            alerts::prime(before, cx);
+                        }
+                        alerts::observe(&watch.sample, cx);
+                    }
                     let status = Status {
                         path,
                         failed: result.is_err(),
@@ -511,6 +535,8 @@ pub fn install(cx: &mut gpui::App) {
                         cx.refresh_windows();
                     }
                 });
+            } else {
+                watch = Watch::default();
             }
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(15))

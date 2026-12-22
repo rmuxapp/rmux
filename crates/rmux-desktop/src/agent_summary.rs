@@ -187,6 +187,9 @@ pub(super) struct Panel {
     completed: bool,
 }
 impl Panel {
+    pub(super) fn can_leave(&self) -> bool {
+        !self.setup && self.stop.is_none() && self.draft.is_none()
+    }
     fn valid(&self, cx: &App) -> bool {
         let p = cx.global::<Preferences>();
         tasks::path(cx).as_ref() == Some(&self.path)

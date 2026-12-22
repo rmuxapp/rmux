@@ -710,6 +710,19 @@ Use **↑ ↓** and **Enter** to open the task. This leaves launch, retry and
 approval as separate decisions. Privacy mode hides the tab. Disabling
 previews replaces workspace names with task numbers.
 
+#### Scheduled task alerts
+
+In **Settings → Agents**, turn on **Agent notifications** and **Scheduled
+task alerts**, then save. Alerts are off by default. While rmux is running,
+**Open Inbox** takes you to the Scheduled tab. Opening or dismissing an
+alert leaves tasks unchanged.
+
+Alerts show counts only. Existing tasks stay quiet when you enable alerts.
+A ready task must remain ready for a second check (about 15 seconds) so
+an automatic start has time to claim it. Privacy mode suppresses alerts.
+For alerts while rmux is in the background, also enable desktop
+notifications in **Settings → Notifications** and allow them in your OS.
+
 #### Approve one scheduled launch
 
 On macOS and Linux, select a future schedule and press **A**. Review the

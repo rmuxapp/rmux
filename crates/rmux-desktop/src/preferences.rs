@@ -271,6 +271,7 @@ pub struct Preferences {
     pub agents_count: bool,
     pub agents_previews: bool,
     pub agents_notifications: bool,
+    pub agents_schedule_alerts: bool,
     pub agents_stall_minutes: u16,
     pub agents_completed: bool,
     pub agents_startup: bool,
@@ -336,6 +337,7 @@ impl Default for Preferences {
             agents_count: true,
             agents_previews: true,
             agents_notifications: true,
+            agents_schedule_alerts: false,
             agents_stall_minutes: 0,
             agents_completed: true,
             agents_startup: false,
@@ -634,6 +636,7 @@ impl Preferences {
             && self.agents_count == other.agents_count
             && self.agents_previews == other.agents_previews
             && self.agents_notifications == other.agents_notifications
+            && self.agents_schedule_alerts == other.agents_schedule_alerts
             && self.agents_stall_minutes == other.agents_stall_minutes
             && self.agents_completed == other.agents_completed
             && self.agents_startup == other.agents_startup
@@ -659,6 +662,7 @@ impl Preferences {
         self.agents_count = baseline.agents_count;
         self.agents_previews = baseline.agents_previews;
         self.agents_notifications = baseline.agents_notifications;
+        self.agents_schedule_alerts = baseline.agents_schedule_alerts;
         self.agents_stall_minutes = baseline.agents_stall_minutes;
         self.agents_completed = baseline.agents_completed;
         self.agents_startup = baseline.agents_startup;
@@ -1989,11 +1993,13 @@ mod agent_preferences_tests {
         draft.agents_privacy=true;
         draft.agents_history=true;
         draft.agents_stall_minutes=17;
+        draft.agents_schedule_alerts=true;
         assert!(Preferences::decode(br#"{"agents_stall_minutes":1441}"#).is_err());
         draft.agents_menu_bar=false;
         draft.save_panel_with_receipt(&prefs)?;
         let read=prefs.reload()?;
         assert_eq!(read.agents_stall_minutes,17);
+        assert!(read.agents_schedule_alerts);
         assert!(read.agents_enabled && read.agents_history && read.agents_privacy && !read.agents_menu_bar);
         assert_eq!(read.font_size,17.);
         assert!(!read.offer_agents());

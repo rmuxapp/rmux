@@ -311,3 +311,18 @@ scheduled failures, review and ready items, hidden completed filters, stale
 selection and privacy mode. Offscreen renders used sample data. Live
 cross-window moves, external provider sessions and optional scheduled
 notifications still need verification.
+
+### Scheduled task alerts
+
+The local watcher offers count-only alerts for new failures, reviews and
+ready steps. Saved opt-in and privacy settings gate both the popup and the
+background desktop request. Opening the Scheduled Inbox never approves or
+launches a step. A pinned summary can stay visible while the alert appears.
+An active handoff draft or dialog prevents the alert from replacing it.
+
+51 focused tests passed across schedules, settings, notifications, Summary,
+Inbox, Review and related task flows. Fixtures covered silent startup,
+coalescing, retries, immediate claims, popup expiry, stale clicks, routing
+and privacy. Dark 1280 × 880 and light 720 × 740 offscreen renders used
+sample data. Native OS delivery and clicks, sleep and wake, and simultaneous
+real windows still need live verification.

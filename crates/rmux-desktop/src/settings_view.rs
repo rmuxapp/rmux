@@ -20,7 +20,7 @@ pub const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("Terminal", "Text input, cursor behavior, and output history.", &["focused_cursor", "cursor", "cursor_blink", "cursor_opacity", "copy", #[cfg(target_os = "macos")] "option_as_alt", "scrollback", "cursor_color", "cursor_text"]),
     ("Workspaces", "Arrange your workspace and keep navigation comfortable.", &["workspace_placement", "group_placement", "close", "controls_on_hover", "hide_top_bar", "mission_control_sidebar", "mission_control_previews", "sidebar_shortcut_hints", "compact_sidebar", "layout_presets", "restore_session"]),
     ("Notifications", "Choose when rmux should get your attention.", &["native_notifications", "notification_focus"]),
-    ("Agents", "Preview · Monitor coding agents across windows.", &["agents_enabled", "agents_sidebar", #[cfg(target_os = "macos")] "agents_menu_bar", "agents_count", "agents_previews", "agents_notifications", "agents_stall_minutes", "agents_completed", "agents_startup", #[cfg(unix)] "agents_resume", "agents_history", "agents_privacy"]),
+    ("Agents", "Preview · Monitor coding agents across windows.", &["agents_enabled", "agents_sidebar", #[cfg(target_os = "macos")] "agents_menu_bar", "agents_count", "agents_previews", "agents_notifications", "agents_schedule_alerts", "agents_stall_minutes", "agents_completed", "agents_startup", #[cfg(unix)] "agents_resume", "agents_history", "agents_privacy"]),
     ("Advanced", "External tools and experimental session features.", &["file_editor", "editor_example", "editor_fallback", "shell_history", "commands", "keybindings", "session_file", "socket_directory"]),
 ];
 #[cfg(test)]
@@ -45,7 +45,7 @@ pub fn next_visible(visible: &[usize], selected: usize, key: &str, shift: bool) 
 pub const KEYS: &[&str] = &["font", "padding", "theme", "focused_cursor", "cursor_opacity", "cursor", "copy", "close", "group_placement", "scrollback", "native_notifications", "notification_focus", "font_family", "opacity", "blur", "workspace_placement",
     #[cfg(target_os = "macos")] "option_as_alt",
     "selection_opacity", "import_theme", "file_editor", "editor_example", "editor_fallback", "shell_history", "cursor_blink", "controls_on_hover", "hide_top_bar", "mission_control_sidebar", "mission_control_previews", "sidebar_shortcut_hints", "compact_sidebar", "commands", "layout_presets", "keybindings", "restore_session", "session_file", "socket_directory", "foreground_color", "background_color", "cursor_color", "cursor_text", "selection_background", "selection_foreground", "ansi_palette",
-    "agents_enabled", "agents_sidebar", #[cfg(target_os = "macos")] "agents_menu_bar", "agents_count", "agents_previews", "agents_notifications", "agents_stall_minutes", "agents_completed", "agents_startup", #[cfg(unix)] "agents_resume", "agents_history", "agents_privacy",
+    "agents_enabled", "agents_sidebar", #[cfg(target_os = "macos")] "agents_menu_bar", "agents_count", "agents_previews", "agents_notifications", "agents_schedule_alerts", "agents_stall_minutes", "agents_completed", "agents_startup", #[cfg(unix)] "agents_resume", "agents_history", "agents_privacy",
 ];
 pub const FOOTER_KEYS: &[&str] = &["save_settings", "open_settings", "reload_settings", "keyboard_shortcuts", "revert_settings", "undo_settings_save"];
 pub const FOOTER_ORDER: &[usize] = &[1, 2, 3, 5, 4, 0];
@@ -102,6 +102,7 @@ pub fn adjust(settings: &mut Preferences, key: &str, delta: i32) {
         "agents_count" => settings.agents_count = !settings.agents_count,
         "agents_previews" => settings.agents_previews = !settings.agents_previews,
         "agents_notifications" => settings.agents_notifications = !settings.agents_notifications,
+        "agents_schedule_alerts" => settings.agents_schedule_alerts = !settings.agents_schedule_alerts,
         "agents_stall_minutes" => {
             let choices = [0, 1, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440];
             let current = settings.agents_stall_minutes;
@@ -187,6 +188,7 @@ pub fn reset(settings: &mut Preferences, key: &str) -> bool {
         "agents_count" => settings.agents_count = defaults.agents_count,
         "agents_previews" => settings.agents_previews = defaults.agents_previews,
         "agents_notifications" => settings.agents_notifications = defaults.agents_notifications,
+        "agents_schedule_alerts" => settings.agents_schedule_alerts = defaults.agents_schedule_alerts,
         "agents_stall_minutes" => settings.agents_stall_minutes = defaults.agents_stall_minutes,
         "agents_completed" => settings.agents_completed = defaults.agents_completed,
         "agents_startup" => settings.agents_startup = defaults.agents_startup,
@@ -207,7 +209,7 @@ pub fn reset(settings: &mut Preferences, key: &str) -> bool {
     true
 }
 fn resettable(key: &str) -> bool {
-    settings_editor::field(key).is_some() || key == "agents_stall_minutes" || matches!(key, "restore_session" | "font" | "font_family" | "padding" | "opacity" | "blur" | "selection_opacity" | "cursor_opacity" | "cursor" | "focused_cursor" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "mission_control_sidebar" | "mission_control_previews" | "sidebar_shortcut_hints" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_completed" | "agents_startup" | "agents_resume" | "agents_history" | "agents_privacy" | "option_as_alt" | "scrollback" | "copy" | "native_notifications" | "notification_focus" | "workspace_placement" | "group_placement" | "theme" | "close")
+    settings_editor::field(key).is_some() || key == "agents_stall_minutes" || matches!(key, "restore_session" | "font" | "font_family" | "padding" | "opacity" | "blur" | "selection_opacity" | "cursor_opacity" | "cursor" | "focused_cursor" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "mission_control_sidebar" | "mission_control_previews" | "sidebar_shortcut_hints" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_schedule_alerts" | "agents_completed" | "agents_startup" | "agents_resume" | "agents_history" | "agents_privacy" | "option_as_alt" | "scrollback" | "copy" | "native_notifications" | "notification_focus" | "workspace_placement" | "group_placement" | "theme" | "close")
 }
 fn reset_button(key: &'static str) -> impl IntoElement {
     div().id(SharedString::from(format!("{key}-reset"))).size(px(24.)).flex_shrink_0()
@@ -259,7 +261,7 @@ fn row_with_detail(label: &'static str, key: &'static str, value: String, steppe
                     .px_2().py_1().text_size(px(12.)).text_color(crate::chrome_style::muted())
                     .tooltip(|_, cx| cx.new(|_| pane_view::ControlHint("Controlled by RMUX_CONFIRM_CLOSE. Remove the override and restart rmux to edit this policy here.".into())).into())
                     .child(value).into_any_element()
-            } else if matches!(key, "restore_session" | "copy" | "native_notifications" | "blur" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "mission_control_sidebar" | "mission_control_previews" | "sidebar_shortcut_hints" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_completed" | "agents_startup" | "agents_resume" | "agents_history" | "agents_privacy") {
+            } else if matches!(key, "restore_session" | "copy" | "native_notifications" | "blur" | "cursor_blink" | "controls_on_hover" | "hide_top_bar" | "mission_control_sidebar" | "mission_control_previews" | "sidebar_shortcut_hints" | "compact_sidebar" | "agents_enabled" | "agents_sidebar" | "agents_menu_bar" | "agents_count" | "agents_previews" | "agents_notifications" | "agents_schedule_alerts" | "agents_completed" | "agents_startup" | "agents_resume" | "agents_history" | "agents_privacy") {
                 let on = value == "On";
                 div().id(SharedString::from(format!("{key}-toggle"))).w(px(32.)).h(px(18.)).rounded_full().relative().cursor_pointer()
                     .bg(if on { chrome_style::accent() } else { chrome_style::hover_strong() })
@@ -453,6 +455,7 @@ fn setting_element(key: &str, settings: &Preferences, state: &State, busy: bool)
         "agents_count" => row("Show attention count", "agents_count", if settings.agents_count { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_count"), false).into_any_element(),
         "agents_previews" => row("Live terminal previews", "agents_previews", if settings.agents_previews { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_previews"), false).into_any_element(),
         "agents_notifications" => row("Agent notifications", "agents_notifications", if settings.agents_notifications { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_notifications"), false).into_any_element(),
+        "agents_schedule_alerts" => row("Scheduled task alerts", "agents_schedule_alerts", if settings.agents_schedule_alerts { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_schedule_alerts"), false).into_any_element(),
         "agents_stall_minutes" => row("Quiet agent alert", "agents_stall_minutes", match settings.agents_stall_minutes { 0 => "Off".into(), n => format!("{n} min") }, true, Some(state.selected) == control_index("agents_stall_minutes"), false).into_any_element(),
         "agents_completed" => row("Show completed agents", "agents_completed", if settings.agents_completed { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_completed"), false).into_any_element(),
         "agents_startup" => row("Open dashboard on startup", "agents_startup", if settings.agents_startup { "On" } else { "Off" }.into(), false, Some(state.selected) == control_index("agents_startup"), false).into_any_element(),
@@ -493,6 +496,16 @@ fn setting_element(key: &str, settings: &Preferences, state: &State, busy: bool)
 #[cfg(test)]
 mod tests {
     use super::{adjust, Preferences, close_policy, workspace_groups, KEYS, FOOTER_COUNT};
+    #[test]
+    fn agent_schedule_alerts_toggle_and_reset() {
+        let mut prefs = Preferences::default();
+        let key = "agents_schedule_alerts";
+        assert!(!prefs.agents_schedule_alerts);
+        adjust(&mut prefs, key, 1);
+        assert!(prefs.agents_schedule_alerts);
+        assert!(super::reset(&mut prefs, key));
+        assert!(!prefs.agents_schedule_alerts);
+    }
     #[test]
     fn agent_quiet_threshold_steps_from_custom_values_and_resets() {
         let mut prefs = Preferences::default();
