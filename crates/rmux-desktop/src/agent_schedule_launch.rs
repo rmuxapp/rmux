@@ -1885,6 +1885,53 @@ exec /bin/cat
     }
 
     #[gpui::test]
+    fn agent_schedule_missed_workflow_review(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        for days in [2, 4] {
+            scheduler::ensure_queued(&path, at + days * 86400 + 61, || true).unwrap();
+        }
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        let offset = |cx: &mut gpui::TestAppContext| {
+            h.update(cx, |r, _, _| {
+                r.tool().tasks.review_scroll().unwrap().offset().y
+            })
+            .unwrap()
+        };
+        cx.simulate_window_resize(h.into(), gpui::size(px(740.), px(620.)));
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l end");
+        let previous = offset(cx);
+        assert!(previous < px(0.));
+        keys(cx, "h");
+        assert_eq!(offset(cx), px(0.));
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        assert!(visual.debug_bounds("missed-run-steps").is_some());
+        keys(cx, "end");
+        assert!(offset(cx) < px(0.));
+        keys(cx, "right");
+        assert_eq!(offset(cx), px(0.));
+        keys(cx, "escape");
+        assert_eq!(offset(cx), previous);
+        keys(cx, "h c");
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert!(detail.contains("Ready first · #2 Prepare"));
+        assert!(detail.contains("2 saved steps") && detail.contains("manual launch"));
+        cx.simulate_prompt_answer("Queue once");
+        cx.run_until_parked();
+        let b = tasks::load(&path).unwrap();
+        assert_eq!(b.items.len(), 4);
+        assert_eq!(b.items[2].requires, [4]);
+        assert_eq!(b.items[3].spec.task, "Check the build");
+        assert!(b.items[2..].iter().all(|item| item.phase == Phase::Queued));
+        assert!(b.schedules[0].missed.is_none());
+    }
+
+    #[gpui::test]
     fn agent_schedule_missed_keyboard_resolution(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = fixture(cx).unwrap();
         let at = schedule.next.unwrap();

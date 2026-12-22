@@ -1058,3 +1058,18 @@ during schedule creation and auto-start review. Offscreen 720 × 640 dark
 and 1180 × 820 light previews used fixed dates with Chicago as the viewing
 zone. No system settings were changed. Physical travel and live provider
 execution remain unverified.
+
+### Phase 5 follow-up — reviewing missed workflows
+
+Run history shows saved steps below the current catch-up offer. The
+recovery card and confirmation identify the first available steps, the
+total step count and the local date when different. Opening another run
+starts at the top. Returning to Schedules preserves its scroll position.
+
+39 schedule tests passed on macOS. A keyboard fixture simulated two
+missed periods, inspected the saved workflow, moved between runs and
+returned to the original scroll position. Catch-up created exactly two
+queued tasks, with the first waiting on the second, and cleared the
+offer. Offscreen dark 740 × 620 and light 1130 × 1020 renders used
+sample prompts. This exercise did not involve a real sleep cycle or a
+live provider.

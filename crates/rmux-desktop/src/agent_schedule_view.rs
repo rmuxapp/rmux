@@ -34,6 +34,13 @@ const PRESETS: [(&str, &str); 3] = [
     ("Hourly", "0 * * * *"),
 ];
 impl Panel {
+    pub(super) fn active_scroll(&self) -> &ScrollHandle {
+        self.review_scroll.as_ref().unwrap_or_else(|| {
+            self.runs
+                .as_ref()
+                .map_or(&self.page_scroll, |run| &run.page)
+        })
+    }
     pub fn at(index: usize) -> Self {
         let panel = Self {
             index,
@@ -172,7 +179,7 @@ impl Root {
         let Some(s) = &mut t.tasks.schedules else {
             return false;
         };
-        if scroll_page(s.review_scroll.as_ref().unwrap_or(&s.page_scroll), key) {
+        if scroll_page(s.active_scroll(), key) {
             return true;
         }
         let board = &t.tasks.board;
@@ -359,18 +366,30 @@ impl Root {
             ),
             Op::CatchUp(s) | Op::DismissMissed(s) => {
                 let Some(at) = s.missed else { return };
+                let mut queue = format!(
+                    "Queue {} for manual launch using the saved prompts and dependencies. Other missed times stay skipped.",
+                    step_count(s)
+                );
+                if let Some(first) = starting_steps(s) {
+                    queue.push_str("\n\n");
+                    queue.push_str(&first);
+                }
                 let (verb, detail) = if matches!(&op, Op::CatchUp(_)) {
-                    (
-                        "Queue once",
-                        "Queue one copy for manual launch. Other missed times will not be replayed.",
-                    )
+                    ("Queue once", queue.as_str())
                 } else {
                     (
                         "Dismiss",
                         "Clear this catch-up option without queuing work. Run history and future dates stay unchanged.",
                     )
                 };
-                recovery_note = format!("{} · {}\n\n{detail}", time::display(&s.zone, at), s.zone);
+                let local = missed_local(s, at)
+                    .map(|date| format!("\n{date}"))
+                    .unwrap_or_default();
+                recovery_note = format!(
+                    "{} · {}{local}\n\n{detail}",
+                    time::display(&s.zone, at),
+                    s.zone
+                );
                 (verb, &s.flow.name, recovery_note.as_str())
             }
         };
@@ -435,23 +454,57 @@ fn can_resolve_missed(schedule: &tasks::schedules::Schedule, cx: &App) -> bool {
     schedule.on_host() && !schedule.needs_review && schedule.missed.is_some()
 }
 
+fn step_count(schedule: &tasks::schedules::Schedule) -> String {
+    match schedule.flow.steps.len() {
+        1 => "1 saved step".into(),
+        n => format!("{n} saved steps"),
+    }
+}
+fn starting_steps(schedule: &tasks::schedules::Schedule) -> Option<String> {
+    let steps = &schedule.flow.steps;
+    if steps.len() < 2 {
+        return None;
+    }
+    let mut roots = steps.iter().filter(|step| step.requires.is_empty());
+    let mut ready = roots
+        .by_ref()
+        .take(2)
+        .map(|step| format!("#{} {}", step.id, step.spec.workspace))
+        .collect::<Vec<_>>();
+    let remaining = roots.count();
+    if remaining > 0 {
+        ready.push(format!("+{remaining} more"));
+    }
+    Some(format!("Ready first · {}", ready.join(", ")))
+}
+fn missed_local(schedule: &tasks::schedules::Schedule, at: i64) -> Option<String> {
+    time::PreviewLabels::new(&schedule.expression, &schedule.zone)?.local_date(at)
+}
 fn missed_panel(schedule: &tasks::schedules::Schedule, at: i64, cx: &Cx) -> Div {
     let card = panel()
+        .p_4()
+        .gap_2()
         .child(
             row()
-                .child(badge("Missed run", color::warning()))
-                .child(muted(schedule.zone.clone())),
+                .child(badge("Missed run", color::warning()).mr_2())
+                .child(muted(schedule.zone.clone()))
+                .child(muted(step_count(schedule)).ml_auto()),
         )
-        .child(title(time::display(&schedule.zone, at)).text_base());
+        .child(title(time::display(&schedule.zone, at)).text_base())
+        .when_some(missed_local(schedule, at), |d, date| d.child(muted(date)));
     if !can_resolve_missed(schedule, cx) {
         return card.child(muted("Wait for automatic approval to end or revoke it in Schedules before resolving this run."));
     }
-    card.child(muted(
+    card.when_some(starting_steps(schedule), |d, first| {
+        d.child(div().text_sm().text_color(color::foreground()).child(first))
+    })
+    .child(muted(
         "Queue one copy for manual launch. Other missed times stay skipped.",
     ))
     .child(
         row()
-            .child(primary(action("c", "Catch up", cx)).py_1())
+            .mt_1()
+            .child(primary(action("c", "Catch up", cx)).py_1().mr_2())
             .child(action("d", "Dismiss", cx)),
     )
 }

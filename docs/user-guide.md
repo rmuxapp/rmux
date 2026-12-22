@@ -888,9 +888,16 @@ if **Check timing** appears after time-zone rules change.
 Use **R** to refresh and **Enter** on a schedule to jump to its latest
 remaining task. Each of up to 32 schedules keeps the last 24 events.
 When rmux misses a scheduled minute, the **Missed run** card shows the
-date, time and zone. In Schedules or on the matching Run history entry,
-press **C** to queue one copy for manual launch or **D** to dismiss the
-offer. Both actions ask for confirmation. Dismiss keeps the history and
+date, zone, local time when different and number of saved steps. For
+workflows, **Ready first** identifies steps without prerequisites, listing
+up to two names and a count of any others. Press **H** for Run history.
+Use **←→** to find the matching missed run and **Page Up/Down** to inspect
+the saved prompts, providers, checkouts and dependencies. **Esc** returns
+to your previous position in Schedules.
+
+In Schedules or on the matching Run history entry, press **C** to
+queue one copy for manual launch or **D** to dismiss the offer.
+Both actions ask for confirmation. Dismiss keeps the history and
 future dates unchanged. Only one catch-up is available per schedule.
 After several missed times, rmux records the first missed minute it
 observes and skips the backlog. A later missed period replaces the offer.

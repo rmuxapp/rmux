@@ -7,6 +7,7 @@ pub(super) struct Cursor {
     pub(super) event: usize,
     step: usize,
     scroll: ScrollHandle,
+    pub(super) page: ScrollHandle,
 }
 impl Cursor {
     fn at(event: usize, step: usize) -> Self {
@@ -107,11 +108,15 @@ impl Root {
                 *c = Cursor::at(event, 0);
             }
             "up" | "down" if first(event).is_some() => {
+                let old = c.step;
                 c.step = if key == "up" {
                     c.step.saturating_sub(1)
                 } else {
                     (c.step + 1).min(current.flow.steps.len() - 1)
                 };
+                if old != c.step {
+                    c.page.set_offset(Default::default());
+                }
                 c.scroll.scroll_to_item(c.step);
             }
             "enter" | "j" | "v" | "g" => {
@@ -191,7 +196,9 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
             }),
     );
     if recover {
-        return body.child(missed_panel(current, event.at, cx));
+        return body
+            .child(missed_panel(current, event.at, cx))
+            .child(steps(&current.flow, &[]).debug_selector(|| "missed-run-steps".into()));
     }
     if first(event).is_none() {
         let note = match event.outcome {
@@ -235,6 +242,9 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
                     .as_mut()
                     .and_then(|s| s.runs.as_mut())
                 {
+                    if cursor.step != i {
+                        cursor.page.set_offset(Default::default());
+                    }
                     cursor.step = i;
                     cx.notify();
                 }
