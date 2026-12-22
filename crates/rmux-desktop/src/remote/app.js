@@ -87,6 +87,7 @@ function checkStatus() {
     if (!snapshot || !statusExpired(snapshot)) {
         // A short sleep can expire an individual action while the status
         // snapshot is still fresh. Check before every action and on each tick.
+        if (!el("comparison").hidden) updateCode(session);
         if (offer?.id) {
             const left = timeLeft(offer.until);
             if (left <= 0) showOffer({state: "checking"});
@@ -401,6 +402,27 @@ function connection(label, state = "waiting") {
     if (session) badge.dataset.state = state;
     else delete badge.dataset.state;
 }
+function clearCode() {
+    el("comparison").hidden = el("code").hidden = true;
+    el("code").textContent = el("codeTime").textContent = "";
+}
+function updateCode(peer) {
+    const remaining = timeLeft(peer.pending);
+    if (remaining <= 0) {
+        // The host may already have approved the request. Wait for status
+        // without showing an expired code or assuming the grant succeeded.
+        clearCode();
+        connection("Checking approval");
+        el("status").textContent = "Waiting for the host to confirm access…";
+        return;
+    }
+    connection("Awaiting approval");
+    const hint = "Compare this code in Agents → Devices on your computer.";
+    if (el("status").textContent !== hint) el("status").textContent = hint;
+    if (el("code").textContent !== peer.code) el("code").textContent = peer.code;
+    countdown("codeTime", remaining);
+    el("comparison").hidden = el("code").hidden = false;
+}
 function clearView(message) {
     clearInterval(freshnessTimer);
     freshnessTimer = snapshot = undefined;
@@ -411,8 +433,7 @@ function clearView(message) {
     el("agents").replaceChildren();
     el("filters").hidden = el("caughtUp").hidden = true;
     el("total").textContent = el("attentionCount").textContent = "";
-    el("code").hidden = true;
-    el("code").textContent = "";
+    clearCode();
 }
 function reset(message) {
     clearTimeout(timer);
@@ -425,7 +446,7 @@ function reset(message) {
     connection("Devices");
     document.title = "rmux · Agents";
     el("host").textContent = el("device").textContent = "";
-    el("identity").hidden = el("retry").hidden = true;
+    el("deviceLabel").hidden = el("identity").hidden = el("retry").hidden = true;
     el("invite").hidden = !tail;
     el("pairing").hidden = tail;
     el("leave").hidden = true;
@@ -470,8 +491,7 @@ el("attention").onclick = () => filterAgents(true);
 
 function render(reports) {
     connection("Connected", "online");
-    el("code").hidden = true;
-    el("code").textContent = "";
+    clearCode();
     const list = el("agents");
     for (const [index, r] of reports.entries()) {
         const label = "Workspace " + r.workspace + " · Tab " + r.tab + " · Pane " + r.pane;
@@ -509,25 +529,29 @@ async function poll(peer) {
         const version = offerVersion, replyAtRequest = replyVersion;
         const result = await request("/status", peer.key);
         if (peer !== session || document.hidden) return;
-        if (result.status === 401) return reset("Access ended. Pair again on your computer.");
+        if (result.status === 401) return reset(peer.approved || tail
+            ? "Access ended. Pair again on your computer."
+            : "Request declined or expired. Start a new pairing in Agents → Devices.");
         if (!checkStatus()) return;
         if (statusExpired(start)) throw Error();
+        if (result.status !== 200 && result.status !== 202) throw Error();
+        const data = await result.json();
+        if (peer !== session || document.hidden || !checkStatus()) return;
+        if (statusExpired(start)) throw Error();
+        if (peer.host !== data.host) return reset("Host changed. Pair again.");
         if (result.status === 202) {
-            connection("Awaiting approval");
-            clearView("Compare this code with Agents → Devices before approving.");
-            el("code").textContent = peer.code;
-            el("code").hidden = false;
+            if (peer.approved || tail || !Number.isSafeInteger(data.pendingMs) ||
+                data.pendingMs < 0 || data.pendingMs > 120000) throw Error();
+            peer.pending = deadline(start, data.pendingMs, peer.pending);
+            updateCode(peer);
             trackStatus(start);
         } else {
-            if (result.status !== 200) throw Error();
-            const data = await result.json();
-            if (peer !== session || document.hidden) return;
-            if (!checkStatus()) return;
-            if (statusExpired(start)) throw Error();
-            if (peer.host !== data.host) return reset("Host changed. Pair again.");
+            peer.pending = undefined;
             peer.approved = true;
             if (!trackAccess(peer, start, data.accessMs)) return;
             trackStatus(start);
+            el("device").textContent = peer.code;
+            el("deviceLabel").hidden = false;
             render(data.reports);
             if (!submitting && version === offerVersion) showOffer(data.dispatch, start);
             showAlerts(data.alerts);
@@ -562,7 +586,6 @@ async function pair(secret) {
         if (!trackAccess(session, start, session.hostMs)) return;
         document.title = "rmux · " + session.host;
         el("host").textContent = session.host;
-        el("device").textContent = session.code;
         el("identity").hidden = false;
         connection("Connecting");
         el("pairing").hidden = true;

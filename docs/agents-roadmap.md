@@ -1783,3 +1783,26 @@ requeued after shutdown. Offscreen renders covered 1020 × 720 dark and
 successful turn, resume with context and a rejected request using installed
 Claude Code and Codex clients in disposable profiles against a local server.
 This does not test live account policy or network failures.
+
+### Phase 4 · SSH pairing during a disconnect
+
+The waiting tab now gets the host ID and remaining invitation time from
+each pending status response. It charges the request time to the countdown
+and keeps the earlier deadline across reconnects. It hides the code when
+offline, hidden or out of time. Only confirmed approval displays the device
+ID and agent list. The desktop hides Review access and its A shortcut
+after ten seconds without a check-in. N still rejects the request. Approval
+continues to check the code, host, deadline and device presence.
+
+23 focused checks passed, including a two-listener headless Chrome test
+with a disposable profile. The 390 × 740 dark and 320 × 740 light tabs
+covered a reconnect without extra time and local countdown expiry before
+approval arrived. A separate host test paired 95 seconds into an invitation,
+reconnected with 15 seconds left and rejected approval at expiry. Four
+desktop checks passed after the keyboard guide and timer polish. These
+fixtures used one computer and loopback. Physical phone, SSH forwarding
+and separate-machine behavior remain unverified.
+
+The macOS development build passed. Offscreen GPUI renders covered the
+870 × 790 offline view and the 1150 × 760 connected request. The desktop
+and mobile screenshots use separate invitations.

@@ -395,6 +395,15 @@ loopback port for this window.
    review and approve matching codes. Press **N** to reject unexpected
    requests. Anyone able to reach the port can request pairing.
 
+Both screens count down the same two-minute invitation. The timer starts
+when you open pairing on the computer. While waiting for approval, the
+phone hides the code if you switch tabs or lose contact. The desktop
+pauses **Review access** after ten seconds without a check-in. Reopen the
+tab and check the tunnel to continue. Reconnecting keeps the original
+deadline. If the request expires, start pairing again in **Devices** and
+check the port. If you already approved it, wait for the phone to confirm
+access before starting another request.
+
 **Both connection methods**
 
 Pairing shares status, progress, a generic provider label and numbered

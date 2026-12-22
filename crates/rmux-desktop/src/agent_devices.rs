@@ -433,7 +433,7 @@ impl Root {
                         host.revoke(&code)
                     }
                 }
-                "a" => {
+                "a" if info.pending_online => {
                     if let Some(code) = info.pending {
                         let Some(permit) = cx.global::<PromptGate>().acquire() else {
                             return;
@@ -526,6 +526,32 @@ impl Root {
         }
     }
 }
+pub(super) fn guide(host: Option<&Host>) -> &'static [(&'static str, &'static str)] {
+    let Some(host) = host else {
+        return if cfg!(unix) {
+            &[("T", "Tailscale"), ("P", "SSH"), ("Esc", "Back")]
+        } else {
+            &[("P", "SSH"), ("Esc", "Back")]
+        };
+    };
+    let info = host.info();
+    if info.pending.is_some() {
+        if info.pending_online {
+            return &[("A", "Review"), ("N", "Reject"), ("X", "Stop"), ("Esc", "Back")];
+        }
+        return &[("N", "Reject"), ("X", "Stop"), ("Esc", "Back")];
+    }
+    if info.devices.is_empty() && info.tail.is_none() && info.inviting {
+        return &[("P", "Restart timer"), ("X", "Stop"), ("Esc", "Back")];
+    }
+    &[
+        ("P", "Pair"),
+        ("↑↓", "Device"),
+        ("Delete", "Revoke"),
+        ("X", "Stop"),
+        ("Esc", "Back"),
+    ]
+}
 fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
     button(key, label, false, cx, move |r, w, cx| {
         r.device_key(key, w, cx)
@@ -585,6 +611,12 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
     };
     let info = host.info();
     let port = host.port;
+    let window_time = match info.minutes {
+        m if m < 60 => format!("{m} min"),
+        m if m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{}h {}m", m / 60, m % 60),
+    };
+    let countdown = format!("{}:{:02} left", info.seconds / 60, info.seconds % 60);
     let offered = info
         .devices
         .iter()
@@ -615,8 +647,7 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                 .child(action("x", "Stop sharing", cx).ml_auto()),
         )
         .child(muted(format!(
-            "This window · {} min remaining · Up to four devices",
-            info.minutes
+            "This window · {window_time} remaining · Up to four devices"
         )));
     if let Some(authority) = &info.tail {
         if authority.is_empty() {
@@ -635,7 +666,7 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
             div().flex().flex_col().gap_2().flex_1().min_w(px(210.))
             .child(title("Scan with your phone"))
             .child(muted("Connect to the same tailnet, then scan with your camera and open the private link. Keep the browser tab open."))
-            .child(div().text_sm().text_color(color::warning()).child(format!("One use · {}s left",info.seconds)))
+            .child(div().text_sm().text_color(color::warning()).child(format!("One use · {countdown}")))
             .child(muted("Anyone on your tailnet with this code can view status. Keep it private."))
             .child(row().child(action("p","Replace code",cx)))
         )));
@@ -643,10 +674,20 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
         body = body.child(
             panel()
                 .p_4()
-                .child(title("Compare codes"))
-                .child(muted(
-                    "Check this code on the device you are pairing. Reject unexpected requests.",
-                ))
+                .child(
+                    row()
+                        .child(title(if info.pending_online {
+                            "Compare codes"
+                        } else {
+                            "Device offline"
+                        }))
+                        .child(muted(countdown).font_family(FONT_FAMILY).ml_auto()),
+                )
+                .child(muted(if info.pending_online {
+                    "Check the host and code on your device. Reject unexpected requests."
+                } else {
+                    "Keep the pairing tab open and check the SSH tunnel. Review resumes when the device reconnects."
+                }))
                 .child(
                     div()
                         .font_family(FONT_FAMILY)
@@ -656,15 +697,20 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                 )
                 .child(
                     row()
-                        .child(primary(action("a", "Review access", cx)).py_1())
+                        .when(info.pending_online, |d| {
+                            d.child(primary(action("a", "Review access", cx)).py_1())
+                        })
                         .child(action("n", "Reject", cx)),
                 ),
         );
     } else if info.inviting {
-        body=body.child(panel().p_4().gap_3().child(title("Pair a device"))
+        body=body.child(panel().p_4().gap_3().child(
+            row().child(title("Pair a device"))
+                .child(muted(countdown).font_family(FONT_FAMILY).ml_auto())
+        )
             .child(muted("1. On the other device, forward this port through SSH to this computer. Keep both ends on loopback."))
             .child(div().font_family(FONT_FAMILY).text_sm().child(format!("ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} user@host")))
-            .child(muted("2. Open this address on that device and request access within two minutes."))
+            .child(muted("2. Open this address on that device and request access before the timer ends."))
             .child(div().font_family(FONT_FAMILY).text_color(color::accent()).child(format!("http://127.0.0.1:{port}")))
             .child(muted("3. Compare the codes before approving. Only use your own trusted devices.")));
     } else if info.devices.len() < 4 {
@@ -843,6 +889,33 @@ mod tests {
         cx.simulate_prompt_answer("Start pairing");
         cx.run_until_parked();
         cx.update(|_, cx| assert!(root.read(cx).remote.as_ref().unwrap().info().inviting));
+        let pending = |online, cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |r, cx| {
+                let host = r.remote.as_ref().unwrap();
+                host.pending_fixture(online);
+                let info = host.info();
+                assert_eq!(info.pending_online, online);
+                assert_eq!(super::guide(Some(host)).contains(&("A", "Review")), online);
+                assert!((1..=120).contains(&info.seconds));
+                cx.notify();
+                info.pending.unwrap()
+            })
+        };
+        let code = pending(false, cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        assert_eq!(pending(true, cx), code);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Allow");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let info = root.read(cx).remote.as_ref().unwrap().info();
+            assert_eq!(info.devices[0].0, code);
+            assert!(info.pending.is_none());
+        });
         cx.simulate_keystrokes("escape escape");
         cx.update(|_, cx| {
             assert!(root.read(cx).remote.is_some());

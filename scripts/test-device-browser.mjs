@@ -92,9 +92,30 @@ try {
         await until("!el('code').hidden && el('code').textContent.length === 8");
         assert(await evaluate("session.access.mono > performance.now() && el('access').hidden"));
         const code = await evaluate("el('code').textContent");
+        assert(await evaluate(`!el('comparison').hidden && el('deviceLabel').hidden &&
+            !el('device').textContent && el('codeTime').textContent.endsWith(' left') &&
+            timeLeft(session.pending) > 0 && timeLeft(session.pending) <= 120000`));
+        await capture(i ? "mobile-code-light" : "mobile-code-dark");
+        if (i === 0) {
+            await evaluate(`window.codeDeadline = session.pending.mono;
+                dispatchEvent(new Event("offline"))`);
+            assert(await evaluate(`el('comparison').hidden && !el('code').textContent &&
+                !el('device').textContent && !el('codeTime').textContent`));
+            await evaluate('dispatchEvent(new Event("online"))');
+            await until("!el('comparison').hidden");
+            assert.equal(await evaluate("el('code').textContent"), code);
+            assert(await evaluate("session.pending.mono <= codeDeadline"));
+        } else {
+            // The phone may stop showing the code before confirmation arrives.
+            await evaluate("session.pending.wall = Date.now() - 1; checkStatus()");
+            assert(await evaluate(`el("comparison").hidden && !el("code").textContent &&
+                el("connection").textContent === "Checking approval" && !session.approved`));
+        }
         writeFileSync(join(dir, "code-" + i), code);
         await until(online);
         assert(await evaluate("!el('access').hidden && el('access').textContent.includes('h ') && !el('access').classList.contains('soon')"));
+        assert(await evaluate(`!session.pending && !el("deviceLabel").hidden &&
+            el("comparison").hidden && !el("codeTime").textContent && !el("code").textContent`));
         hosts.push(await evaluate("el('host').textContent"));
         assert.match(hosts[i], /^[a-f0-9]{10}$/);
         assert.equal(await evaluate("el('device').textContent"), code);

@@ -64,6 +64,9 @@ struct Grant {
     last: DeviceTime,
 }
 impl Grant {
+    fn online(&self, now: DeviceTime) -> bool {
+        now.saturating_sub(self.last) < Duration::from_secs(10)
+    }
     fn matches(&self, key: &str) -> bool {
         self.key.as_bytes().ct_eq(key.as_bytes()).into()
     }
@@ -156,9 +159,7 @@ impl State {
     fn approve(&mut self, code: &str, now: DeviceTime) -> bool {
         self.prune(now);
         if self.devices.len() >= LIMIT
-            || !self.pending.as_ref().is_some_and(|p| {
-                p.code == code && now.saturating_sub(p.last) < Duration::from_secs(10)
-            })
+            || !self.pending.as_ref().is_some_and(|p| p.code == code && p.online(now))
         {
             return false;
         }
@@ -197,7 +198,14 @@ impl State {
             && p.matches(key)
         {
             p.last = now;
-            return (202, String::new());
+            return (
+                202,
+                serde_json::json!({
+                    "host": self.host,
+                    "pendingMs": p.expires.saturating_sub(now).as_millis()
+                })
+                .to_string(),
+            );
         }
         let Some(peer) = self.devices.iter_mut().find(|p| p.matches(key)) else {
             return (401, String::new());
@@ -238,6 +246,7 @@ pub struct Info {
     pub minutes: u64,
     pub inviting: bool,
     pub pending: Option<String>,
+    pub pending_online: bool,
     pub devices: Vec<(String, bool, Option<&'static str>)>,
 }
 impl Host {
@@ -319,6 +328,19 @@ impl Host {
         state.updated = now;
         true
     }
+    #[cfg(test)]
+    pub(crate) fn pending_fixture(&self, online: bool) {
+        let mut state = self.lock();
+        let now = device_time();
+        if state.pending.is_none() {
+            state.pair(now).unwrap();
+        }
+        state.pending.as_mut().unwrap().last = if online {
+            now
+        } else {
+            now.saturating_sub(Duration::from_secs(11))
+        };
+    }
     pub fn info(&self) -> Info {
         let mut state = self.lock();
         let now = device_time();
@@ -332,18 +354,20 @@ impl Host {
                 .and_then(|t| t.ticket.as_ref().map(|(_, qr)| qr.clone())),
             seconds: state
                 .invite
-                .map_or(0, |e| e.saturating_sub(now).as_secs() + 1),
+                .or_else(|| state.pending.as_ref().map(|p| p.expires))
+                .map_or(0, |e| e.saturating_sub(now).as_millis().div_ceil(1000) as u64),
             host: state.host.clone(),
             minutes: state.until.saturating_sub(now).as_secs().div_ceil(60),
             inviting: state.invite.is_some(),
             pending: state.pending.as_ref().map(|p| p.code.clone()),
+            pending_online: state.pending.as_ref().is_some_and(|p| p.online(now)),
             devices: state
                 .devices
                 .iter()
                 .map(|g| {
                     (
                         g.code.clone(),
-                        now.saturating_sub(g.last) < Duration::from_secs(10),
+                        g.online(now),
                         g.alerts.as_ref().map(push::Alerts::label),
                     )
                 })
@@ -643,6 +667,27 @@ mod tests {
         }
         assert_eq!(request(post("/disconnect", &key)), 204);
         assert_eq!(request(post("/status", &key)), 401);
+    }
+    #[test]
+    fn agent_remote_pending_deadline_survives_reconnect() -> Result<()> {
+        let now = device_time();
+        let mut state = State::fresh(now)?;
+        let start = now + Duration::from_secs(95);
+        state.pair(start)?;
+        let pending = state.pending.as_ref().unwrap();
+        let (key, code) = (pending.key.clone(), pending.code.clone());
+        let reconnect = start + Duration::from_secs(10);
+        assert!(!state.approve(&code, reconnect));
+        let (status, json) = state.status(&key, reconnect);
+        assert_eq!(status, 202);
+        let reply: serde_json::Value = serde_json::from_str(&json)?;
+        assert_eq!(reply, serde_json::json!({"host": state.host, "pendingMs": 15000}));
+        let last = now + INVITE - Duration::from_millis(250);
+        let reply: serde_json::Value = serde_json::from_str(&state.status(&key, last).1)?;
+        assert_eq!(reply["pendingMs"], 250);
+        assert!(!state.approve(&code, now + INVITE));
+        assert_eq!(state.status(&key, now + INVITE).0, 401);
+        Ok(())
     }
     #[test]
     fn agent_remote_elapsed_expiry_and_clock_failure() -> Result<()> {

@@ -1967,16 +1967,8 @@ impl Root {
                             ("Enter", "Open terminal"),
                             ("Esc", "Close feed"),
                         ]
-                    } else if t.page == Page::Devices && self.remote.is_none() && cfg!(unix) {
-                        &[("T", "Tailscale"), ("P", "SSH"), ("Esc", "Back")]
                     } else if t.page == Page::Devices {
-                        &[
-                            ("P", "Pair"),
-                            ("↑↓", "Device"),
-                            ("Delete", "Revoke"),
-                            ("X", "Stop"),
-                            ("Esc", "Back"),
-                        ]
+                        devices::guide(self.remote.as_ref())
                     } else if t.inbox() && t.bucket == 4 && t.scheduled.confirming() {
                         &[("↑↓", "Task"), ("Tab", "Filter"), ("Enter", "Confirm"), ("R", "Refresh"), ("Esc", "Back")]
                     } else if t.inbox() && t.bucket == 4 {

@@ -9,7 +9,7 @@
 <body><main>
 <header><strong>rmux</strong><span id="connection">Devices</span></header>
 <div id="identity" hidden>
-<span>Host <b id="host"></b></span><span>Device <b id="device"></b></span>
+<span>Host <b id="host"></b></span><span id="deviceLabel" hidden>Device <b id="device"></b></span>
 <span id="access" hidden></span>
 </div>
 <h1>Agents</h1>
@@ -22,7 +22,11 @@
 <section id="pairing">
 <p>Read-only access to current and future agent status in this window. Keep this tab open. Reloading requires pairing again.</p>
 <button id="pair">Request access</button></section>
-<output id="code" hidden></output>
+<section id="comparison" hidden aria-labelledby="compareTitle">
+<div class="row"><strong id="compareTitle">Pairing code</strong><small id="codeTime" role="timer"></small></div>
+<output id="code" aria-labelledby="compareTitle" hidden></output>
+<small>Approve only if the host and code match on both screens.</small>
+</section>
 <form id="invite" hidden>
 <label for="link">Paste a new invitation from Devices</label>
 <input id="link" type="password" required autocomplete="off" placeholder="Private link from QR code">
