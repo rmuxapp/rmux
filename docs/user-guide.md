@@ -955,10 +955,17 @@ to let rmux launch the next step. Each worktree starts from the commit
 shown during review. Dependencies control launch order. They do not
 transfer files, commits or conversation history.
 
+While a workflow is running, Schedules shows whether rmux is waiting for a
+result, your review, terminal closure or the scheduled terminal slot.
+**View active step** (**Enter**) opens the task holding up the workflow,
+even if another task appears later on the board. If the schedule changed
+since you opened it, press **R** to refresh first.
+
 The remaining approval expires at the next scheduled time or 24 hours
 after the start, whichever comes first. Press **A** on an approved schedule
 to revoke it. A failed, cancelled, retried or edited step ends automatic
-progression. Open **H** to find the remaining work and continue manually.
+progression. Reversing a dependency edit still requires a new review.
+Open **H** to find the remaining work and continue manually.
 Completed steps and their worktrees stay available.
 
 #### Approve scheduled launches
@@ -990,8 +997,10 @@ uses the same reviewed prompt, model and time limit. The approval ends
 after those dates. It never renews itself.
 
 Before the next time, approve the previous result in Tasks and close the
-terminal. A missed launch, overlap, failed or retried attempt, or changed
-target stops the remaining automatic launches. The schedule can still
+terminal. Keep the approved task on the board until the following launch
+starts. rmux checks it again after setting up the worktree. A missed launch,
+overlap, failed or retried attempt, or changed target stops the remaining
+automatic launches. The schedule can still
 queue tasks for manual launch. Check **H** for what happened.
 
 **A** revokes pending approval. Keep the approving window open and settings

@@ -873,3 +873,21 @@ keyboard and mouse navigation past an unrelated queued prerequisite, a
 blocked delete, requeue, continued approval gating and returning two steps.
 Offscreen GPUI renders used sample tasks at 1280 × 880 dark and 760 × 820
 light. These checks did not exercise live providers or native accessibility.
+
+### Phase 5 follow-up — workflow progress and recurring launch checks
+
+Schedules distinguishes waiting for a result, review, terminal closure and
+the scheduled terminal slot. Enter opens the exact pending step from a
+matching schedule snapshot. The panel shows the workflow deadline and
+separates the previous auto-start outcome from the next run's controls.
+Recurring single-task approvals recheck the previous approved attempt
+under the board lock after checkout and before creating the terminal.
+
+Nine focused checks and the desktop development build passed. One test
+removed the prior result during checkout, retained the worktree and verified
+setup failed before the test provider started. Another opened the earlier
+of two tasks for review and removed and restored a prerequisite. The changed
+revision ended automatic progression without creating the second worktree.
+Offscreen GPUI captures at 1280 × 880 dark and 760 × 820 light used a
+temporary Git repository, simulated time and a local test provider.
+Physical sleep and live provider behavior remain unverified.

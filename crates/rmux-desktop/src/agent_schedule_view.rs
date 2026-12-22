@@ -267,6 +267,22 @@ impl Root {
                 self.confirm_schedule(op, w, cx)
             }
             "enter" if current.is_some() => {
+                #[cfg(unix)]
+                if launch::outdated(current.unwrap(), cx) {
+                    t.message = "Refresh before opening the active task.".into();
+                    return true;
+                }
+                #[cfg(unix)]
+                if let Some(task) = launch::pending_task(current.unwrap(), cx) {
+                    let Some(path) = tasks::path(cx) else {
+                        return false;
+                    };
+                    t.task_return = Some(ReturnTo::task(path, task));
+                    t.tasks.trail.clear();
+                    t.tasks.schedules = None;
+                    self.task_request(None, w, cx);
+                    return true;
+                }
                 let id = current.unwrap().id;
                 if let Some(pos) = board
                     .items
@@ -695,6 +711,14 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         );
     }
     let current = &board.schedules[s.index];
+    #[cfg(unix)]
+    let outdated = launch::outdated(current, cx);
+    #[cfg(not(unix))]
+    let outdated = false;
+    #[cfg(unix)]
+    let pending = launch::pending_task(current, cx);
+    #[cfg(not(unix))]
+    let pending: Option<u64> = None;
     let mut detail = div()
         .flex()
         .flex_col()
@@ -737,11 +761,23 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                     |r| r.child(action("c", "Catch up", cx)),
                 )
                 .when(
-                    board
-                        .items
-                        .iter()
-                        .any(|item| item.schedule == Some(current.id)),
-                    |r| r.child(action("enter", "View task", cx)),
+                    pending.is_some()
+                        || !outdated
+                            && board
+                                .items
+                                .iter()
+                                .any(|item| item.schedule == Some(current.id)),
+                    |r| {
+                        r.child(action(
+                            "enter",
+                            if pending.is_some() {
+                                "View active step"
+                            } else {
+                                "View task"
+                            },
+                            cx,
+                        ))
+                    },
                 )
                 .child(action("delete", "Delete", cx)),
         );
@@ -760,10 +796,6 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     {
         detail = launch::controls(detail, current, cx);
     }
-    #[cfg(unix)]
-    let outdated = launch::outdated(current, cx);
-    #[cfg(not(unix))]
-    let outdated = false;
     if current.needs_review {
         detail = detail.child(muted("The saved time no longer matches the time zone. Delete and recreate this schedule to review new dates.").text_color(color::warning()));
     } else if !outdated

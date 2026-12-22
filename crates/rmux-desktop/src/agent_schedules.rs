@@ -385,6 +385,16 @@ fn checked_occurrence(board: &Board, expected: &Schedule) -> Result<(Schedule, V
     Ok((reviewed, items))
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowGate {
+    Result(u64),
+    Review(u64),
+    Terminal(u64),
+    Slot,
+    Ready,
+}
+
 // Retain the exact launched attempts in memory. A retry, removed task,
 // modified prompt or dependency edit invalidates the rest of the chain.
 #[cfg(unix)]
@@ -393,7 +403,7 @@ fn check_steps(
     board: &Board,
     items: &[super::Item],
     prior: &[(usize, super::Item)],
-) -> Result<bool> {
+) -> Result<WorkflowGate> {
     for (index, running) in prior {
         ensure!(
             items
@@ -402,13 +412,15 @@ fn check_steps(
             "Workflow occurrence changed. Review the remaining tasks."
         );
     }
-    let mut ready = true;
+    let mut gate = WorkflowGate::Ready;
     for queued in items {
         let current = board.get(queued.id).context("Workflow task removed.")?;
         if let Some((_, running)) = prior.iter().find(|(_, r)| r.id == queued.id) {
             let done = approved_result(running).context("Unknown workflow attempt.")?;
             if current == &done {
-                ready &= run_lock(path, current.id).is_ok();
+                if run_lock(path, current.id).is_err() {
+                    gate = WorkflowGate::Terminal(current.id);
+                }
             } else {
                 let mut submitted = running.clone();
                 submitted.phase = Phase::Review;
@@ -417,30 +429,38 @@ fn check_steps(
                     current == running || current == &submitted,
                     "A previous step failed, was cancelled or changed. Launch manually."
                 );
-                ready = false;
+                gate = if current == running {
+                    WorkflowGate::Result(current.id)
+                } else {
+                    WorkflowGate::Review(current.id)
+                };
             }
         } else {
             ensure!(current == queued, "A queued task changed. Launch manually.");
         }
     }
-    Ok(ready)
+    Ok(gate)
 }
 
 #[cfg(unix)]
-pub fn workflow_ready(
+pub fn workflow_gate(
     path: &Path,
     expected: &Schedule,
     prior: &[(usize, super::Item)],
     now: i64,
-) -> Result<bool> {
+) -> Result<WorkflowGate> {
     ensure!(
         now >= expected.next.context("Schedule finished")? && now < workflow_deadline(expected)?,
         "Workflow approval expired. Launch remaining tasks manually."
     );
     let board = load(path)?;
     let (_, items) = checked_occurrence(&board, expected)?;
-    Ok(check_steps(path, &board, &items, prior)?
-        && Lease::acquire(path.with_extension("scheduled-slot")).is_ok())
+    let gate = check_steps(path, &board, &items, prior)?;
+    if gate == WorkflowGate::Ready && Lease::acquire(path.with_extension("scheduled-slot")).is_err()
+    {
+        return Ok(WorkflowGate::Slot);
+    }
+    Ok(gate)
 }
 
 /// A window may authorize one imminent occurrence. No authority is stored
@@ -471,7 +491,7 @@ pub fn claim_next(
     let mut board = load(path)?;
     let (reviewed, items) = checked_occurrence(&board, expected)?;
     ensure!(
-        check_steps(path, &board, &items, prior)?,
+        check_steps(path, &board, &items, prior)? == WorkflowGate::Ready,
         "Waiting for previous approval and terminal exit."
     );
     if let Some(done) = previous {
@@ -485,11 +505,13 @@ pub fn claim_next(
     }
     let item = items.get(step).context("Missing step")?.clone();
     ensure!(board.ready(&item), "Waiting for prerequisites.");
-    // Keep the rest of the occurrence pinned through worktree creation.
+    // Recheck every dependency of this approval at the final spawn boundary,
+    // including the preceding occurrence of a recurring single-task launch.
     let siblings = items
         .iter()
         .filter(|i| i.id != item.id)
-        .map(|i| board.get(i.id).cloned().context("Missing workflow step"))
+        .chain(previous)
+        .map(|i| board.get(i.id).cloned().context("Missing approved task"))
         .collect::<Result<Vec<_>>>()?;
     let mut spec = item.spec.clone();
     if !spec.isolated {

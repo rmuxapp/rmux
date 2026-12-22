@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tasks::schedules::{self as scheduler, Schedule};
+use tasks::schedules::{self as scheduler, Schedule, WorkflowGate};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Runtime {
@@ -291,7 +291,8 @@ struct Approval {
     id: u64,
     steps: Vec<ApprovedStep>,
     expected: Option<Schedule>,
-    workflow: bool,
+    deadline: Option<i64>,
+    gate: Option<WorkflowGate>,
     at: i64,
     dates: Vec<i64>,
     remaining: usize,
@@ -319,6 +320,33 @@ pub(super) fn approved_dates<'a>(current: &Schedule, cx: &'a App) -> &'a [i64] {
         .filter(|a| a.expected.as_ref() == Some(current))
         .map_or(&[], |a| a.dates.as_slice())
 }
+pub(super) fn pending_task(current: &Schedule, cx: &App) -> Option<u64> {
+    let approval = approval_for(current, cx)?;
+    if approval.expected.as_ref() != Some(current) {
+        return None;
+    }
+    match approval.gate? {
+        WorkflowGate::Result(id) | WorkflowGate::Review(id) | WorkflowGate::Terminal(id) => {
+            Some(id)
+        }
+        _ => None,
+    }
+}
+
+fn gate_message(gate: WorkflowGate) -> String {
+    match gate {
+        WorkflowGate::Result(id) => format!("Waiting for task #{id} to report a result."),
+        WorkflowGate::Review(id) => {
+            format!("Review task #{id} in Tasks and approve it to continue.")
+        }
+        WorkflowGate::Terminal(id) => {
+            format!("Task #{id} approved. Close its terminal to continue.")
+        }
+        WorkflowGate::Slot => "Waiting for the scheduled terminal slot to become available.".into(),
+        WorkflowGate::Ready => "Checking the next launch…".into(),
+    }
+}
+
 pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
     let status = cx
         .try_global::<Approval>()
@@ -341,7 +369,7 @@ pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
                 .child(
                     row()
                         .child(badge(
-                            if a.workflow {
+                            if a.deadline.is_some() {
                                 format!(
                                     "Workflow · {} {} remaining",
                                     a.remaining,
@@ -356,18 +384,54 @@ pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
                         ))
                         .child(action("a", "Revoke", cx).ml_auto()),
                 )
-                .child(muted(time::display(&current.zone, a.at)))
-                .child(muted(a.note.clone())),
+                .when_some(a.gate, |d, gate| {
+                    d.child(
+                        title(gate_message(gate))
+                            .text_base()
+                            .debug_selector(|| "workflow-gate".into()),
+                    )
+                })
+                .child(muted(a.note.clone()))
+                .when(a.gate.is_none(), |d| {
+                    d.child(muted(format!(
+                        "Start · {} · {}",
+                        time::display(&current.zone, a.at),
+                        current.zone
+                    )))
+                })
+                .when_some(a.deadline, |d, deadline| {
+                    d.child(muted(format!(
+                        "Launch by · {} · {}",
+                        time::display(&current.zone, deadline),
+                        current.zone
+                    )))
+                }),
         );
     }
     if let Some(a) = status {
-        detail = detail.child(muted(a.note.clone()));
+        detail = detail.child(
+            panel()
+                .child(
+                    row()
+                        .child(title("Auto-start").text_base())
+                        .child(muted(time::display(&current.zone, a.at))),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(color::foreground())
+                        .child(a.note.clone()),
+                ),
+        );
     }
     if current.on_host()
         && !current.paused
         && !current.needs_review
         && current.next.is_some_and(|at| at > time::now())
     {
+        if status.is_some() {
+            detail = detail.child(title("Next run").text_base());
+        }
         detail = detail.child(if current.flow.steps.len() > 1 {
             row()
                 .child(action("a", "First step", cx))
@@ -547,6 +611,7 @@ fn finish(cx: &mut App, flag: &Arc<AtomicBool>, note: String) {
         a.steps.clear();
         a.dates.clear();
         a.expected = None;
+        a.gate = None;
         cx.refresh_windows();
     }
 }
@@ -848,7 +913,8 @@ impl Root {
             id: review.schedule.id,
             steps: review.approved_targets(&models),
             expected: Some(review.schedule.clone()),
-            workflow: review.deadline.is_some(),
+            deadline: review.deadline,
+            gate: None,
             at,
             dates: std::iter::once(at)
                 .chain(
@@ -905,14 +971,21 @@ impl Root {
                         let review = review.clone();
                         let current = now();
                         async move {
-                            scheduler::workflow_ready(&path, &review.schedule, &review.prior, current)
+                            scheduler::workflow_gate(&path, &review.schedule, &review.prior, current)
                         }
                     };
                     match cx.background_executor().spawn(check).await {
-                        Ok(true) => {},
-                        Ok(false) => {
-                            cx.background_executor().timer(Duration::from_secs(5)).await;
-                            continue;
+                        Ok(gate) => {
+                            let _ = cx.update(|_, cx| {
+                                if active(cx).is_some_and(|a| Arc::ptr_eq(&a.valid, &valid) && a.gate != Some(gate)) {
+                                    cx.global_mut::<Approval>().gate = Some(gate);
+                                    cx.refresh_windows();
+                                }
+                            });
+                            if gate != WorkflowGate::Ready {
+                                cx.background_executor().timer(Duration::from_secs(5)).await;
+                                continue;
+                            }
                         }
                         Err(e) => {
                             let _ = cx.update(|_, cx| finish(cx, &valid, format!("Workflow stopped. {e}")));
@@ -977,8 +1050,9 @@ impl Root {
                                         a.remaining = next.remaining();
                                         a.steps = next.approved_targets(&models);
                                         a.expected = Some(next.queued.as_ref().unwrap_or(&next.schedule).clone());
-                                        if a.workflow {
-                                            a.note = format!("Approve task #{id} and close its terminal to start {}.", next.spec().workspace);
+                                        if a.deadline.is_some() {
+                                            a.gate = Some(WorkflowGate::Result(id));
+                                            a.note = format!("Next · {} · {} min limit", next.spec().workspace, next.minutes);
                                         }
                                         cx.refresh_windows();
                                         return Some(next);
@@ -1338,6 +1412,7 @@ exec /bin/cat
             .unwrap()
         };
         let first = terminal(cx, "Prepare");
+        cx.update(|cx| assert_eq!(active(cx).unwrap().gate, Some(WorkflowGate::Result(4))));
         let snapshot = tasks::load(&path).unwrap().schedules[0].clone();
         cx.update(|cx| {
             let plans = approved_steps(&snapshot, cx);
@@ -1347,6 +1422,9 @@ exec /bin/cat
         });
         let item = tasks::load(&path).unwrap().get(4).unwrap().clone();
         let b = tasks::change(&path, Change::Edit(item, Action::Submit)).unwrap();
+        cx.background_executor.advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(active(cx).unwrap().gate, Some(WorkflowGate::Review(4))));
         tasks::change(
             &path,
             Change::Edit(b.get(4).unwrap().clone(), Action::Approve),
@@ -1359,6 +1437,7 @@ exec /bin/cat
             tasks::load(&path).unwrap().get(3).unwrap().phase,
             Phase::Queued
         );
+        cx.update(|cx| assert_eq!(active(cx).unwrap().gate, Some(WorkflowGate::Terminal(4))));
         first.request().unwrap();
         for _ in 0..200 {
             cx.run_until_parked();
@@ -1393,6 +1472,117 @@ exec /bin/cat
     }
 
     #[gpui::test]
+    fn agent_schedule_workflow_inspect_and_edit_pending_step(cx: &mut gpui::TestAppContext) {
+        use crate::window_view::agent_ui_tests::pane;
+        let (_dir, path, old) = fixture(cx).unwrap();
+        let b = tasks::change(&path, Change::Schedule(Box::new(Op::Remove(old.clone())))).unwrap();
+        let mut spec = b.get(1).unwrap().spec.clone();
+        spec.workspace = "Release notes".into();
+        spec.task = "Summarize the verified checkout changes.".into();
+        let b = tasks::change(&path, Change::Add(spec)).unwrap();
+        let b = tasks::change(
+            &path,
+            Change::Edit(b.get(2).unwrap().clone(), Action::Toggle(1)),
+        )
+        .unwrap();
+        let source = Source::Task(2);
+        let at = old.next.unwrap();
+        let b = tasks::change(
+            &path,
+            Change::Schedule(Box::new(Op::Create {
+                flow: source.snapshot(&b).unwrap(),
+                source,
+                expression: old.expression,
+                zone: old.zone,
+                first: at,
+            })),
+        )
+        .unwrap();
+        let old_snapshot = b.schedules[0].clone();
+        let review = Review::build(b.schedules[0].clone(), fake)
+            .unwrap()
+            .plan_chain(fake)
+            .unwrap();
+        let last_tree = review.approved_targets(&[String::new(), String::new()])[1]
+            .destination
+            .clone();
+        let h = cx.add_window(workspace);
+        h.update(cx, |r, w, cx| {
+            r.arm_next(
+                review,
+                vec![String::new(); 2],
+                path.clone(),
+                w,
+                cx,
+                fake,
+                move || at,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let terminal = h
+            .update(cx, |r, _, cx| {
+                let i = r
+                    .workspace_state
+                    .entries
+                    .iter()
+                    .position(|e| e.name == "Review")
+                    .unwrap();
+                pane(r, i, cx).read(cx).session.shutdown_handle()
+            })
+            .unwrap();
+        let b = tasks::load(&path).unwrap();
+        let task = b.get(3).unwrap();
+        assert_eq!(task.phase, Phase::Running);
+        tasks::change(&path, Change::Edit(task.clone(), Action::Submit)).unwrap();
+        cx.background_executor.advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l");
+        cx.update(|cx| {
+            assert_eq!(active(cx).unwrap().gate, Some(WorkflowGate::Review(3)));
+            assert_eq!(pending_task(&b.schedules[0], cx), Some(3));
+            assert_eq!(pending_task(&old_snapshot, cx), None);
+        });
+        keys(cx, "enter");
+        h.update(cx, |r, _, _| {
+            let state = &r.tool().tasks;
+            assert!(state.schedules.is_none());
+            assert_eq!(state.board.items[state.selected].id, 3);
+            assert_eq!(state.board.items[state.selected].phase, Phase::Review);
+        })
+        .unwrap();
+
+        // Even restoring the original prerequisite leaves a changed revision.
+        let b = tasks::change(
+            &path,
+            Change::Edit(b.get(4).unwrap().clone(), Action::Toggle(3)),
+        )
+        .unwrap();
+        tasks::change(
+            &path,
+            Change::Edit(b.get(4).unwrap().clone(), Action::Toggle(3)),
+        )
+        .unwrap();
+        cx.background_executor.advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(active(cx).is_none());
+            assert!(cx.global::<Approval>().note.contains("queued task changed"));
+        });
+        assert!(!last_tree.exists());
+        assert_eq!(
+            tasks::load(&path).unwrap().get(4).unwrap().phase,
+            Phase::Queued
+        );
+        terminal.request().unwrap();
+    }
+
+    #[gpui::test]
     fn agent_schedule_workflow_reverse_order_and_gates(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
         let at = schedule.next.unwrap();
@@ -1421,12 +1611,12 @@ exec /bin/cat
         let (launch, next) = start(&review, at, true).unwrap();
         let next = next.unwrap();
         assert_eq!(next.step, 0);
-        let ready = || scheduler::workflow_ready(&path, &schedule, &next.prior, at + 120).unwrap();
-        assert!(!ready());
+        let gate = || scheduler::workflow_gate(&path, &schedule, &next.prior, at + 120).unwrap();
+        assert_eq!(gate(), WorkflowGate::Result(4));
         let run = launch.run.as_ref().unwrap();
         assert_eq!(run.item.id, 4);
         run.report(Action::Submit).unwrap();
-        assert!(!ready());
+        assert_eq!(gate(), WorkflowGate::Review(4));
         let shutdown = launch.first.session.shutdown_handle();
         shutdown.request().unwrap();
         for _ in 0..200 {
@@ -1441,11 +1631,11 @@ exec /bin/cat
         cx.run_until_parked();
         cx.background_executor.advance_clock(Duration::from_secs(3));
         cx.run_until_parked();
-        assert!(!ready());
+        assert_eq!(gate(), WorkflowGate::Review(4));
         assert!(start(&next, at + 120, true).is_err());
         let item = tasks::load(&path).unwrap().get(4).unwrap().clone();
         tasks::change(&path, Change::Edit(item, Action::Approve)).unwrap();
-        assert!(ready());
+        assert_eq!(gate(), WorkflowGate::Ready);
         assert!(start(&next, at + 120, false).is_err());
         assert!(start(&next, next.deadline.unwrap(), true).is_err());
         let mut stale = next.clone();
@@ -1586,6 +1776,60 @@ exec /bin/cat
         assert_eq!(b.schedules[0].history.len(), 3);
         assert!(b.schedules[0].next.is_some());
         assert_eq!(b.items.iter().filter(|i| i.phase == Phase::Done).count(), 3);
+    }
+
+    #[gpui::test]
+    fn agent_schedule_recurring_deletion_during_checkout_stops_launch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        fn delete_result(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
+            if tree.path.exists() {
+                let file = spec
+                    .directory
+                    .parent()
+                    .unwrap()
+                    .join("config.agents.tasks.json");
+                let previous = tasks::load(&file)?.get(2).unwrap().clone();
+                tasks::change(&file, Change::Edit(previous, Action::Delete))?;
+            }
+            fake(spec, tree)
+        }
+
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let mut review = Review::build(schedule.clone(), fake).unwrap();
+        review.repeat = true;
+        scheduler::ensure_queued(&path, schedule.next.unwrap(), || true).unwrap();
+        let board = tasks::load(&path).unwrap();
+        let task = board.get(2).unwrap();
+        let run = tasks::Run::start(&path, task.clone(), task.spec.clone()).unwrap();
+        let next = review
+            .following(board.schedules[0].clone(), &run.item)
+            .unwrap();
+        run.report(Action::Submit).unwrap();
+        drop(run);
+        let item = tasks::load(&path).unwrap().get(2).unwrap().clone();
+        tasks::change(&path, Change::Edit(item, Action::Approve)).unwrap();
+        let result = next.launch(
+            &path,
+            "",
+            LaunchSettings {
+                scroll: 4096,
+                colors: [None; 3],
+                palette: None,
+            },
+            delete_result,
+            &AtomicBool::new(true),
+            cx.background_executor.clone(),
+            || next.schedule.next.unwrap(),
+        );
+        assert!(result.is_err());
+        let board = tasks::load(&path).unwrap();
+        assert!(board.get(2).is_none());
+        let stopped = board.get(3).unwrap();
+        assert_eq!(stopped.phase, Phase::Failed);
+        assert_eq!(stopped.stop_reason(), Some(tasks::ScheduledStop::Setup));
+        assert!(next.tree.path.is_dir());
+        assert!(!next.tree.path.join("received").exists());
     }
 
     #[gpui::test]
