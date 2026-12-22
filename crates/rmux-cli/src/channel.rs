@@ -153,11 +153,11 @@ fn exchange(
 }
 
 #[cfg(unix)]
-pub fn run(args: &[OsString]) -> Result<i32, String> {
+fn send(request: serde_json::Value) -> Result<serde_json::Value, String> {
     let socket = std::env::var_os(rmux_protocol::TEAM_SOCKET)
         .ok_or("No local team channel for this process.")?;
     let grant = std::env::var(rmux_protocol::TEAM_GRANT).map_err(|_| "No team access.")?;
-    let request = operation(args, std::io::stdin().lock())?;
+
     let stream = connect(std::path::Path::new(&socket), &grant).map_err(|error| {
         if error.kind() == std::io::ErrorKind::PermissionDenied {
             "Team socket access denied. Nothing sent. Check provider permissions with the user."
@@ -168,6 +168,16 @@ pub fn run(args: &[OsString]) -> Result<i32, String> {
     let response = exchange(stream, &grant, request).map_err(
         |_| "Channel unavailable or closed. Delivery is unknown. The request was not retried.",
     )?;
+    Ok(response)
+}
+
+#[cfg(unix)]
+#[path = "team_mcp.rs"]
+pub mod mcp;
+
+#[cfg(unix)]
+pub fn run(args: &[OsString]) -> Result<i32, String> {
+    let response = send(operation(args, std::io::stdin().lock())?)?;
     println!("{response}");
     Ok(if response.get("error").is_some() {
         1

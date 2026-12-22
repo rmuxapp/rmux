@@ -1377,11 +1377,19 @@ check the terminal and Git state before marking a task failed or trying again.
 ### Share updates through a team channel
 
 Messaging starts off for each team. On macOS and Linux, press **C** in
-team review to enable it. Check the instructions that rmux will append
+team review to enable it. Press **I** to inspect the instructions rmux will append
 to each launch prompt. Confirming the launch gives the selected agents
 and child processes that inherit their environment access to a shared
 local channel. Shell splits receive no grant. Use this with trusted teams
 and keep credentials out of messages.
+
+For Codex, enabling the channel adds four local tools for that launch
+through the `rmux_team` MCP server. Review any tool requests in the
+Codex terminal. The tools read, post, reply and wait in this team's room.
+rmux leaves shell sandbox settings and saved Codex configuration alone.
+Claude Code uses the channel commands through its shell. Both providers
+can receive shared messages as model context. Only include information
+you are comfortable sharing with every provider in the team.
 
 Press **C** in Tasks to inspect a channel. Press **C** again to cycle
 through active channels. Posts show the task number of the launch whose

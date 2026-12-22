@@ -9,6 +9,7 @@ pub(super) struct Team {
     pub selected: BTreeSet<u64>,
     pub review: Vec<Member>,
     pub messaging: bool,
+    pub instructions: bool,
     pub usage: bool,
 }
 
@@ -197,6 +198,7 @@ impl Root {
         }
         t.busy = true;
         t.tasks.team.messaging = false;
+        t.tasks.team.instructions = false;
         t.tasks.team.usage = false;
         t.message = "Checking repositories…".into();
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
@@ -241,7 +243,9 @@ impl Root {
             return;
         };
         let title = format!("Launch {} agents in separate worktrees?", members.len());
-        let sharing = if messaging {
+        let sharing = if messaging && members.iter().any(|m| m.original.spec.provider == 0) {
+            "Messaging is on for these agents and their child processes. Codex gets four local rmux_team MCP tools for this launch. Check the extra instructions in review."
+        } else if messaging {
             "Messaging is on. Agents and their child processes can read and post in one shared local channel. They receive the extra instructions shown in review."
         } else {
             "Team messaging is off."
@@ -342,12 +346,17 @@ impl Root {
             };
             let assignments = claim(&file, members, |provider, task| {
                 if messaging {
-                    let prompt = format!("{task}\n\n{}", channel::INSTRUCTIONS);
+                    let prompt = format!("{task}\n\n{}", channel::instructions(provider));
                     ensure!(
                         prompt.len() <= 8192,
                         "Shorten the prompt to leave space for channel instructions."
                     );
-                    command(provider, &prompt)
+                    let mut argv = command(provider, &prompt)?;
+                    if provider == 0 {
+                        ensure!(argv.get(1).is_some_and(|a| a == "codex"), "Expected a Codex team launcher.");
+                        argv[1] = "team-codex".into();
+                    }
+                    Ok(argv)
                 } else {
                     command(provider, task)
                 }
@@ -532,9 +541,33 @@ pub(super) fn review(team: &Team, cx: &Cx) -> Div {
             team.messaging = !team.messaging;
         })
         .child(crate::keycap::cap("C"));
-        let info=panel().child(row().child(toggle))
-            .child(muted("Optional · Shared by these agents and their child processes. Last 64 messages kept in memory. Revoke access from Tasks."))
-            .when(team.messaging,|d|d.child(muted("Provider permissions can block local sockets. Check Team channel after launch to see which tasks reached it.")).child(title("Added to every prompt").text_base()).child(muted(channel::INSTRUCTIONS)));
+        let codex = team.review.iter().any(|m| m.original.spec.provider == 0);
+        let claude = team.review.iter().any(|m| m.original.spec.provider == 1);
+        let controls = row().child(toggle).when(team.messaging, |d| {
+            let label = if team.instructions { "Hide instructions" } else { "View instructions" };
+            d.child(
+                button("team-instructions", label, false, cx, |r, _, _| {
+                    let team = &mut r.tool().tasks.team;
+                    team.instructions = !team.instructions;
+                })
+                .child(crate::keycap::cap("I")),
+            )
+        });
+        let info = panel().gap_2().child(controls)
+            .child(muted("Agents and their child processes share the last 64 posts in memory. Revoke access from Tasks."))
+            .when(team.messaging && codex, |d| d.child(muted(
+                "Codex gets four local MCP tools for this launch only. Review tool requests in its terminal.",
+            )))
+            .when(team.messaging && team.instructions, |d| {
+                d.when(codex, |d| d
+                    .child(title("Added to Codex prompts").text_sm())
+                    .child(muted(channel::CODEX)))
+                 .when(claude, |d| d
+                    .child(title("Added to Claude Code prompts").text_sm())
+                    .child(muted(channel::CLAUDE)))
+                 .child(title("Added to every prompt").text_sm())
+                 .child(muted(channel::COMMON))
+            });
         body = body.child(info);
     }
     for member in &team.review {
@@ -789,6 +822,12 @@ mod tests {
         h.update(cx, |r, _, _| assert!(!r.tool().tasks.team.messaging))
             .unwrap();
         cx.simulate_keystrokes(h.into(), "c");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| assert!(!r.tool().tasks.team.instructions)).unwrap();
+        cx.simulate_keystrokes(h.into(), "i");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| assert!(r.tool().tasks.team.instructions)).unwrap();
+        cx.simulate_keystrokes(h.into(), "i");
         cx.simulate_keystrokes(h.into(), "enter");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
@@ -851,9 +890,9 @@ mod tests {
             assert_eq!(
                 fs::read_to_string(file).unwrap(),
                 format!(
-                    "codex\n--\n{}\n\n{}\n",
+                    "team-codex\n--\n{}\n\n{}\n",
                     m.original.spec.task,
-                    crate::agent_channel::INSTRUCTIONS
+                    crate::agent_channel::instructions(0)
                 )
             );
         }

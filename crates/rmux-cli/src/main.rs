@@ -153,6 +153,12 @@ fn run() -> Result<i32, String> {
     if args.first().is_some_and(|arg| arg == rmux_protocol::SCHEDULED_LAUNCH) {
         return agent_hooks::scheduled(&args[1..]);
     }
+    #[cfg(unix)]
+    if args.first().is_some_and(|arg| arg == "team-codex") {
+        return channel::mcp::launch(&args[1..]);
+    }
+    #[cfg(unix)]
+    if args.len() == 1 && args[0] == "team-stdio" { return channel::mcp::serve(); }
     if args.len()==1 && args[0]=="codex-usage" { return usage::run(false); }
     if args.len()==1 && args[0]=="claude-usage" { return usage::run(true); }
     if args.first().is_some_and(|arg| arg == "codex-hook") { return agent_hooks::hook(Provider::Codex); }

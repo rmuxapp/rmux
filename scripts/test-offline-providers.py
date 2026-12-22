@@ -48,6 +48,12 @@ def events(path, model, command=None):
     if path == "/responses":
         item = dict(id="msg_1", type="message", role="assistant", status="completed",
                     content=[dict(type="output_text", text=ANSWER, annotations=[])])
+        if command:
+            kind = "read" if command == READ else "reply"
+            args = {} if command == READ else {"text": "verified", "reply_to": 1}
+            item = dict(id="fc_" + kind, type="function_call", status="completed",
+                        namespace="mcp__rmux_team", name="team_" + kind, call_id="call_" + kind,
+                        arguments=json.dumps(args))
         response = dict(id="resp_1", object="response", created_at=int(time.time()),
                         model=model, output=[item], status="completed",
                         usage=dict(usage, total_tokens=128))
@@ -110,6 +116,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             results = [item.get("content") for message in request.get("messages", [])
                        if isinstance(message.get("content"), list)
                        for item in message["content"] if item.get("type") == "tool_result"]
+            if path == "/responses":
+                results = [item.get("output") for item in request.get("input", [])
+                           if item.get("type") == "function_call_output"]
+                assert any(t.get("name") == "mcp__rmux_team" for t in request.get("tools", []))
             if not results and not self.server.step:
                 command = READ
                 self.server.step = 1
@@ -132,13 +142,14 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
           socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as resume):
         usage.bind(env["RMUX_AGENT_USAGE_CHANNEL"])
         resume.bind(env["RMUX_AGENT_RESUME_CHANNEL"])
+        launcher = "team-codex" if server.team and provider == "codex" else provider
         pid, fd = pty.fork()
         if pid == 0:
             try:
                 os.chdir(repo)
                 fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 116, 0, 0))
                 os.execve("/usr/bin/sandbox-exec",
-                          ["sandbox-exec", "-p", profile, str(CLIENT), provider, *args], env)
+                          ["sandbox-exec", "-p", profile, str(CLIENT), launcher, *args], env)
             finally:
                 os._exit(127)
         server.prompt = server.team_prompt if server.team else PROMPTS[provider]
@@ -151,6 +162,7 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
         reviewed = metered = restored = False
         captured = None
         states = []
+        accepted = 0
         deadline = time.monotonic() + 15
         try:
             while time.monotonic() < deadline:
@@ -176,6 +188,17 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                         time.sleep(0.1)
                         os.write(fd, b"\r")
                     states = re.findall(rb"7501;state=([a-z]+):id=rmux-" + provider.encode(), out)
+                    # Only these two generated tool calls, in a disposable PTY.
+                    # Choose the one-call approval, never session or persistent trust.
+                    if (server.team and provider == "codex" and server.step in (1, 2)
+                            and accepted + 1 == server.step and states[-1:] == [b"blocked"]):
+                        expected = b"team_read" if server.step == 1 else b"team_reply"
+                        prompt = plain[-1500:]
+                        if (b'Allow the rmux_team MCP server to run tool "' + expected + b'"?' in prompt
+                                and b"1. Allow " in prompt
+                                and b"Run the tool and continue" in prompt):
+                            accepted += 1
+                            os.write(fd, b"\r")
                 if usage in ready:
                     packet = json.loads(usage.recv(8192))
                     metered |= packet[:3] == [int(provider == "claude"), 120, 8]
@@ -199,7 +222,7 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                         continue
                     if session and (captured != session or not server.continued.is_set()):
                         continue
-                    if metered and re.search(rb"idle (?:working )+done", b" ".join(states)):
+                    if metered and re.search(rb"idle working (?:working |blocked )*done", b" ".join(states)):
                         return captured
             raise RuntimeError(f"{provider} reject={reject} resume={bool(session)} states={states} "
                                f"literal={server.literal.is_set()} continued={server.continued.is_set()} "
@@ -278,34 +301,22 @@ trust_level="trusted"
             env.update(RMUX_CLI=str(CLIENT), RMUX_TEAM_SOCKET=str(channel),
                        RMUX_TEAM_GRANT=os.environ["RMUX_TEAM_GRANT"])
             if provider == "codex":
-                # macOS cannot nest Codex's sandbox inside the offline PTY profile.
-                # Run only the two fixed commands under the installed sandbox CLI.
-                def sandbox(extra, operation, data=b""):
-                    return subprocess.run(
-                        [program, "sandbox", *extra, "--", CLIENT, "channel", *operation],
-                        cwd=repo, env=env, input=data, capture_output=True, timeout=8)
-
-                restricted = sandbox([], ["read"])
+                # Check shell policy separately. The interactive test below
+                # uses the launch-scoped MCP tools under the offline PTY profile.
+                restricted = subprocess.run(
+                    [program, "sandbox", "--", CLIENT, "channel", "read"],
+                    cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
                 if restricted.returncode:
                     assert b"Team socket access denied. Nothing sent." in restricted.stderr
                     print("codex sandbox default denied, verified no delivery", flush=True)
                 else:
                     print("codex sandbox default allowed", flush=True)
-                allow = ["--allow-unix-socket", str(channel)]
-                result = sandbox(allow, ["read"])
-                assert result.returncode == 0
-                read = json.loads(result.stdout)
-                assert read["reply_requests"] == [{"waiting_task": 1, "from": 2, "reply_to": 1}]
-                assert read["messages"][0]["text"] == "Verify the offline check."
-                result = sandbox(allow, ["reply", "1"], b"verified")
-                assert result.returncode == 0 and json.loads(result.stdout)["reply_to"] == 1
-                print("codex sandbox with fixture socket allowed, read and reply passed", flush=True)
-                return
             server.step = 0
             profile += (f'(allow network-outbound (remote unix-socket '
                         f'(literal {json.dumps(str(channel.resolve()))})))')
-            args = ["--strict-mcp-config", "--tools", "Bash", "--allowedTools",
-                    f"Bash({READ})", f"Bash({REPLY})", "--model", "sonnet"]
+            if provider == "claude":
+                args = ["--strict-mcp-config", "--tools", "Bash", "--allowedTools",
+                        f"Bash({READ})", f"Bash({REPLY})", "--model", "sonnet"]
             server.team_prompt = "Check the team channel.\n\n" + os.environ["RMUX_TEST_TEAM_PROMPT"]
             run(provider, root, server, env, profile, [*args, "--", server.team_prompt])
             assert server.step == 3, (provider, server.step)

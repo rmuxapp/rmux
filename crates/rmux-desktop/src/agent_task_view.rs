@@ -532,6 +532,7 @@ impl Root {
                 "escape" => t.tasks.team.review.clear(),
                 "u" if crate::agent_usage::allowed(cx) => t.tasks.team.usage = !t.tasks.team.usage,
                 "c" if cfg!(unix) => t.tasks.team.messaging = !t.tasks.team.messaging,
+                "i" if t.tasks.team.messaging => t.tasks.team.instructions = !t.tasks.team.instructions,
                 "enter" => self.confirm_team(w, cx, agent_command),
                 _ => return false,
             }

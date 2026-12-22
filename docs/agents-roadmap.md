@@ -1963,3 +1963,32 @@ No production provider permission changes were made.
 offline tests for session capture, usage, resume and failure reporting
 also passed for both providers. Offscreen GPUI renders covered 1120 × 800
 dark and 740 × 850 light. Live model behavior remains unverified.
+
+### Phase 2 · Codex channel tools during team launches
+
+The opted-in team launcher supplies a local rmux_team stdio server for
+Codex through one CLI configuration override. The launch passes the names
+of the socket and grant variables to the server. The grant value stays out
+of the override. The four tools use the CLI's channel validation and the
+same room, membership, retention and revocation checks. The server has
+no terminal or general automation tools. A wait occupies its stdio request
+loop until a result, revocation or the bounded timeout.
+
+The offline_team_provider_roundtrip check above now exercises interactive
+Codex CLI 0.179.0 as well as Claude Code 2.1.263. The default Codex shell
+sandbox denied the direct socket read. In a disposable read-only Codex
+session, the local model fixture then asked for team_read and team_reply.
+The PTY test accepted each expected prompt for one call. A separate
+rmuxctl process matched the attributed reply. The launcher does not answer
+permission prompts. No saved configuration or shell permissions changed.
+
+22 focused CLI, channel and team tests passed. Checks included unsupported
+methods, invalid text and filters, matching a directed wait, revocation
+during a wait, and denied reads and posts after revocation. Real CLIs
+used local model responses on macOS. Live model choices, managed policy
+environments and other CLI versions remain unverified.
+
+After the review layout change, the two-provider test and team launch
+test passed again, followed by the macOS development build. Offscreen
+GPUI renders covered 1150 × 900 dark and 740 × 850 light with **I**
+to preview the exact provider and shared instructions.

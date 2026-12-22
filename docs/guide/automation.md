@@ -682,6 +682,23 @@ The CLI never retries automatically. Avoid granting access to all local
 sockets for a single team. See the [Codex permissions guide](https://developers.openai.com/codex/permissions/)
 for its per-socket policy.
 
+For a Codex team launch with messaging enabled, rmux supplies a local
+[stdio MCP server](https://developers.openai.com/codex/mcp/) through a
+[single-run configuration option](https://developers.openai.com/codex/config-advanced/).
+The `rmux_team` tools return the same JSON as the channel commands.
+
+| Tool | Arguments |
+| --- | --- |
+| `team_read` | Optional `after` cursor |
+| `team_post` | `text` |
+| `team_reply` | `reply_to` post number and `text` |
+| `team_wait` | `after` cursor and optional `from`, `reply_to` and `seconds` |
+
+The server takes its room and identity from the team launch. A tool
+call cannot select another socket, task identity or terminal. Revoking
+the task's access also ends a pending wait. Codex approval settings
+still apply. A denied call may leave the task under **No contact yet**.
+
 ## Find agents that need attention
 
 With socket automation enabled, run these commands from a shell connected to
