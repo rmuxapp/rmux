@@ -699,6 +699,12 @@ call cannot select another socket, task identity or terminal. Revoking
 the task's access also ends a pending wait. Codex approval settings
 still apply. A denied call may leave the task under **No contact yet**.
 
+One `team_wait` can be outstanding per launch. The same MCP connection
+can read, post and reply during the wait. A matching cancellation
+notification ends that wait without sending a tool result. Closing the
+client's input also cancels a pending wait. Replacing a wait requires
+a new request ID. A late cancellation for an earlier ID is ignored.
+
 ## Find agents that need attention
 
 With socket automation enabled, run these commands from a shell connected to

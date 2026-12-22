@@ -126,15 +126,12 @@ fn connect(
 }
 
 #[cfg(unix)]
-fn exchange(
+fn write_request(
     mut stream: std::os::unix::net::UnixStream,
     grant: &str,
     operation: serde_json::Value,
-) -> std::io::Result<serde_json::Value> {
-    use std::{
-        io::{Error, ErrorKind, Read, Write},
-        time::Duration,
-    };
+) -> std::io::Result<std::os::unix::net::UnixStream> {
+    use std::{io::Write, time::Duration};
     let seconds = operation
         .pointer("/wait/seconds")
         .and_then(|v| v.as_u64())
@@ -144,16 +141,34 @@ fn exchange(
     let request = serde_json::json!({"grant":grant,"operation":operation});
     stream.write_all(&serde_json::to_vec(&request)?)?;
     stream.shutdown(std::net::Shutdown::Write)?;
-    let mut response = vec![];
-    stream.take(524289).read_to_end(&mut response)?;
-    if response.len() > 524288 {
-        return Err(Error::from(ErrorKind::InvalidData));
-    }
-    Ok(serde_json::from_slice(&response)?)
+    Ok(stream)
 }
 
 #[cfg(unix)]
+fn receive(stream: std::os::unix::net::UnixStream) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+    let mut response = vec![];
+    stream
+        .take(524289)
+        .read_to_end(&mut response)
+        .map_err(|_| UNKNOWN)?;
+    if response.len() > 524288 {
+        return Err(UNKNOWN.into());
+    }
+    serde_json::from_slice(&response).map_err(|_| UNKNOWN.into())
+}
+
+#[cfg(unix)]
+const UNKNOWN: &str =
+    "Channel unavailable or closed. Delivery is unknown. The request was not retried.";
+
+#[cfg(unix)]
 fn send(request: serde_json::Value) -> Result<serde_json::Value, String> {
+    receive(begin(request)?)
+}
+
+#[cfg(unix)]
+fn begin(request: serde_json::Value) -> Result<std::os::unix::net::UnixStream, String> {
     let socket = std::env::var_os(rmux_protocol::TEAM_SOCKET)
         .ok_or("No local team channel for this process.")?;
     let grant = std::env::var(rmux_protocol::TEAM_GRANT).map_err(|_| "No team access.")?;
@@ -165,10 +180,7 @@ fn send(request: serde_json::Value) -> Result<serde_json::Value, String> {
             "Team channel unavailable or closed. Nothing sent."
         }
     })?;
-    let response = exchange(stream, &grant, request).map_err(
-        |_| "Channel unavailable or closed. Delivery is unknown. The request was not retried.",
-    )?;
-    Ok(response)
+    write_request(stream, &grant, request).map_err(|_| UNKNOWN.into())
 }
 
 #[cfg(unix)]

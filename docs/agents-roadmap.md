@@ -1971,8 +1971,8 @@ Codex through one CLI configuration override. The launch passes the names
 of the socket and grant variables to the server. The grant value stays out
 of the override. The four tools use the CLI's channel validation and the
 same room, membership, retention and revocation checks. The server has
-no terminal or general automation tools. A wait occupies its stdio request
-loop until a result, revocation or the bounded timeout.
+no terminal or general automation tools. Active waits support cancellation
+and concurrent channel operations as described below.
 
 The offline_team_provider_roundtrip check above now exercises interactive
 Codex CLI 0.179.0 as well as Claude Code 2.1.263. The default Codex shell
@@ -1992,3 +1992,22 @@ After the review layout change, the two-provider test and team launch
 test passed again, followed by the macOS development build. Offscreen
 GPUI renders covered 1150 × 900 dark and 740 × 850 light with **I**
 to preview the exact provider and shared instructions.
+
+### Phase 2 · Cancel a Codex channel wait
+
+The stdio bridge now reads additional requests while one wait is active.
+A matching cancellation or input EOF releases that wait. The channel checks
+the caller's grant and a private per-wait key. A retired reader cannot
+overwrite a replacement wait, and the dashboard distinguishes Cancelled
+from Disconnected. No cancellation key appears in the dashboard or tool
+arguments.
+
+23 focused checks and the macOS development build passed. A separate
+rmuxctl process exercised concurrent reads and replies, duplicate waits,
+wrong IDs, another member attempting cancellation, immediate replacement,
+late cancellation, a matched reply and EOF. That check passed 50 additional
+runs. The installed provider tests covered normal reads and replies with
+local model responses. Cancellation was driven directly over stdio.
+Offscreen GPUI renders showed a cancelled wait beside two other tasks at
+1120 × 800 dark and 740 × 850 light. A live provider cancelling a tool
+call remains unverified.

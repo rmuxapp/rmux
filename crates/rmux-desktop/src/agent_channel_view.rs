@@ -633,6 +633,11 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                     color::warning(),
                     "Cursor or original post outside retained history".into(),
                 ),
+                WaitStatus::Cancelled => (
+                    "Cancelled",
+                    color::muted(),
+                    "The client stopped waiting. Posts remain in the channel.".into(),
+                ),
                 WaitStatus::Disconnected => (
                     "Disconnected",
                     color::muted(),

@@ -67,6 +67,7 @@ pub enum WaitStatus {
     },
     Gap,
     Disconnected,
+    Cancelled,
 }
 
 #[derive(Default)]
@@ -76,6 +77,8 @@ struct State {
     entries: VecDeque<Message>,
     last: u64,
     waits: BTreeMap<u64, WaitStatus>,
+    // Private to the socket protocol. Never copy cancellation keys into UI snapshots.
+    cancellable: BTreeMap<u64, Arc<[u8; 16]>>,
 }
 
 pub struct Snapshot {
@@ -200,6 +203,7 @@ impl Room {
         state.contacted.clear();
         state.entries.clear();
         state.waits.clear();
+        state.cancellable.clear();
         self.updates.notify_all();
         #[cfg(unix)]
         let _ = self.wake.shutdown(std::net::Shutdown::Both);
@@ -209,6 +213,7 @@ impl Room {
         if state.grants.remove(&id).is_some() {
             state.contacted.remove(&id);
             state.waits.remove(&id);
+            state.cancellable.remove(&id);
             self.updates.notify_all();
             changed();
         }
@@ -253,6 +258,7 @@ mod local {
     enum Operation {
         Read(u64),
         Wait(Wait),
+        Cancel([u8; 16]),
         Post(String),
         Reply(Reply),
     }
@@ -267,6 +273,7 @@ mod local {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Wait {
+        cancel_key: Option<[u8; 16]>,
         reply_to: Option<u64>,
         after: u64,
         seconds: u64,
@@ -501,11 +508,25 @@ mod local {
         room: Arc<Room>,
         task: u64,
         result: WaitStatus,
+        key: Option<Arc<[u8; 16]>>,
+    }
+    fn current(state: &State, task: u64, key: &Option<Arc<[u8; 16]>>) -> bool {
+        key.as_ref().is_none_or(|key| {
+            state
+                .cancellable
+                .get(&task)
+                .is_some_and(|active| Arc::ptr_eq(key, active))
+        })
     }
     impl Drop for Reader {
         fn drop(&mut self) {
             // Revoke and close remove the slot. Never recreate it on exit.
-            if let Some(slot) = self.room.lock().waits.get_mut(&self.task) {
+            let mut state = self.room.lock();
+            if !current(&state, self.task, &self.key) {
+                return;
+            }
+            state.cancellable.remove(&self.task);
+            if let Some(slot) = state.waits.get_mut(&self.task) {
                 *slot = self.result;
                 changed();
             }
@@ -568,9 +589,14 @@ mod local {
                 reply_to: wait.reply_to,
             },
         );
+        let key = wait.cancel_key.map(Arc::new);
+        if let Some(key) = &key {
+            state.cancellable.insert(task, key.clone());
+        }
         drop(state);
         changed();
         let mut reader = Reader {
+            key,
             room,
             task,
             result: WaitStatus::Disconnected,
@@ -587,12 +613,20 @@ mod local {
         Ok(())
     }
     fn wait_for(reader: &mut Reader, wait: Wait, end: Instant, stream: &mut UnixStream) -> Value {
-        let Reader { room, task, result } = reader;
+        let Reader {
+            room,
+            task,
+            result,
+            key,
+        } = reader;
         let mut probe = Instant::now() + Duration::from_secs(1);
         let mut s = room.lock();
         let outcome = loop {
             if !s.grants.contains_key(task) {
                 return json!({"error":"Channel access ended."});
+            }
+            if !current(&s, *task, key) {
+                return json!({"error":"Wait cancelled."});
             }
             if gap(&s, wait.after)
                 || wait
@@ -668,6 +702,22 @@ mod local {
         };
         let (text, reply_to) = match request.operation {
             Operation::Wait(_) => unreachable!("wait handled before exchange"),
+            Operation::Cancel(key) => {
+                if !state
+                    .cancellable
+                    .get(&task)
+                    .is_some_and(|active| **active == key)
+                {
+                    return json!({"cancelled":false});
+                }
+                // Retire the slot before acknowledging cancellation. An old
+                // reader can no longer publish a result over a replacement.
+                state.cancellable.remove(&task);
+                state.waits.insert(task, WaitStatus::Cancelled);
+                room.updates.notify_all();
+                changed();
+                return json!({"cancelled":true});
+            }
             Operation::Read(after) => {
                 if state.contacted.insert(task) {
                     changed();
@@ -1128,6 +1178,113 @@ mod tests {
         room.close();
         let closed = room.snapshot();
         assert!(closed.waits.is_empty() && closed.messages.is_empty() && closed.members.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a built rmuxctl and RMUX_TEST_CHANNEL_CLIENT"]
+    fn agent_channel_mcp_concurrent_cancel_and_eof() -> Result<()> {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+        let client =
+            std::env::var_os("RMUX_TEST_CHANNEL_CLIENT").context("Set RMUX_TEST_CHANNEL_CLIENT")?;
+        let dir = tempfile::tempdir()?;
+        let members = open(dir.path(), &[1, 2])?;
+        let room = &members[0].room;
+        let mut env = vec![];
+        members[0].grant(&mut env)?;
+        let mut child = Command::new(client)
+            .envs(env)
+            .arg("team-stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in output.lines() {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let next = |id: u64| -> Result<Value> {
+            let frame: Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(3))??)?;
+            assert_eq!(frame["id"], id);
+            Ok(frame["result"].clone())
+        };
+        let call = |id: u64, name: &str, args: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let cancel = |id| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+        let wait = |id, after| {
+            call(
+                id,
+                "team_wait",
+                json!({"from":2,"after":after,"reply_to":1,"seconds":15}),
+            )
+        };
+        writeln!(
+            input,
+            "{}",
+            json!({"id":1,"jsonrpc":"2.0","method":"initialize"})
+        )?;
+        assert!(next(1)?["capabilities"]["tools"].is_object());
+        writeln!(
+            input,
+            "{}",
+            call(2, "team_post", json!({"text":"Review changes?"}))
+        )?;
+        assert_eq!(next(2)?["isError"], false);
+        writeln!(input, "{}", wait(3, 1))?;
+        wait_registered(room, 1)?;
+        let grant = room.lock().grants[&2].clone();
+        let peer = |operation: Value| exchange(room, json!({"grant":grant,"operation":operation}));
+        let key = **room.lock().cancellable.get(&1).unwrap();
+        assert_eq!(peer(json!({"cancel":key}))?["cancelled"], false);
+        writeln!(input, "{}", cancel(99))?;
+        writeln!(input, "{}", wait(4, 1))?;
+        assert_eq!(next(4)?["isError"], true);
+        writeln!(input, "{}", call(5, "team_read", json!({})))?;
+        assert!(next(5)?.to_string().contains("Review changes?"));
+        peer(json!({"post":"Which branch?"}))?;
+        writeln!(
+            input,
+            "{}",
+            call(6, "team_reply", json!({"reply_to":2,"text":"Main."}))
+        )?;
+        assert_eq!(next(6)?["isError"], false);
+        assert_eq!(
+            peer(json!({"read":0}))?["reply_requests"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        writeln!(input, "{}", cancel(3))?;
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","method":"ping","id":7}))?;
+        next(7)?;
+        assert_eq!(room.snapshot().waits[&1], WaitStatus::Cancelled);
+        assert_eq!(peer(json!({"read":0}))?["reply_requests"], json!([]));
+        writeln!(input, "{}", wait(8, 3))?;
+        wait_registered(room, 1)?;
+        writeln!(input, "{}", cancel(3))?;
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","method":"ping","id":9}))?;
+        next(9)?;
+        peer(json!({"reply":{"reply_to":1,"text":"Approved."}}))?;
+        let result: Value = serde_json::from_str(next(8)?["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(result["matched_sequence"], 4);
+        writeln!(input, "{}", wait(10, 4))?;
+        wait_registered(room, 1)?;
+        drop(input);
+        assert!(
+            rx.recv_timeout(Duration::from_secs(3))
+                .is_err_and(|err| matches!(err, std::sync::mpsc::RecvTimeoutError::Disconnected))
+        );
+        assert!(child.wait()?.success());
+        reader.join().unwrap();
+        assert_eq!(room.snapshot().waits[&1], WaitStatus::Cancelled);
+        assert!(room.lock().cancellable.is_empty());
         Ok(())
     }
 

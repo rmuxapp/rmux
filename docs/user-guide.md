@@ -1438,7 +1438,9 @@ and newer posts, **Page Up/Down** to scroll, **Home/End** to jump to the
 top or bottom and **Esc** to return to the channel.
 
 Other results flag a timeout, an unavailable teammate, missing context
-or a disconnected client.
+or a disconnected client. **Cancelled** means the client stopped waiting.
+The task keeps its channel access and other teammates can still answer.
+Use **X** on the selected member to revoke access.
 Each new wait replaces the previous result. Leaving the channel removes
 that member’s result. An expired match keeps its post number and sender
 without retaining the message text.

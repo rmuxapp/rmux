@@ -118,10 +118,10 @@ fn dispatch(request: &Value, initialized: &mut bool) -> Option<Value> {
         "tools/list" if *initialized => tools(),
         "tools/call" if *initialized => {
             let name = params["name"].as_str().unwrap_or_default();
-            let data = operation(name, params.get("arguments").unwrap_or(&json!({})))
-                .and_then(super::send)
-                .unwrap_or_else(|e| json!({"error":e}));
-            json!({"isError":data.get("error").is_some(),"content":[{"type":"text","text":data.to_string()}]})
+            tool_result(
+                operation(name, params.get("arguments").unwrap_or(&json!({})))
+                    .and_then(super::send),
+            )
         }
         _ => {
             return Some(
@@ -132,9 +132,138 @@ fn dispatch(request: &Value, initialized: &mut bool) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
+fn emit(response: &Value) -> Result<(), String> {
+    let mut output = std::io::stdout().lock();
+    writeln!(output, "{response}")
+        .and_then(|_| output.flush())
+        .map_err(|_| "Team output closed.".into())
+}
+
+fn tool_result(data: Result<Value, String>) -> Value {
+    let data = data.unwrap_or_else(|e| json!({"error":e}));
+    json!({"isError":data.get("error").is_some(),"content":[{"type":"text","text":data.to_string()}]})
+}
+
+struct Pending {
+    id: Value,
+    key: [u8; 16],
+    stream: std::os::unix::net::UnixStream,
+    finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: std::thread::JoinHandle<()>,
+}
+
+impl Pending {
+    fn start(id: Value, mut operation: Value) -> Result<Self, String> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let mut key = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut key))
+            .map_err(|_| "Cannot prepare a cancellable wait.")?;
+        operation["wait"]["cancel_key"] = json!(key);
+        // Finish writing before accepting another frame. A cancellation
+        // connection must arrive after its corresponding wait connection.
+        let stream = super::begin(operation)?;
+        let reader = stream.try_clone().map_err(|_| "Cannot start team wait.")?;
+        let finished = Arc::new(AtomicBool::new(false));
+        let gate = finished.clone();
+        let request_id = id.clone();
+        let worker = std::thread::Builder::new()
+            .name("rmux-team-wait".into())
+            .spawn(move || {
+                let result = tool_result(super::receive(reader));
+                // Cancellation and completion race for exactly one disposition.
+                if !gate.swap(true, Ordering::AcqRel) {
+                    let _ = emit(&json!({"jsonrpc":"2.0","id":request_id,"result":result}));
+                }
+            })
+            .map_err(|_| "Cannot start team wait.")?;
+        Ok(Self {
+            id,
+            key,
+            stream,
+            finished,
+            worker,
+        })
+    }
+
+    fn cancel(self) {
+        if !self
+            .finished
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _ = super::send(json!({"cancel":self.key}));
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        }
+        let _ = self.worker.join();
+    }
+}
+
+#[derive(Default)]
+struct WaitSlot(Option<Pending>);
+
+impl Drop for WaitSlot {
+    fn drop(&mut self) {
+        if let Some(wait) = self.0.take() {
+            wait.cancel();
+        }
+    }
+}
+
+impl WaitSlot {
+    fn handle(&mut self, request: &Value) -> Result<bool, String> {
+        if request["jsonrpc"] != "2.0" {
+            return Ok(false);
+        }
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|p| p.finished.load(std::sync::atomic::Ordering::Acquire))
+        {
+            self.0
+                .take()
+                .unwrap()
+                .worker
+                .join()
+                .map_err(|_| "Team wait failed.")?;
+        }
+        let params = &request["params"];
+        if request["method"] == "notifications/cancelled" && request.get("id").is_none() {
+            if self.0.as_ref().is_some_and(|p| p.id == params["requestId"]) {
+                self.0.take().unwrap().cancel();
+            }
+            return Ok(true);
+        }
+        let id = &request["id"];
+        if !id.is_string() && !id.is_number() {
+            return Ok(false);
+        }
+        if self.0.as_ref().is_some_and(|p| p.id == *id) {
+            // Never dispatch a second operation with an in-flight ID.
+            return Ok(true);
+        }
+        if request["method"] != "tools/call" || params["name"] != "team_wait" {
+            return Ok(false);
+        }
+        let result = if self.0.is_some() {
+            Err("This task is already waiting.".into())
+        } else {
+            operation("team_wait", &params["arguments"])
+                .and_then(|op| Pending::start(id.clone(), op))
+        };
+        match result {
+            Ok(wait) => self.0 = Some(wait),
+            Err(e) => emit(&json!({"jsonrpc":"2.0","id":id,"result":tool_result(Err(e))}))?,
+        }
+        Ok(true)
+    }
+}
+
 pub fn serve() -> Result<i32, String> {
     let mut input = std::io::stdin().lock();
-    let mut output = std::io::stdout().lock();
+    let mut wait = WaitSlot::default();
     let mut initialized = false;
     let mut line = Vec::new();
     loop {
@@ -151,10 +280,11 @@ pub fn serve() -> Result<i32, String> {
             return Err("Invalid team request.".into());
         }
         let request = serde_json::from_slice(&line).map_err(|_| "Invalid team message.")?;
+        if initialized && wait.handle(&request)? {
+            continue;
+        }
         if let Some(response) = dispatch(&request, &mut initialized) {
-            writeln!(output, "{response}")
-                .and_then(|_| output.flush())
-                .map_err(|_| "Team output closed.")?;
+            emit(&response)?;
         }
     }
 }
