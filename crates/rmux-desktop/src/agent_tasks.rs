@@ -106,6 +106,34 @@ pub struct Checkout {
     pub filesystem_id: Option<(u64, u64)>,
 }
 
+/// Keep the reason separate from terminal output and provider error text.
+/// It describes the last attempt until a new attempt takes ownership.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ScheduledStop {
+    Setup,
+    RuntimeLimit(u64),
+    Exited,
+    ProviderError,
+}
+impl ScheduledStop {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Setup => "Launch failed",
+            Self::RuntimeLimit(_) => "Time limit",
+            Self::Exited => "No result",
+            Self::ProviderError => "Agent error",
+        }
+    }
+    pub fn detail(self) -> String {
+        match self {
+            Self::Setup => "Setup stopped. Check for a partial worktree before trying again.".into(),
+            Self::RuntimeLimit(minutes) => format!("The terminal reached its {minutes}-minute limit without a final result. Check the worktree for partial changes."),
+            Self::Exited => "The terminal closed without a final result. Check the worktree before trying again.".into(),
+            Self::ProviderError => "The agent reported an error. Check its terminal and any saved changes.".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
@@ -122,14 +150,23 @@ pub struct Item {
     pub attempt_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
-    // Set atomically with a team claim. Cleared durably before the first
+    // Set atomically with a team or auto-start claim. Cleared durably before the first
     // possible provider spawn. Absence on older boards is deliberately unknown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub setup_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_stop: Option<ScheduledStop>,
     revision: u64,
 }
 
 impl Item {
+    pub fn stop_reason(&self) -> Option<ScheduledStop> {
+        if self.schedule.is_some() && self.setup_pending && self.phase == Phase::Failed {
+            Some(ScheduledStop::Setup)
+        } else {
+            self.scheduled_stop
+        }
+    }
     pub fn fresh_branch(&self) -> String {
         let branch = format!("rmux/task-{}-{}", self.id, u64::from(self.attempts) + 1);
         // A user may have chosen the generated name on the previous attempt.
@@ -192,6 +229,17 @@ impl Board {
         );
         for item in &self.items {
             item.spec.check()?;
+            if let Some(stop) = item.scheduled_stop {
+                ensure!(
+                    item.schedule.is_some()
+                        && item.attempt_id.is_some()
+                        && item.attempts > 0
+                        && !item.setup_pending
+                        && matches!(item.phase, Phase::Failed | Phase::Queued | Phase::Cancelled)
+                        && !matches!(stop, ScheduledStop::RuntimeLimit(n) if !matches!(n, 15 | 30 | 60)),
+                    "Invalid scheduled stop"
+                );
+            }
             if item.setup_pending {
                 ensure!(
                     item.spec.isolated
@@ -201,7 +249,7 @@ impl Board {
                             item.phase,
                             Phase::Running | Phase::Cancelled | Phase::Failed
                         ),
-                    "Invalid team preparation state"
+                    "Invalid task preparation state"
                 );
             }
             if let Some(target) = &item.checkout {
@@ -353,6 +401,7 @@ fn mutate(
                 attempt_id: None,
                 checkout: None,
                 setup_pending: false,
+                scheduled_stop: None,
                 revision: 0,
             });
         }
@@ -388,6 +437,7 @@ fn mutate(
                             .map_err(|_| anyhow::anyhow!("Cannot identify task attempt"))?,
                     );
                     next.checkout = None;
+                    next.scheduled_stop = None;
                     run = Some(Run {
                         item: next.clone(),
                         path: path.to_owned(),
@@ -418,6 +468,7 @@ fn mutate(
                         if next.spec.isolated && next.attempts > 0 {
                             next.spec.branch = next.fresh_branch();
                         }
+                        next.scheduled_stop = next.stop_reason();
                         next.setup_pending = false;
                         next.phase = Queued;
                     }
@@ -464,15 +515,10 @@ pub fn claim_team(path: &Path, members: Vec<(Item, Spec)>) -> Result<Vec<Run>> {
             "Every team member needs its own Git worktree."
         );
         let (run, _) = mutate(path, &mut board, Change::Start(item, spec))?;
-        let mut run = run.context("Could not claim team member")?;
-        let item = board
-            .items
-            .iter_mut()
-            .find(|i| **i == run.item)
-            .context("Missing team member")?;
-        item.setup_pending = true;
-        run.item = item.clone();
-        runs.push(run);
+        runs.push(
+            run.context("Could not claim team member")?
+                .mark_preparing(&mut board)?,
+        );
     }
     persist(path, &board)?;
     Ok(runs)
@@ -516,6 +562,35 @@ pub fn change(path: &Path, change: Change) -> Result<Board> {
     Ok(apply(path, change)?.0)
 }
 
+/// Only finalize the exact running revision. A provider result, manual
+/// decision, replacement board or later attempt takes precedence.
+pub fn scheduled_stop(path: &Path, expected: &Item, reason: ScheduledStop) -> Result<()> {
+    ensure!(
+        expected.schedule.is_some()
+            && expected.phase == Phase::Running
+            && (!expected.setup_pending || reason == ScheduledStop::Setup),
+        "Not a scheduled attempt"
+    );
+    let _lock = Lease::acquire_with_wait(path.to_owned(), std::time::Duration::from_secs(2))?;
+    let mut board = load(path)?;
+    if board.get(expected.id) != Some(expected) {
+        return Ok(());
+    }
+    mutate(
+        path,
+        &mut board,
+        Change::Edit(expected.clone(), Action::Fail),
+    )?;
+    let item = board
+        .items
+        .iter_mut()
+        .find(|i| i.id == expected.id)
+        .context("Missing scheduled task")?;
+    item.setup_pending = false;
+    item.scheduled_stop = Some(reason);
+    persist(path, &board)
+}
+
 pub struct Run {
     pub item: Item,
     pub path: PathBuf,
@@ -543,9 +618,27 @@ impl Run {
         self.item = bound;
         Ok(())
     }
+    fn mark_preparing(mut self, board: &mut Board) -> Result<Self> {
+        let item = board
+            .items
+            .iter_mut()
+            .find(|i| **i == self.item)
+            .context("Missing task during setup")?;
+        item.setup_pending = true;
+        self.item = item.clone();
+        Ok(self)
+    }
+
     pub fn finish_team_setup(&mut self) -> Result<()> {
-        let _lock = board_lock(&self.path).context("Task board busy. Retry the launch.")?;
+        self.finish_setup_if(|_| true).map(drop)
+    }
+
+    // Return the board lock so a scheduled launch can keep the reviewed
+    // siblings and schedule unchanged until the terminal is created.
+    pub fn finish_setup_if(&mut self, allowed: impl FnOnce(&Board) -> bool) -> Result<Arc<Lease>> {
+        let lock = board_lock(&self.path).context("Task board busy. Retry the launch.")?;
         let mut board = load(&self.path)?;
+        ensure!(allowed(&board), "Approval or task changed.");
         ensure!(
             self.item.setup_pending
                 && self.item.checkout.is_some()
@@ -562,7 +655,7 @@ impl Run {
         let ready = item.clone();
         persist(&self.path, &board)?;
         self.item = ready;
-        Ok(())
+        Ok(lock)
     }
 
     pub fn report(&self, action: Action) -> Result<()> {
@@ -638,6 +731,9 @@ impl crate::TerminalView {
         };
         let run = self.task_run.take().unwrap();
         let job = cx.background_executor().spawn(async move {
+            if matches!(action, Action::Fail) && run.item.schedule.is_some() {
+                return scheduled_stop(&run.path, &run.item, ScheduledStop::ProviderError);
+            }
             // Manual decisions and prior attempts always win over a late report.
             if load(&run.path)?.get(run.item.id) != Some(&run.item) {
                 return Ok(());

@@ -794,7 +794,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             let phases = (id..id + current.flow.steps.len() as u64)
                 .filter_map(|n| board.get(n))
                 .filter(|item| item.schedule == Some(current.id))
-                .map(|item| item.phase)
+                .map(|item| (item.phase, item.setup_pending))
                 .collect::<Vec<_>>();
             if phases.is_empty() {
                 return "Removed";
@@ -806,7 +806,10 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                 (Phase::Cancelled, "Cancelled"),
                 (Phase::Queued, "Queued"),
             ] {
-                if phases.contains(&phase) {
+                if phase == Phase::Running && phases.contains(&(Phase::Running, true)) {
+                    return "Preparing";
+                }
+                if phases.iter().any(|(state, _)| *state == phase) {
                     return label;
                 }
             }

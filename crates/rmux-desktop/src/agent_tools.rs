@@ -387,6 +387,23 @@ pub(super) fn counts(changes: git::Changes) -> Div {
                 .child(format!("−{}", changes.removed)),
         )
 }
+fn scheduled_stop_notice(reason: agent_tasks::ScheduledStop, previous: bool) -> Div {
+    let label = if previous {
+        format!("Previous attempt · {}", reason.label())
+    } else {
+        reason.label().to_string()
+    };
+    div()
+        .debug_selector(|| "scheduled-stop".into())
+        .flex()
+        .flex_col()
+        .gap_1()
+        .pl_3()
+        .border_l_2()
+        .border_color(color::warning())
+        .child(title(label).text_sm().text_color(color::warning()))
+        .child(muted(reason.detail()))
+}
 fn panel() -> Div {
     div()
         .flex()
@@ -2118,7 +2135,8 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     let t = &b.tools;
     let prefs = cx.global::<Preferences>();
     let previews = prefs.agents_previews && !prefs.agents_privacy;
-    let mut filters = row().border_b_1().border_color(color::border());
+    let compact = width < 680.;
+    let mut filters = row().when(compact, |d| d.gap_1()).border_b_1().border_color(color::border());
     for (i, name) in ["Needs attention", "Completed", "Snoozed", "Review"]
         .into_iter()
         .enumerate()
@@ -2139,14 +2157,20 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                     }
             })
             .count();
+        let name = match (compact, i) {
+            (true, 0) => "Attention",
+            (true, 1) => "Done",
+            _ => name,
+        };
         filters = filters.child(tab(
             button(
                 ("inbox-bucket", i),
-                format!("{name}  {n}"),
+                format!("{name} ({n})"),
                 t.bucket == i,
                 cx,
                 move |r, _, _| r.change_bucket(i),
             )
+            .when(compact, |d| d.px_1().text_size(px(13.)))
             .child(crate::keycap::cap((i + 1).to_string())),
             t.bucket == i,
         ));
@@ -2155,11 +2179,12 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         filters = filters.child(tab(
             button(
                 "inbox-scheduled",
-                format!("Scheduled  {}", t.scheduled.count(cx)),
+                format!("Scheduled ({})", t.scheduled.count(cx)),
                 t.bucket == 4,
                 cx,
                 |r, _, _| r.change_bucket(4),
             )
+            .when(compact, |d| d.px_1().text_size(px(13.)))
             .child(crate::keycap::cap("5")),
             t.bucket == 4,
         ));

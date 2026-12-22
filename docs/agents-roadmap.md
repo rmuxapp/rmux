@@ -728,3 +728,22 @@ revocation, changed snapshots, three-run dates and keyboard scrolling. The
 real rmuxctl launcher used local provider stand-ins in a PTY. Offscreen GPUI
 rendered synthetic workflows at 1280 × 880 dark and 735 × 790 light. Model
 availability and account policies at live providers remain unverified.
+
+### Phase 5 follow-up — interrupted setup and terminal outcomes
+
+Automatic claims now record preparation before worktree creation. The
+launcher clears that marker under the board lock before starting the PTY.
+Opening or refreshing Tasks can recover a preparation whose run lease
+has been released. Once launch is possible, recovery leaves decisions
+to the user. An unchanged attempt can record a runtime limit, setup
+failure, missing result or provider error without storing terminal text.
+Tasks, run history and the Scheduled Inbox display the reason until the
+next attempt starts.
+
+41 focused checks passed. Eight final checks passed after refinements
+to Inbox, requeue and preparation labels. The desktop development build
+succeeded. Tests used a local PTY and a virtual clock for timeout, dropped
+a lease after Git checkout to simulate interruption and checked that late
+reports leave retries and reviewed tasks alone. Offscreen GPUI rendered
+synthetic failures at 1280 × 880 dark and 760 × 820 light. Actual process
+crashes, overnight sleep and live provider timing remain unverified.

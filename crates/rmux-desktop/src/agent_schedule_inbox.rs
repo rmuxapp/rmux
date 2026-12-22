@@ -16,6 +16,7 @@ pub(super) struct Queue {
 struct Entry {
     id: u64,
     attempt: Option<u64>,
+    stop: Option<tasks::ScheduledStop>,
     phase: Phase,
     name: String,
     provider: usize,
@@ -42,6 +43,7 @@ impl Queue {
             .map(|item| Entry {
                 id: item.id,
                 attempt: item.attempt_id,
+                stop: item.stop_reason(),
                 phase: item.phase,
                 name: item.spec.workspace.clone(),
                 provider: item.spec.provider,
@@ -268,7 +270,12 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 .child(muted(format!("{provider} · #{}", entry.id))),
         )
         .child(title(name(entry)))
-        .child(muted(note));
+        .when_some(entry.stop, |d, reason| {
+            d.child(scheduled_stop_notice(reason, entry.phase != Phase::Failed))
+        })
+        .when(entry.stop.is_none() || entry.phase != Phase::Failed, |d| {
+            d.child(muted(note))
+        });
     if q.changed {
         detail = detail.child(
             muted("Selection changed. Check this task before continuing.")
@@ -377,10 +384,13 @@ mod tests {
         schedules::ensure_queued(&path, first, || true).unwrap();
         for (id, action) in [(4, Action::Fail), (5, Action::Submit)] {
             let item = tasks::load(&path).unwrap().get(id).unwrap().clone();
-            Run::start(&path, item.clone(), item.spec)
-                .unwrap()
-                .report(action)
-                .unwrap();
+            let run = Run::start(&path, item.clone(), item.spec).unwrap();
+            if id == 4 {
+                tasks::scheduled_stop(&path, &run.item, tasks::ScheduledStop::RuntimeLimit(30))
+                    .unwrap();
+            } else {
+                run.report(action).unwrap();
+            }
         }
         use schedules::alerts;
         let board = tasks::load(&path).unwrap();
@@ -417,6 +427,10 @@ mod tests {
             let t = r.tool();
             assert_eq!(t.bucket, 4);
             assert_eq!(t.scheduled.count(cx), 3);
+            assert_eq!(
+                t.scheduled.entries[0].stop,
+                Some(tasks::ScheduledStop::RuntimeLimit(30))
+            );
             assert_eq!(
                 t.scheduled
                     .entries

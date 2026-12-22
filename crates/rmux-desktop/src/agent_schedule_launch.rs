@@ -1048,15 +1048,12 @@ impl Review {
             self.runtime
                 .project
                 .verify(&self.tree.path, self.spec().provider)?;
-            let _lock = crate::recovery::Lease::acquire(path.to_owned()).context("Board busy.")?;
-            let board = tasks::load(path)?;
-            ensure!(
-                board.get(run.item.id) == Some(&run.item)
-                    && siblings.iter().all(|i| board.get(i.id) == Some(i))
+            let _lock = run.finish_setup_if(|board| {
+                siblings.iter().all(|i| board.get(i.id) == Some(i))
                     && board.schedules.contains(&claimed_schedule)
-                    && allowed(),
-                "Approval or task changed."
-            );
+                    && allowed()
+            })?;
+            ensure!(allowed(), "Approval expired.");
             let env = [("PATH".into(), self.runtime.search.clone())];
             Ok(settings
                 .prepare(&self.tree.path, &args, &env, false, false)?
@@ -1065,12 +1062,14 @@ impl Review {
         let first = match prepare() {
             Ok(first) => first,
             Err(e) => {
-                let _ = run.report(Action::Fail);
+                tasks::scheduled_stop(&run.path, &run.item, tasks::ScheduledStop::Setup)
+                    .context("Could not save the launch failure. Refresh Tasks.")?;
                 return Err(e.context("Check task status and any retained worktree."));
             }
         };
         let shutdown = first.session.shutdown_handle();
-        let timer = executor.timer(Duration::from_secs(self.minutes * 60));
+        let minutes = self.minutes;
+        let timer = executor.timer(Duration::from_secs(minutes * 60));
         let worker = executor.clone();
         let file = run.path.clone();
         let item = run.item.clone();
@@ -1088,14 +1087,21 @@ impl Review {
                     },
                 )
                 .await;
-                if expired {
-                    let _ = shutdown.request();
+                let reason = if expired && !shutdown.is_finished() {
+                    if shutdown.request().is_err() {
+                        eprintln!("rmux: could not request shutdown of a scheduled terminal");
+                    }
                     shutdown.wait().await;
-                }
+                    tasks::ScheduledStop::RuntimeLimit(minutes)
+                } else {
+                    tasks::ScheduledStop::Exited
+                };
                 // Give the terminal a chance to apply the final provider report.
                 // Only an unchanged Running attempt can transition here.
                 worker.timer(Duration::from_secs(2)).await;
-                let _ = tasks::change(&file, Change::Edit(item, Action::Fail));
+                if tasks::scheduled_stop(&file, &item, reason).is_err() {
+                    eprintln!("rmux: could not save the scheduled terminal outcome");
+                }
             })
             .detach();
         let spec = self.spec();
@@ -1700,7 +1706,12 @@ exec /bin/cat
         );
         assert!(format!("{:#}", result.err().unwrap()).contains("Project policy"));
         assert!(!review.tree.path.join("received").exists());
-        assert_eq!(tasks::load(&path).unwrap().items[1].phase, Phase::Failed);
+        let board = tasks::load(&path).unwrap();
+        assert_eq!(board.items[1].phase, Phase::Failed);
+        assert_eq!(
+            board.items[1].scheduled_stop,
+            Some(tasks::ScheduledStop::Setup)
+        );
     }
     #[gpui::test]
     fn agent_schedule_isolated_launch_guard_and_timeout(cx: &mut gpui::TestAppContext) {
@@ -1787,7 +1798,73 @@ exec /bin/cat
         cx.run_until_parked();
         cx.background_executor.advance_clock(Duration::from_secs(3));
         cx.run_until_parked();
-        assert_eq!(tasks::load(&path).unwrap().items[1].phase, Phase::Failed);
+        let board = tasks::load(&path).unwrap();
+        let failed = &board.items[1];
+        assert_eq!(failed.phase, Phase::Failed);
+        assert_eq!(
+            failed.scheduled_stop,
+            Some(tasks::ScheduledStop::RuntimeLimit(30))
+        );
+        assert!(failed.checkout.is_some());
+    }
+
+    #[gpui::test]
+    fn agent_schedule_interrupted_setup_is_recoverable(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        scheduler::ensure_queued(&path, at, || true).unwrap();
+        let (mut run, _, _) =
+            scheduler::claim_next(&path, &schedule, 0, "rmux/prepare", None, &[], at, || true)
+                .unwrap();
+        assert!(run.item.setup_pending);
+        assert!(run.report(Action::Submit).is_err());
+        let checkout = git::create(&run.item.spec.directory, "HEAD", "rmux/prepare").unwrap();
+        run.bind_checkout(git::task_checkout(&checkout).unwrap())
+            .unwrap();
+        assert!(run.finish_setup_if(|_| false).is_err());
+        assert_eq!(
+            tasks::refresh(&path).unwrap().get(run.item.id),
+            Some(&run.item)
+        );
+        let id = run.item.id;
+        drop(run);
+        let board = tasks::refresh(&path).unwrap();
+        let failed = board.get(id).unwrap();
+        assert_eq!(failed.phase, Phase::Failed);
+        assert!(failed.setup_pending);
+        assert_eq!(failed.checkout.as_ref().unwrap().root, checkout);
+        let retried = tasks::change(&path, Change::Edit(failed.clone(), Action::Retry)).unwrap();
+        let queued = retried.get(id).unwrap();
+        assert_eq!(queued.phase, Phase::Queued);
+        assert!(!queued.setup_pending);
+        assert_eq!(queued.scheduled_stop, Some(tasks::ScheduledStop::Setup));
+        assert_ne!(queued.spec.branch, "rmux/prepare");
+        assert!(checkout.exists());
+    }
+
+    #[gpui::test]
+    fn agent_schedule_stop_cannot_replace_review_or_retry(cx: &mut gpui::TestAppContext) {
+        use tasks::{Run, ScheduledStop as Stop, scheduled_stop};
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        scheduler::ensure_queued(&path, schedule.next.unwrap(), || true).unwrap();
+        let read = || tasks::load(&path).unwrap().items[1].clone();
+        let item = read();
+        let run = Run::start(&path, item.clone(), item.spec).unwrap();
+        let old = run.item.clone();
+        scheduled_stop(&path, &old, Stop::Exited).unwrap();
+        drop(run);
+        assert_eq!(read().scheduled_stop, Some(Stop::Exited));
+        tasks::change(&path, Change::Edit(read(), Action::Retry)).unwrap();
+        let item = read();
+        assert_eq!(item.scheduled_stop, Some(Stop::Exited));
+        let run = Run::start(&path, item.clone(), item.spec).unwrap();
+        scheduled_stop(&path, &old, Stop::RuntimeLimit(30)).unwrap();
+        assert_eq!(read(), run.item);
+        assert!(read().scheduled_stop.is_none());
+        run.report(Action::Submit).unwrap();
+        scheduled_stop(&path, &run.item, Stop::Exited).unwrap();
+        assert_eq!(read().phase, Phase::Review);
+        assert!(read().scheduled_stop.is_none());
     }
     #[test]
     #[ignore = "requires a built rmuxctl and RMUX_TEST_SCHEDULE_CLIENT"]

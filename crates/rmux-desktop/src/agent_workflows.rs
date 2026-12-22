@@ -184,6 +184,7 @@ impl Workflow {
                     attempt_id: None,
                     checkout: None,
                     setup_pending: false,
+                    scheduled_stop: None,
                     requires: step.requires.iter().map(|id| ids[id]).collect(),
                 })
             })

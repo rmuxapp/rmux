@@ -638,6 +638,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             item.attempts
         ))).when(item.schedule.is_some(), |d| d.child(muted("Scheduled"))))
         .child(title(spec.workspace.clone()))
+        .when_some(item.stop_reason(), |d, reason| {
+            d.child(scheduled_stop_notice(reason, item.phase != Failed))
+        })
         .when(!s.board.host_allows(item) && matches!(item.phase,Queued|Failed|Cancelled), |d| d.child(
             muted("Launch requires the original host assignment. Released steps cannot be reassigned.").text_color(color::warning())
         ))
@@ -731,7 +734,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         } else {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
-        if item.setup_pending && item.phase == Failed {
+        if item.setup_pending && item.phase == Failed && item.schedule.is_none() {
             detail = detail.child(muted("Setup stopped before the agent started. Check for a partial worktree before requeuing.").text_color(color::warning()));
         } else if spec.isolated
             && item.attempts > 0

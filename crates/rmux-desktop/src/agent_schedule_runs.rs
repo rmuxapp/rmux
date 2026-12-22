@@ -248,6 +248,9 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
         detail = detail
             .child(row().child(badge(phase, tint).mr_2()).child(muted(info)))
             .child(title(item.spec.workspace.clone()))
+            .when_some(item.stop_reason(), |d, reason| {
+                d.child(scheduled_stop_notice(reason, item.phase != Phase::Failed))
+            })
             .child(div().text_sm().child(item.spec.task.clone()));
         if item.checkout.is_none() {
             detail = detail.child(muted(item.spec.directory.display().to_string()));

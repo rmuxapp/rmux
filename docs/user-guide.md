@@ -875,6 +875,21 @@ step. **R** reloads the board while keeping the selected occurrence and
 step if they are still available. **Enter** opens that step in Tasks.
 If a run was skipped, history explains why.
 
+For failed attempts, check the reason in run history, Tasks or the
+Scheduled Inbox. **Time limit** includes the configured runtime.
+**No result** means a scheduled terminal closed without a final result.
+**Launch failed** indicates a setup problem, and **Agent error** means
+the provider reported an error. These notices store a category and,
+where applicable, the limit in minutes. They omit terminal output and
+provider error text. The previous reason stays with a requeued task
+until the new attempt starts.
+
+If rmux quits during automatic worktree setup, open or refresh Tasks.
+rmux can mark the interrupted attempt failed once its process lease is
+free and setup is known to have stopped before launch. Inspect any
+partial worktree before requeuing. If the agent could already have
+started, check the terminal and files before changing the task status.
+
 From either run history or a task, **J** jumps to the live terminal for
 that attempt. After the terminal closes, **G** opens its recorded Git
 worktree and **V** opens Changes. These links are available for launches
