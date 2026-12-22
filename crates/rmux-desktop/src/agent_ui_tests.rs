@@ -6,7 +6,7 @@ use super::{
 };
 use rmux_terminal::program_status::{Kind, Record, State, Summary};
 
-fn workspace(window: &mut Window, cx: &mut Context<WorkspaceWindow>) -> WorkspaceWindow {
+pub(super) fn workspace(window: &mut Window, cx: &mut Context<WorkspaceWindow>) -> WorkspaceWindow {
     let mut root = WorkspaceWindow::empty(None, cx);
     for i in 0..2 {
         let session = Session::command_in(&["/bin/cat".into()], 80, 24, None).unwrap();
@@ -25,7 +25,7 @@ fn workspace(window: &mut Window, cx: &mut Context<WorkspaceWindow>) -> Workspac
     root
 }
 
-fn pane(root: &WorkspaceWindow, index: usize, cx: &App) -> Entity<TerminalView> {
+pub(super) fn pane(root: &WorkspaceWindow, index: usize, cx: &App) -> Entity<TerminalView> {
     root.workspace_state.entries[index]
         .workspace
         .read(cx)
@@ -37,7 +37,7 @@ fn pane(root: &WorkspaceWindow, index: usize, cx: &App) -> Entity<TerminalView> 
         .clone()
 }
 
-fn report(terminal: Entity<TerminalView>, app: &str, state: State, cx: &mut App) {
+pub(super) fn report(terminal: Entity<TerminalView>, app: &str, state: State, cx: &mut App) {
     terminal.update(cx, |terminal, cx| {
         terminal.program_status = Some(Summary {
             count: 1,
@@ -56,7 +56,7 @@ fn report(terminal: Entity<TerminalView>, app: &str, state: State, cx: &mut App)
     });
 }
 
-fn setup(cx: &mut gpui::TestAppContext) {
+pub(super) fn setup(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let mut prefs = Preferences::default();
         prefs.agents_enabled = true;
@@ -410,12 +410,15 @@ fn agent_dashboard_scope_and_hidden_done_shortcuts(cx: &mut gpui::TestAppContext
     let other = cx.add_window(workspace);
     let h = cx.add_window(workspace);
     cx.run_until_parked();
-    other.update(cx, |root, _, cx| {
-        report(pane(root, 0, cx), "Codex", State::Working, cx);
-    }).unwrap();
+    other
+        .update(cx, |root, _, cx| {
+            report(pane(root, 0, cx), "Codex", State::Working, cx);
+        })
+        .unwrap();
     h.update(cx, |root, _, cx| {
         report(pane(root, 1, cx), "Claude", State::Blocked, cx);
-    }).unwrap();
+    })
+    .unwrap();
     for (keys, count) in [
         ("ctrl-alt-a 4", 2),
         ("shift-tab", 1),
@@ -425,7 +428,11 @@ fn agent_dashboard_scope_and_hidden_done_shortcuts(cx: &mut gpui::TestAppContext
     ] {
         cx.simulate_keystrokes(h.into(), keys);
         h.update(cx, |root, _, _| {
-            assert_eq!(root.agent_previews_for_test().unwrap().len(), count, "{keys}");
+            assert_eq!(
+                root.agent_previews_for_test().unwrap().len(),
+                count,
+                "{keys}"
+            );
         })
         .unwrap();
     }
@@ -1048,7 +1055,10 @@ fn sidebar_overview_shortcuts_align_with_workspace_keys(cx: &mut gpui::TestAppCo
         assert_eq!(key.right(), ws.right());
     }
     let key = cx.debug_bounds("agents-sidebar-shortcut").unwrap();
-    assert_eq!(key.size, cx.debug_bounds("mission-sidebar-shortcut").unwrap().size);
+    assert_eq!(
+        key.size,
+        cx.debug_bounds("mission-sidebar-shortcut").unwrap().size
+    );
     assert_eq!(key.size.height, ws.size.height);
     cx.simulate_click(key.center(), gpui::Modifiers::default());
     cx.run_until_parked();
@@ -1184,4 +1194,74 @@ fn mission_inline_names_follow_the_exact_split(cx: &mut gpui::TestAppContext) {
         assert!(t.custom_title.is_none());
         assert!(t.active_terminal().unwrap().read(cx).custom_title.is_none());
     });
+}
+
+#[gpui::test]
+fn agent_dashboard_inbox_snooze_restore_and_open(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    h.update(cx, |root, _, cx| {
+        report(pane(root, 1, cx), "Codex", State::Blocked, cx)
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-a i s");
+    h.update(cx, |root, _, cx| {
+        assert!(pane(root, 1, cx).read(cx).agent_snooze.is_some());
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "3 s 1 enter");
+    h.update(cx, |root, w, cx| {
+        assert!(pane(root, 1, cx).read(cx).agent_snooze.is_none());
+        assert_focused(root, 1, w, cx);
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn agent_dashboard_launcher_escape_and_inbox_stale(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    h.update(cx, |root, _, cx| {
+        report(pane(root, 0, cx), "Codex", State::Blocked, cx);
+        report(pane(root, 1, cx), "Claude", State::Error, cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-a n tab escape i");
+    h.update(cx, |root, _, cx| {
+        pane(root, 0, cx).update(cx, |t, _| t.program_status = None);
+    })
+    .unwrap();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(550));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.into(), "enter");
+    h.update(cx, |root, _, _| assert!(root.dashboard.is_some()))
+        .unwrap();
+    cx.simulate_keystrokes(h.into(), "enter");
+    h.update(cx, |root, w, cx| assert_focused(root, 1, w, cx))
+        .unwrap();
+}
+
+#[gpui::test]
+fn agent_dashboard_compact_toolbar_and_modal(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let (_, cx) = cx.add_window_view(workspace);
+    cx.simulate_resize(gpui::size(gpui::px(740.), gpui::px(520.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-a");
+    cx.run_until_parked();
+    let inbox = cx.debug_bounds("agents-action-i").unwrap();
+    let git = cx.debug_bounds("agents-action-g").unwrap();
+    let launch = cx.debug_bounds("agents-action-n").unwrap();
+    assert!(
+        inbox.right() <= git.left()
+            && git.right() <= launch.left()
+            && launch.right() <= gpui::px(740.)
+    );
+    cx.simulate_click(launch.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let dialog = cx.debug_bounds("agent-dialog").unwrap();
+    assert!(dialog.right() <= gpui::px(740.) && dialog.bottom() <= gpui::px(520.));
 }

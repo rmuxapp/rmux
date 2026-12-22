@@ -326,6 +326,60 @@ can supply their own labels. See [Codex setup](#codex-status-and-notifications)
 and [Claude Code setup](#claude-code-status-and-notifications). Neither
 provider configuration nor hook trust changes when you enable the dashboard.
 
+### Launch an agent
+
+Open **Agents → New agent** (**N** while the cards have focus). Choose
+Codex or Claude Code, browse to a trusted local project, enter the task
+and name the workspace. Enable **Add shell split** for a second terminal
+in the same directory. **Isolate in a Git worktree** checks out a new
+branch beside the repository root, starting from HEAD or the revision
+you enter. Existing uncommitted edits stay in their original directory.
+If startup fails after checkout, inspect the new worktree before retrying.
+
+The launcher requires the provider CLI on the app’s PATH and a sibling
+`rmuxctl` executable. The macOS app also looks in `~/.local/bin`,
+`~/.local/share/mise/shims` and `/usr/local/bin`. The task travels as a
+single command argument and may be visible in local process listings.
+Keep secrets out of it. Status reporting uses the provider setup above.
+Permissions and authentication stay with the provider.
+
+**Save preset** stores the provider, folder, workspace, base revision and
+layout options beside the settings file in `config.agents.json` for the
+default configuration. Use the same name to update a preset. Type a fresh
+task and new branch for each launch. Neither is saved in the preset.
+
+### Read the cards
+
+Elapsed time starts when rmux observes a report and stops on completion
+or error. Previews can show a launch task, reported activity and test
+summaries from visible output. Privacy mode hides that text. Git counts
+for launcher sessions refresh periodically against HEAD. Click the counts
+or **Worktrees** to inspect the local repository. A report can describe
+an entire terminal, so review the actual session before acting.
+
+### Compare worktrees
+
+Press **G** in Agents. Browse to the repository and choose **Refresh**
+after changing branches or files. **New worktree** creates a branch and
+opens a shell workspace without starting a provider. The first worktree
+is the comparison base. Each row includes tracked changes since the
+common ancestor and untracked file names. Line totals and **Compare
+changes** cover tracked files only. The preview shows up to 500 lines.
+Shared paths flag possible overlapping edits, even when Git can merge
+them cleanly. **Clean & merged** lists unlocked secondary worktrees with
+no local edits or unique commits. Review and remove them yourself in Git.
+
+### Triage requests
+
+Press **I** in Agents. Choose **1** Needs attention, **2** Completed,
+**3** Snoozed or **4** Review. Use the arrow keys to select a report.
+**Enter** opens its terminal. **S** snoozes an attention request for
+15 minutes or restores a snoozed request. The sidebar and menu bar still
+show live status. Use **Queue review** on completed work, then **Mark
+reviewed** to return it to Completed. These choices are attached to the
+live report and clear when its status changes or the terminal closes.
+**Esc** returns to the cards.
+
 ## Notifications and diagnostics
 
 Unread markers help identify background terminals that need attention. Open the

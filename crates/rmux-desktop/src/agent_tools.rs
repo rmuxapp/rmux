@@ -1,0 +1,1690 @@
+//! Secondary views owned by Agents. Only Launch and Create write outside rmux.
+use super::*;
+use anyhow::{Context as _, ensure};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use text_field::{EditEvent, TextField};
+type Root = WorkspaceWindow;
+type Cx<'a> = Context<'a, Root>;
+
+#[derive(Default, PartialEq, Eq, Copy, Clone)]
+enum Page {
+    #[default]
+    Cards,
+    Launch,
+    Inbox,
+    Trees,
+    Create,
+}
+#[derive(Default)]
+pub(super) struct Tools {
+    page: Page,
+    fields: Vec<Entity<TextField>>,
+    provider: usize,
+    isolated: bool,
+    split: bool,
+    presets: Vec<Preset>,
+    busy: bool,
+    message: String,
+    tree_source: Option<PathBuf>,
+    trees: Vec<git::Tree>,
+    index: usize,
+    patch: Option<String>,
+    clean_only: bool,
+    request: Option<(EntityId, u64)>,
+    changed: bool,
+    bucket: usize,
+    list_scroll: ScrollHandle,
+    pub(super) stats: HashMap<PathBuf, String>,
+    next_stats: Option<Instant>,
+    _scan: Option<Task<()>>,
+}
+pub(super) fn duration(sec: u64) -> String {
+    format!("{}m {:02}s", sec / 60, sec % 60)
+}
+impl Tools {
+    pub(super) fn active(&self) -> bool {
+        self.page != Page::Cards
+    }
+    pub(super) fn dialog(&self) -> bool {
+        matches!(self.page, Page::Launch | Page::Create)
+    }
+    pub(super) fn inbox(&self) -> bool {
+        self.page == Page::Inbox
+    }
+    pub(super) fn hide_done(&mut self) {
+        if matches!(self.bucket, 1 | 3) {
+            self.bucket = 0;
+            self.request = None;
+            self.changed = false;
+        }
+    }
+    fn accepts(&self, c: &Card, local: bool) -> bool {
+        (!local || c.window.is_none())
+            && match self.bucket {
+                0 => needs_attention(c.state) && !c.snoozed,
+                1 => c.state == State::Done && !c.review,
+                3 => c.state == State::Done && c.review,
+                _ => needs_attention(c.state) && c.snoozed,
+            }
+    }
+    pub(super) fn sync_inbox(&mut self, cards: &[Card], local: bool) {
+        if !self.inbox() {
+            return;
+        }
+        if !cards
+            .iter()
+            .any(|c| self.accepts(c, local) && Some((c.id, c.revision)) == self.request)
+        {
+            self.changed |= self.request.is_some();
+            self.request = cards
+                .iter()
+                .find(|c| self.accepts(c, local))
+                .map(|c| (c.id, c.revision));
+        }
+    }
+    fn value(&self, i: usize, cx: &App) -> String {
+        self.fields[i].read(cx).value().trim().to_owned()
+    }
+    fn repo(&self, cx: &App) -> PathBuf {
+        PathBuf::from(self.value(0, cx))
+    }
+    fn tree_visible(&self, i: usize, t: &git::Tree) -> bool {
+        !self.clean_only || (i > 0 && t.clean && t.merged && !t.locked)
+    }
+}
+fn button(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    active: bool,
+    cx: &Cx,
+    click: impl Fn(&mut Root, &mut Window, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .text_sm()
+        .rounded_md()
+        .border_1()
+        .border_color(if active {
+            color::accent()
+        } else {
+            color::border()
+        })
+        .text_color(if active {
+            color::accent()
+        } else {
+            color::foreground()
+        })
+        .bg(if active {
+            color::selected()
+        } else {
+            color::elevated()
+        })
+        .cursor_pointer()
+        .hover(|d| d.bg(color::hover()))
+        .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
+            if e.standard_click() {
+                cx.stop_propagation();
+                click(r, w, cx);
+                cx.notify();
+            }
+        }))
+        .child(title.into())
+}
+pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
+    let count = b
+        .cards
+        .iter()
+        .filter(|c| (!b.local || c.window.is_none()) && needs_attention(c.state) && !c.snoozed)
+        .count();
+    let mut row = div().flex().items_center().gap_2().flex_wrap();
+    for (id, title, key) in [
+        ("i", format!("Inbox {count}"), "I"),
+        ("g", "Worktrees".into(), "G"),
+        ("n", "+ New agent".into(), "N"),
+    ] {
+        row = row.child(
+            button(id, title, id == "n", cx, move |r, w, cx| {
+                r.show_agent_tools(id, None, w, cx)
+            })
+            .debug_selector(move || format!("agents-action-{id}"))
+            .when(width > 830. || (440.0..710.).contains(&width), |d| {
+                d.child(crate::keycap::cap(key))
+            }),
+        );
+    }
+    row
+}
+fn panel() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .min_w_0()
+        .bg(color::elevated())
+        .border_1()
+        .border_color(color::border())
+        .rounded_lg()
+}
+fn row() -> Div {
+    div().flex().items_center().gap_2().flex_wrap()
+}
+fn muted(s: impl Into<SharedString>) -> Div {
+    div().text_sm().text_color(color::muted()).child(s.into())
+}
+fn title(s: impl Into<SharedString>) -> Div {
+    div()
+        .text_lg()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(s.into())
+}
+fn field(t: &Tools, i: usize, label: &str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_1()
+        .min_w_0()
+        .child(muted(label.to_owned()))
+        .child(
+            div()
+                .bg(color::elevated())
+                .border_1()
+                .border_color(color::border())
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .child(t.fields[i].clone()),
+        )
+}
+impl Root {
+    fn tool(&mut self) -> &mut Tools {
+        &mut self.dashboard.as_mut().unwrap().tools
+    }
+    fn back_to_cards(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(b) = &mut self.dashboard else { return };
+        if b.tools.busy {
+            return;
+        }
+        b.tools.page = Page::Cards;
+        b.tools.fields.clear();
+        b.tools.message.clear();
+        b.tools.patch = None;
+        b.tools.trees.clear();
+        b.tools._scan = None;
+        b.focus.focus(w);
+        cx.notify();
+    }
+    pub(super) fn show_agent_tools(
+        &mut self,
+        key: &str,
+        path: Option<PathBuf>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.dashboard.as_ref().is_none_or(|b| b.tools.busy) {
+            return;
+        }
+        let path = path
+            .or_else(|| {
+                self.workspace_state
+                    .entries
+                    .get(self.workspace_state.active)?
+                    .workspace
+                    .read(cx)
+                    .active_tab()?
+                    .read(cx)
+                    .cached_directory(cx)
+            })
+            .or_else(|| cx.global::<InitialDirectory>().0.clone())
+            .unwrap_or_default();
+        let repo = path.to_string_lossy().to_string();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("Agent");
+        let b = self.dashboard.as_mut().unwrap();
+        b.focus.focus(w);
+        let t = &mut b.tools;
+        t.page = match key {
+            "i" => Page::Inbox,
+            "g" => Page::Trees,
+            "create" => Page::Create,
+            _ => Page::Launch,
+        };
+        b.expanded = false;
+        t.message.clear();
+        t.changed = false;
+        t.bucket = 0;
+        t.request = None;
+        t.list_scroll = ScrollHandle::new();
+        t.index = 0;
+        t.clean_only = false;
+        t.patch = None;
+        t.isolated = t.page == Page::Create;
+        t.sync_inbox(&b.cards, b.local);
+        t.fields.clear();
+        let len = match t.page {
+            Page::Trees => 1,
+            Page::Launch => 6,
+            Page::Create => 3,
+            _ => 0,
+        };
+        for text in [repo.as_str(), "HEAD", "", "", name, ""]
+            .into_iter()
+            .take(len)
+        {
+            let f = cx.new(|cx| TextField::new(text, cx));
+            cx.subscribe_in(&f, w, |r, field, e: &EditEvent, w, cx| {
+                let Some(b) = &mut r.dashboard else { return };
+                let Some(i) = b.tools.fields.iter().position(|f| f == field) else {
+                    return;
+                };
+                match e {
+                    EditEvent::Cancelled => r.back_to_cards(w, cx),
+                    EditEvent::Submitted { .. } if b.tools.page == Page::Trees => {
+                        r.scan_trees(w, cx)
+                    }
+                    EditEvent::Submitted { .. } => b.focus.focus(w),
+                    EditEvent::Changed(_) => {
+                        if i == 0
+                            && b.tools.page == Page::Trees
+                            && b.tools.tree_source.as_ref() != Some(&b.tools.repo(cx))
+                        {
+                            b.tools.trees.clear();
+                            b.tools.patch = None;
+                            b.tools._scan = None;
+                        }
+                        b.tools.message.clear();
+                        cx.notify();
+                    }
+                }
+            })
+            .detach();
+            t.fields.push(f);
+        }
+        if t.page == Page::Launch {
+            t.fields[3].read(cx).focus.focus(w);
+            if let Some(file) = cx.global::<Preferences>().agent_presets_path() {
+                let job = cx
+                    .background_executor()
+                    .spawn(async move { read_presets(&file) });
+                t._scan = Some(cx.spawn(async move |root, cx| {
+                    let result = job.await;
+                    let _ = root.update(cx, |r, cx| {
+                        if let Some(b) = &mut r.dashboard {
+                            match result {
+                                Ok(p) => b.tools.presets = p,
+                                Err(e) => b.tools.message = e.to_string(),
+                            }
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        } else if t.page == Page::Trees && !repo.is_empty() {
+            self.scan_trees(w, cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn update_agent_stats(&mut self, cx: &mut Cx) {
+        let Some(b) = &mut self.dashboard else { return };
+        if b.tools.next_stats.is_some_and(|n| Instant::now() < n) {
+            return;
+        }
+        let dirs = b
+            .cards
+            .iter()
+            .filter_map(|c| c.terminal.upgrade()?.read(cx).agent_directory.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        b.tools
+            .stats
+            .retain(|p, _| b.cards.iter().any(|c| c.directory.as_ref() == Some(p)));
+        if dirs.is_empty() {
+            return;
+        }
+        b.tools.next_stats = Some(Instant::now() + Duration::from_secs(30));
+        let focus = b.focus.clone();
+        let job = cx.background_executor().spawn(async move {
+            dirs.into_iter()
+                .take(16)
+                .filter_map(|p| Some((p.clone(), git::stats(&p).ok()?)))
+                .collect()
+        });
+        cx.spawn(async move |root, cx| {
+            let stats: HashMap<PathBuf, String> = job.await;
+            let _ = root.update(cx, |r, cx| {
+                if let Some(b) = &mut r.dashboard
+                    && b.focus == focus
+                {
+                    b.tools.stats.extend(stats);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn change_bucket(&mut self, i: usize) {
+        let b = self.dashboard.as_mut().unwrap();
+        b.tools.list_scroll = ScrollHandle::new();
+        b.tools.bucket = i;
+        b.tools.request = None;
+        b.tools.changed = false;
+        b.tools.sync_inbox(&b.cards, b.local);
+    }
+    pub(super) fn mark_review(&mut self, target: (EntityId, u64), w: &mut Window, cx: &mut Cx) {
+        self.refresh_dashboard(w.window_handle(), cx);
+        if let Some(c) = self.dashboard.as_ref().and_then(|b| {
+            b.cards
+                .iter()
+                .find(|c| (c.id, c.revision) == target && c.state == State::Done)
+        }) && let Some(term) = c.terminal.upgrade()
+        {
+            term.update(cx, |v, _| v.agent_review = !v.agent_review);
+            self.refresh_dashboard(w.window_handle(), cx);
+        }
+    }
+    fn request_action(
+        &mut self,
+        target: (EntityId, u64),
+        snooze: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.refresh_dashboard(w.window_handle(), cx);
+        let b = self.dashboard.as_mut().unwrap();
+        if b.tools.request != Some(target) {
+            return;
+        }
+        let Some(c) = b
+            .cards
+            .iter()
+            .find(|c| c.id == target.0 && c.revision == target.1)
+        else {
+            return;
+        };
+        if snooze {
+            let until =
+                (!c.snoozed).then(|| (c.revision, Instant::now() + Duration::from_secs(900)));
+            if let Some(term) = c.terminal.upgrade() {
+                term.update(cx, |v, _| v.agent_snooze = until);
+            }
+            b.tools.request = None;
+            b.tools.changed = false;
+            self.refresh_dashboard(w.window_handle(), cx);
+        } else {
+            b.filter = Filter::All;
+            b.selected = Some(target.0);
+            b.expanded = false;
+            self.open_card(target.0, w, cx);
+        }
+    }
+    pub(super) fn agent_tool_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) {
+        let b = self.dashboard.as_mut().unwrap();
+        let t = &mut b.tools;
+        let m = k.modifiers;
+        if m.alt || m.platform || m.control {
+            return;
+        }
+        let key = k.key.as_str();
+        if key == "escape" {
+            if t.patch.is_some() {
+                t.patch = None;
+            } else {
+                self.back_to_cards(w, cx);
+            }
+        } else if key == "tab" && !t.fields.is_empty() {
+            let ids: Vec<usize> = match t.page {
+                Page::Trees => vec![0],
+                Page::Create => vec![0, 1, 2],
+                _ if t.isolated => vec![0, 3, 1, 2, 4, 5],
+                _ => vec![0, 3, 4, 5],
+            };
+            let n = ids.len();
+            let i = ids
+                .iter()
+                .position(|&i| t.fields[i].read(cx).focus.is_focused(w))
+                .map_or(0, |i| (i + if m.shift { n - 1 } else { 1 }) % n);
+            t.fields[ids[i]].read(cx).focus.focus(w);
+        } else if !t.active() {
+            self.show_agent_tools(key, None, w, cx);
+        } else if t.inbox() {
+            let ids: Vec<_> = b
+                .cards
+                .iter()
+                .filter(|c| t.accepts(c, b.local))
+                .map(|c| (c.id, c.revision))
+                .collect();
+            match key {
+                "1" | "2" | "3" | "4" | "tab" => {
+                    let mut next = match key {
+                        "1" => 0,
+                        "2" => 1,
+                        "3" => 2,
+                        "4" => 3,
+                        _ => (t.bucket + if m.shift { 3 } else { 1 }) % 4,
+                    };
+                    if matches!(next, 1 | 3) && !cx.global::<Preferences>().agents_completed {
+                        if key != "tab" {
+                            return;
+                        }
+                        next = if t.bucket == 0 { 2 } else { 0 };
+                    }
+                    self.change_bucket(next);
+                }
+                "up" | "down" if !ids.is_empty() => {
+                    let i = ids.iter().position(|&x| Some(x) == t.request).unwrap_or(0);
+                    t.request = Some(
+                        ids[if key == "up" {
+                            i.saturating_sub(1)
+                        } else {
+                            (i + 1).min(ids.len() - 1)
+                        }],
+                    );
+                    if let Some(pos) = ids.iter().position(|&x| Some(x) == t.request) {
+                        t.list_scroll.scroll_to_item(pos);
+                    }
+                    t.changed = false;
+                }
+                "enter" if t.changed => t.changed = false,
+                "enter" | "s"
+                    if t.request.is_some()
+                        && !t.changed
+                        && (key != "s" || matches!(t.bucket, 0 | 2)) =>
+                {
+                    let target = t.request.unwrap();
+                    self.request_action(target, key == "s", w, cx);
+                }
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+    fn choose_repo(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let input = self.tool().fields[0].clone();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose repository".into()),
+        });
+        cx.spawn_in(w, async move |root, cx| {
+            let result: Result<Option<PathBuf>> =
+                async { Ok(picker.await??.and_then(|paths| paths.into_iter().next())) }.await;
+            drop(permit);
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    let Some(b) = &mut r.dashboard else { return };
+                    if b.tools.fields.first() != Some(&input) {
+                        return;
+                    }
+                    match result {
+                        Ok(Some(path)) => {
+                            if let Some(path) = path.to_str() {
+                                input.update(cx, |f, cx| f.replace_draft(path, cx));
+                                if b.tools.page == Page::Trees {
+                                    r.scan_trees(w, cx);
+                                }
+                            } else {
+                                b.tools.message = "This folder name is not valid UTF-8.".into();
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => b.tools.message = e.to_string(),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+    fn scan_trees(&mut self, w: &mut Window, cx: &mut Cx) {
+        let b = self.dashboard.as_mut().unwrap();
+        b.focus.focus(w);
+        let t = &mut b.tools;
+        let path = t.repo(cx);
+        t.tree_source = Some(path.clone());
+        t.message = "Reading local worktrees…".into();
+        t.trees.clear();
+        t.index = 0;
+        t.clean_only = false;
+        t.patch = None;
+        let dir = path.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { git::inspect(&dir) });
+        t._scan = Some(cx.spawn(async move |r, cx| {
+            let result = job.await;
+            let _ = r.update(cx, |r, cx| {
+                let Some(b) = &mut r.dashboard else { return };
+                let t = &mut b.tools;
+                match result {
+                    Ok(trees) => {
+                        t.message.clear();
+                        t.index = trees
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, tree)| path.starts_with(&tree.path))
+                            .max_by_key(|(_, tree)| tree.path.as_os_str().len())
+                            .map_or(0, |(i, _)| i);
+                        for c in &b.cards {
+                            if let Some(dir) = &c.directory
+                                && let Some(tree) = trees.iter().find(|tree| &tree.path == dir)
+                            {
+                                t.stats.insert(dir.clone(), tree.changes.clone());
+                            }
+                        }
+                        t.trees = trees;
+                    }
+                    Err(e) => t.message = format!("{e:#}"),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+    fn inspect_patch(&mut self, cx: &mut Cx) {
+        let t = self.tool();
+        let Some(tree) = t.trees.get(t.index) else {
+            return;
+        };
+        let path = tree.path.clone();
+        let main = t.trees[0].path.clone();
+        t.message = "Comparing tracked files…".into();
+        let dir = path.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { git::patch(&dir, &main) });
+        t._scan = Some(cx.spawn(async move |r, cx| {
+            let result = job.await;
+            let _ = r.update(cx, |r, cx| {
+                let Some(b) = &mut r.dashboard else { return };
+                let t = &mut b.tools;
+                if t.trees.get(t.index).is_none_or(|tree| tree.path != path) {
+                    return;
+                }
+                match result {
+                    Ok(patch) => {
+                        t.message.clear();
+                        t.patch = Some(patch);
+                    }
+                    Err(e) => t.message = e.to_string(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn save_preset(&mut self, cx: &mut Cx) {
+        let t = self.tool();
+        if t.busy {
+            return;
+        }
+        let Some(file) = cx.global::<Preferences>().agent_presets_path() else {
+            t.message = "No configuration folder".into();
+            return;
+        };
+        let name = t.value(5, cx);
+        if name.is_empty() || name.len() > 64 {
+            t.message = "Enter a preset name (up to 64 bytes).".into();
+            return;
+        }
+        let p = Preset {
+            name,
+            repo: t.repo(cx),
+            base: t.value(1, cx),
+            workspace: t.value(4, cx),
+            provider: t.provider,
+            isolated: t.isolated,
+            split: t.split,
+        };
+        t.busy = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { write_preset(&file, p) });
+        let focus = self.dashboard.as_ref().unwrap().focus.clone();
+        cx.spawn(async move |r, cx| {
+            let result = job.await;
+            let _ = r.update(cx, |r, cx| {
+                if let Some(b) = &mut r.dashboard
+                    && b.focus == focus
+                {
+                    b.tools.busy = false;
+                    match result {
+                        Ok(p) => {
+                            b.tools.presets = p;
+                            b.tools.message = "Preset saved.".into();
+                        }
+                        Err(e) => b.tools.message = e.to_string(),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn launch_agent(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.launch_with(w, cx, agent_command);
+    }
+    fn launch_with(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+        command: impl FnOnce(usize, &str) -> Result<Vec<std::ffi::OsString>> + Send + 'static,
+    ) {
+        let Some(b) = &self.dashboard else { return };
+        let t = &b.tools;
+        if t.busy {
+            return;
+        }
+        if self.command_launching
+            || self.automation_available(cx).is_err()
+            || self.workspace_state.entries.len() >= 64
+        {
+            self.tool().message = "Window busy or workspace limit reached.".into();
+            return;
+        }
+        let only = t.page == Page::Create;
+        let dir = t.repo(cx);
+        let base = t.value(1, cx);
+        let branch = t.value(2, cx);
+        let isolate = t.isolated;
+        let split = t.split && !only;
+        let provider = t.provider;
+        let task = if only { String::new() } else { t.value(3, cx) };
+        let Some(name) =
+            normalized_workspace_name(&if only { branch.clone() } else { t.value(4, cx) })
+        else {
+            self.tool().message = "Enter a valid workspace or branch name.".into();
+            return;
+        };
+        if !dir.is_absolute()
+            || (!only && (task.is_empty() || task.starts_with('-') || task.len() > 8192))
+            || (isolate && branch.is_empty())
+        {
+            self.tool().message = if !dir.is_absolute() {
+                "Choose an absolute folder path."
+            } else if isolate && branch.is_empty() {
+                "Enter a new branch name."
+            } else {
+                "Enter a task up to 8192 bytes without a leading dash."
+            }
+            .into();
+            return;
+        }
+        let prefs = cx.global::<Preferences>();
+        let (scroll, colors, palette) = (
+            prefs.scrollback_bytes(),
+            prefs.terminal_colors(),
+            prefs.effective_palette(),
+        );
+        let focus = b.focus.clone();
+        self.command_launching = true;
+        self.tool().busy = true;
+        focus.focus(w);
+        self.tool().message = "Preparing workspace…".into();
+        let summary = task.chars().take(160).collect::<String>();
+        let job = cx.background_executor().spawn(async move {
+            ensure!(dir.is_dir(), "Folder does not exist");
+            let cmd = if only {
+                vec![]
+            } else {
+                command(provider, &task)?
+            };
+            let environment = if only {
+                Vec::new()
+            } else {
+                provider_environment()
+            };
+            let path = if isolate {
+                git::create(&dir, &base, &branch)?
+            } else {
+                dir
+            };
+            let prepare = || -> Result<_> {
+                let shell = || {
+                    TerminalView::prepare(
+                        shell_history::shell(80, 24, Some(&path), scroll, None)?,
+                        colors,
+                        palette,
+                    )
+                };
+                let second = split.then(shell).transpose()?;
+                let first = if only {
+                    shell()?
+                } else {
+                    TerminalView::prepare(
+                        Session::command_in_with_environment(
+                            &cmd,
+                            80,
+                            24,
+                            Some(&path),
+                            scroll,
+                            &environment,
+                        )?,
+                        colors,
+                        palette,
+                    )?
+                };
+                Ok((first, second))
+            };
+            let (first, second) = prepare().with_context(|| {
+                format!(
+                    "Could not launch in {}. Existing worktrees were kept.",
+                    path.display()
+                )
+            })?;
+            Ok::<_, anyhow::Error>((path, first, second))
+        });
+        cx.spawn_in(w, async move |root, cx| {
+            let result = job.await;
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    r.command_launching = false;
+                    let current = r.dashboard.as_ref().is_some_and(|b| b.focus == focus);
+                    if current {
+                        r.tool().busy = false;
+                    }
+                    let result = (|| -> Result<()> {
+                        let (path, first, second) = result?;
+                        ensure!(
+                            !cx.global::<Shutdowns>().quitting
+                                && r.workspace_state.entries.len() < 64,
+                            "Window unavailable. Any created worktree is retained."
+                        );
+                        let prefs = cx.global::<Preferences>();
+                        let size = CellMetrics::new(prefs.font_size);
+                        let family: SharedString = prefs.font_family.clone().into();
+                        let label = (!only).then(|| {
+                            if provider == 0 {
+                                "Codex".to_owned()
+                            } else {
+                                "Claude Code".to_owned()
+                            }
+                        });
+                        let seed = TerminalSeed::Ready(first, size, family.clone());
+                        let i = r
+                            .add_configured(
+                                1,
+                                false,
+                                None,
+                                Some(path.clone()),
+                                false,
+                                Some((seed, label)),
+                                w,
+                                cx,
+                            )
+                            .context("Could not add workspace")?;
+                        let entry = &mut r.workspace_state.entries[i];
+                        entry.name = name;
+                        entry.project_directory = Some(path.clone());
+                        let tab = entry
+                            .workspace
+                            .read(cx)
+                            .active_tab()
+                            .cloned()
+                            .context("Workspace has no tab")?;
+                        if let Some(term) = tab.read(cx).active_terminal().cloned() {
+                            term.update(cx, |v, _| {
+                                if !only {
+                                    v.agent_directory = Some(path.clone());
+                                    v.agent_task = Some(summary);
+                                }
+                            });
+                        }
+                        if let Some(second) = second {
+                            let seed = TerminalSeed::Ready(second, size, family);
+                            tab.update(cx, |tab, cx| {
+                                tab.add_seed_at(
+                                    None,
+                                    SplitAxis::Columns,
+                                    false,
+                                    Some(path),
+                                    false,
+                                    Some((seed, None)),
+                                    w,
+                                    cx,
+                                )
+                            });
+                        }
+                        if current && r.automation_available(cx).is_ok() {
+                            r.select(i, w, cx);
+                        } else if current {
+                            r.tool().message = "Workspace started in the background.".into();
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = result {
+                        if current && r.dashboard.is_some() {
+                            r.tool().message = format!("{e:#}");
+                        } else {
+                            r.notice = Some(format!("Agent launch: {e:#}"));
+                        }
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+    pub(super) fn agent_tool_view(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+        let b = self.dashboard.as_ref().unwrap();
+        let t = &b.tools;
+        let width =
+            f32::from(w.viewport_size().width) - if self.sidebar { self.sidebar_width } else { 0. };
+        let heading = match t.page {
+            Page::Inbox => "Inbox",
+            Page::Trees => "Worktrees",
+            Page::Launch => "New agent",
+            _ => "New worktree",
+        };
+        let mut content = div().flex().flex_col().gap_3().w_full();
+        if !t.message.is_empty() {
+            content = content.child(
+                div()
+                    .text_sm()
+                    .text_color(color::warning())
+                    .child(t.message.clone()),
+            );
+        }
+        if t.busy {
+            content = content.child(muted("Please wait…"));
+        } else {
+            content = content.child(match t.page {
+                Page::Inbox => inbox_view(b, width, cx),
+                Page::Trees => tree_view(t, width, cx),
+                _ => launch_view(t, cx),
+            });
+        }
+        if t.dialog() {
+            return div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x00000099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_3()
+                .child(
+                    div()
+                        .id("agent-dialog")
+                        .debug_selector(|| "agent-dialog".into())
+                        .overflow_y_scroll()
+                        .max_h(relative(1.))
+                        .w(px(600.))
+                        .max_w(relative(1.))
+                        .rounded_lg()
+                        .shadow_lg()
+                        .bg(color::elevated())
+                        .child(content),
+                )
+                .into_any_element();
+        }
+        div()
+            .size_full()
+            .bg(color::background())
+            .flex()
+            .flex_col()
+            .key_context("Agents")
+            .track_focus(&b.focus)
+            .on_key_down(cx.listener(Self::dashboard_key))
+            .child(
+                row()
+                    .px_4()
+                    .py_3()
+                    .flex_shrink_0()
+                    .when(!self.sidebar && cfg!(target_os = "macos"), |d| {
+                        d.pl(px(80.))
+                    })
+                    .child(button(
+                        "agents-back",
+                        "‹ Agents",
+                        false,
+                        cx,
+                        |r, w, cx| r.back_to_cards(w, cx),
+                    ))
+                    .child(title(heading))
+                    .when(t.inbox(), |d| {
+                        d.child(
+                            button(
+                                "inbox-scope",
+                                if b.local {
+                                    "This window ⇄"
+                                } else {
+                                    "All windows ⇄"
+                                },
+                                false,
+                                cx,
+                                |r, _, _| {
+                                    let b = r.dashboard.as_mut().unwrap();
+                                    b.local = !b.local;
+                                    b.choose_first();
+                                    let i = b.tools.bucket;
+                                    r.change_bucket(i);
+                                },
+                            )
+                            .ml_auto(),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("tool-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_4()
+                    .child(div().mx_auto().child(content)),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(color::border())
+                    .px_4()
+                    .py_2()
+                    .child(crate::keycap::guide(if t.inbox() {
+                        &[
+                            ("↑↓", "Select"),
+                            ("Tab", "Filter"),
+                            ("S", "Snooze / restore"),
+                            ("Enter", "Open"),
+                            ("Esc", "Back"),
+                        ]
+                    } else {
+                        &[("Tab", "Next field"), ("Esc", "Back")]
+                    })),
+            )
+            .into_any_element()
+    }
+}
+fn launch_view(t: &Tools, cx: &Cx) -> Div {
+    let agent = t.page == Page::Launch;
+    let mut form = panel().p_5().gap_3().child(
+        row()
+            .justify_between()
+            .child(title(if agent { "New agent" } else { "New worktree" }))
+            .child(button("close-agent-dialog", "×", false, cx, |r, w, cx| {
+                r.back_to_cards(w, cx)
+            })),
+    );
+    if agent {
+        let mut presets = row();
+        for (i, p) in t.presets.iter().enumerate() {
+            let p = p.clone();
+            presets = presets.child(button(
+                ("preset", i),
+                p.name.clone(),
+                false,
+                cx,
+                move |r, _, cx| {
+                    let t = r.tool();
+                    t.provider = p.provider;
+                    t.split = p.split;
+                    t.isolated = p.isolated;
+                    for (i, s) in [
+                        (0, p.repo.to_string_lossy().to_string()),
+                        (1, p.base.clone()),
+                        (2, String::new()),
+                        (4, p.workspace.clone()),
+                        (5, p.name.clone()),
+                    ] {
+                        t.fields[i].update(cx, |f, cx| f.replace_draft(&s, cx));
+                    }
+                },
+            ));
+        }
+        if !t.presets.is_empty() {
+            form = form.child(muted("Presets")).child(presets);
+        }
+        form = form.child(
+            row()
+                .child(button("codex", "Codex", t.provider == 0, cx, |r, _, _| {
+                    r.tool().provider = 0
+                }))
+                .child(button(
+                    "claude",
+                    "Claude Code",
+                    t.provider == 1,
+                    cx,
+                    |r, _, _| r.tool().provider = 1,
+                )),
+        );
+    }
+    form = form.child(
+        row()
+            .child(field(t, 0, "Repository · absolute folder path"))
+            .child(button(
+                "choose-folder",
+                "Browse…",
+                false,
+                cx,
+                Root::choose_repo,
+            )),
+    );
+    if agent {
+        form = form
+            .child(field(
+                t,
+                3,
+                "Task · passed to the agent as a command argument",
+            ))
+            .child(
+                row()
+                    .child(button(
+                        "isolate",
+                        if t.isolated {
+                            "✓ Isolate in a Git worktree"
+                        } else {
+                            "+ Isolate in a Git worktree"
+                        },
+                        t.isolated,
+                        cx,
+                        |r, _, _| {
+                            let t = r.tool();
+                            t.isolated = !t.isolated;
+                        },
+                    ))
+                    .child(button(
+                        "split",
+                        if t.split {
+                            "✓ Add shell split"
+                        } else {
+                            "+ Add shell split"
+                        },
+                        t.split,
+                        cx,
+                        |r, _, _| {
+                            let t = r.tool();
+                            t.split = !t.split;
+                        },
+                    )),
+            );
+    }
+    if t.isolated {
+        form = form.child(
+            row()
+                .child(field(t, 1, "Start from"))
+                .child(field(t, 2, "New branch")),
+        );
+        if !t.value(2, cx).is_empty()
+            && let Ok(path) = git::destination(&t.repo(cx), &t.value(2, cx))
+        {
+            form = form.child(muted(format!("Proposed folder · {}", path.display())));
+        }
+    }
+    if agent {
+        form=form.child(field(t,4,"Workspace name"))
+            .child(row().child(field(t,5,"Preset name · excludes task and new branch")).child(button("save-preset","Save preset",false,cx,|r,_,cx|r.save_preset(cx))))
+            .child(muted("Uses rmuxctl. Review permissions in the terminal. Codex status requires configured hooks."));
+    }
+    form.child(
+        row()
+            .justify_end()
+            .child(button("cancel-launch", "Cancel", false, cx, |r, w, cx| {
+                r.back_to_cards(w, cx)
+            }))
+            .child(button(
+                "launch",
+                if agent {
+                    "Launch agent"
+                } else {
+                    "Create and open workspace"
+                },
+                true,
+                cx,
+                |r, w, cx| r.launch_agent(w, cx),
+            )),
+    )
+}
+fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
+    let t = &b.tools;
+    let prefs = cx.global::<Preferences>();
+    let previews = prefs.agents_previews && !prefs.agents_privacy;
+    let mut filters = row();
+    for (i, name) in ["Needs attention", "Completed", "Snoozed", "Review"]
+        .into_iter()
+        .enumerate()
+    {
+        if matches!(i, 1 | 3) && !prefs.agents_completed {
+            continue;
+        }
+        let n = b
+            .cards
+            .iter()
+            .filter(|c| {
+                (!b.local || c.window.is_none())
+                    && match i {
+                        0 => needs_attention(c.state) && !c.snoozed,
+                        1 => c.state == State::Done && !c.review,
+                        3 => c.state == State::Done && c.review,
+                        _ => c.snoozed,
+                    }
+            })
+            .count();
+        filters = filters.child(
+            button(
+                ("inbox-bucket", i),
+                format!("{name}  {n}"),
+                t.bucket == i,
+                cx,
+                move |r, _, _| r.change_bucket(i),
+            )
+            .child(crate::keycap::cap((i + 1).to_string())),
+        );
+    }
+    let mut list = div()
+        .id("inbox-list")
+        .track_scroll(&t.list_scroll)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .max_h(px(if width < 650. { 160. } else { 450. }))
+        .overflow_y_scroll();
+    let mut detail = panel().flex_1();
+    for c in b.cards.iter().filter(|c| t.accepts(c, b.local)) {
+        let target = (c.id, c.revision);
+        let selected = t.request == Some(target);
+        let tint = match c.state {
+            State::Error => color::danger(),
+            State::Done => color::success(),
+            _ => color::warning(),
+        };
+        list = list.child(
+            button(
+                ("request", c.id),
+                c.name.clone(),
+                selected,
+                cx,
+                move |r, _, _| {
+                    let t = r.tool();
+                    t.request = Some(target);
+                    t.changed = false;
+                },
+            )
+            .flex_shrink_0()
+            .flex_col()
+            .items_start()
+            .overflow_hidden()
+            .p_3()
+            .child(
+                muted(format!("{} · {} · {}", c.app, c.badge, duration(c.elapsed)))
+                    .text_color(tint),
+            ),
+        );
+        if !selected {
+            continue;
+        }
+        detail = detail
+            .child(title(format!("{} · {}", c.app, c.badge)).text_color(tint))
+            .child(muted(format!("{} · {}", c.name, c.location)));
+        if previews {
+            detail = detail
+                .child(title(c.task.clone()))
+                .child(div().text_sm().child(c.message.clone()));
+            let mut log = div()
+                .bg(color::background())
+                .p_3()
+                .rounded_md()
+                .font_family(FONT_FAMILY)
+                .text_xs();
+            for l in &c.lines {
+                log = log.child(div().truncate().child(l.clone()));
+            }
+            detail = detail.child(log);
+        } else {
+            detail = detail.child(muted("Terminal previews are hidden."));
+        }
+        detail = detail.child(muted(
+            "Review the current prompt in the original terminal. Snoozing affects only this inbox.",
+        ));
+        if t.changed {
+            detail = detail.child(
+                muted("Selection changed. Press Enter to confirm the highlighted request.")
+                    .text_color(color::warning()),
+            );
+        }
+        detail = detail.child(
+            row()
+                .when(c.state == State::Done, |d| {
+                    d.child(button(
+                        "review-inbox",
+                        if c.review {
+                            "Mark reviewed"
+                        } else {
+                            "Queue review"
+                        },
+                        false,
+                        cx,
+                        move |r, w, cx| r.mark_review(target, w, cx),
+                    ))
+                })
+                .when(matches!(t.bucket, 0 | 2), |d| {
+                    d.child(button(
+                        "snooze",
+                        if c.snoozed { "Restore" } else { "Snooze 15m" },
+                        false,
+                        cx,
+                        move |r, w, cx| r.request_action(target, true, w, cx),
+                    ))
+                })
+                .child(button(
+                    "request-open",
+                    "Open terminal",
+                    true,
+                    cx,
+                    move |r, w, cx| r.request_action(target, false, w, cx),
+                )),
+        );
+    }
+    let body = div()
+        .flex()
+        .gap_3()
+        .when(width < 650., |d| d.flex_col())
+        .child(list.when(width >= 650., |d| d.w(px(275.))))
+        .child(detail);
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(filters)
+        .when(t.request.is_none(), |d| {
+            d.child(muted("No requests in this filter."))
+        })
+        .when(t.request.is_some(), |d| d.child(body))
+}
+fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
+    let mut view = div().flex().flex_col().gap_3().child(
+        row()
+            .child(field(t, 0, "Local repository"))
+            .child(button(
+                "choose-folder",
+                "Browse…",
+                false,
+                cx,
+                Root::choose_repo,
+            ))
+            .child(button("refresh-trees", "Refresh", false, cx, |r, w, cx| {
+                r.scan_trees(w, cx)
+            }))
+            .child(button(
+                "new-tree",
+                "+ New worktree",
+                true,
+                cx,
+                |r, w, cx| {
+                    let path = r.tool().repo(cx);
+                    r.show_agent_tools("create", Some(path), w, cx);
+                },
+            )),
+    );
+    if t.trees.is_empty() {
+        return view;
+    }
+    if let Some(patch) = &t.patch {
+        view = view.child(
+            row()
+                .child(button(
+                    "patch-back",
+                    "‹ Worktrees",
+                    false,
+                    cx,
+                    |r, _, _| r.tool().patch = None,
+                ))
+                .child(title(t.trees[t.index].branch.clone()))
+                .child(muted("Tracked changes · first 500 lines")),
+        );
+        let mut log = panel().font_family(FONT_FAMILY).text_xs().gap_0();
+        for line in patch.lines().take(500) {
+            let tint = match line.chars().next() {
+                Some('+') => color::success(),
+                Some('-') => color::danger(),
+                Some('@') => color::accent(),
+                _ => color::foreground(),
+            };
+            log = log.child(
+                div()
+                    .text_color(tint)
+                    .child(line.chars().take(512).collect::<String>()),
+            );
+        }
+        return view.child(log);
+    }
+    let mut filters = row();
+    for (i, label) in ["All worktrees", "Clean & merged"].into_iter().enumerate() {
+        filters = filters.child(button(
+            ("tree-filter", i),
+            label,
+            t.clean_only == (i == 1),
+            cx,
+            move |r, _, _| {
+                let t = r.tool();
+                t.clean_only = i == 1;
+                t.index = t
+                    .trees
+                    .iter()
+                    .enumerate()
+                    .position(|(i, tree)| t.tree_visible(i, tree))
+                    .unwrap_or(usize::MAX);
+            },
+        ));
+    }
+    view = view.child(filters.child(muted(format!("Base · {}", t.trees[0].branch))));
+    let mut list = div().flex().flex_col().gap_2();
+    let mut detail = panel().flex_1().child(muted(
+        "Select a worktree. Clean & merged excludes the primary and locked trees.",
+    ));
+    for (i, tree) in t
+        .trees
+        .iter()
+        .enumerate()
+        .filter(|(i, tree)| t.tree_visible(*i, tree))
+    {
+        list = list.child(
+            button(
+                ("tree", i),
+                tree.branch.clone(),
+                i == t.index,
+                cx,
+                move |r, _, _| {
+                    let t = r.tool();
+                    t.index = i;
+                    t._scan = None;
+                    t.message.clear();
+                },
+            )
+            .flex_col()
+            .items_start()
+            .p_3()
+            .overflow_hidden()
+            .child(muted(tree.changes.clone())),
+        );
+        if i != t.index {
+            continue;
+        }
+        let path = tree.path.clone();
+        detail=panel().flex_1().child(title(tree.branch.clone())).child(muted(path.display().to_string()))
+            .child(row().child(tree.comparison.clone()).child(muted(tree.changes.clone())))
+            .child(muted("File counts include untracked files. Line totals cover tracked changes since the common ancestor."));
+        let mut shared = false;
+        for other in t.trees.iter().filter(|other| other.path != tree.path) {
+            let files: Vec<_> = tree.files.intersection(&other.files).collect();
+            if files.is_empty() {
+                continue;
+            }
+            shared = true;
+            detail = detail.child(
+                muted(format!(
+                    "{} shared files with {}",
+                    files.len(),
+                    other.branch
+                ))
+                .text_color(color::warning()),
+            );
+            for f in files.iter().take(12) {
+                detail = detail.child(div().text_sm().truncate().child((*f).clone()));
+            }
+        }
+        if !shared {
+            detail = detail.child(muted("No shared paths found in the available changes."));
+        }
+        detail = detail.child(
+            row()
+                .child(button(
+                    "reveal-tree",
+                    "Reveal folder",
+                    false,
+                    cx,
+                    move |_, _, cx| cx.reveal_path(&path),
+                ))
+                .child(button(
+                    "compare",
+                    "Compare changes",
+                    true,
+                    cx,
+                    |r, _, cx| r.inspect_patch(cx),
+                )),
+        );
+    }
+    view.child(
+        div()
+            .flex()
+            .items_start()
+            .gap_3()
+            .when(width < 650., |d| d.flex_col())
+            .child(list.when(width >= 650., |d| d.w(px(260.))))
+            .child(detail),
+    )
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Preset {
+    name: String,
+    repo: PathBuf,
+    base: String,
+    workspace: String,
+    provider: usize,
+    isolated: bool,
+    split: bool,
+}
+fn read_presets(path: &Path) -> Result<Vec<Preset>> {
+    if !path.try_exists()? {
+        return Ok(vec![]);
+    }
+    ensure!(path.metadata()?.len() <= 131072, "Preset file too large");
+    let p: Vec<Preset> = serde_json::from_slice(&std::fs::read(path)?)?;
+    ensure!(
+        p.len() <= 24 && p.iter().all(|p| p.provider < 2),
+        "Invalid presets"
+    );
+    Ok(p)
+}
+fn write_preset(path: &Path, preset: Preset) -> Result<Vec<Preset>> {
+    use std::io::Write;
+    let parent = path.parent().context("Missing settings folder")?;
+    std::fs::create_dir_all(parent)?;
+    let mut presets = read_presets(path)?;
+    presets.retain(|p| p.name != preset.name);
+    ensure!(presets.len() < 24, "At most 24 presets");
+    presets.push(preset);
+    let data = serde_json::to_vec_pretty(&presets)?;
+    ensure!(data.len() <= 131072, "Preset file too large");
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(&data)?;
+    temp.persist(path)?;
+    Ok(presets)
+}
+// Finder does not inherit an interactive shell's PATH. Extend only the child
+// process and keep existing paths first. Never interpolate the task into a shell.
+fn provider_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        let mut dirs: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p.is_absolute())
+            .collect();
+        for extra in [
+            home.join(".local/bin"),
+            home.join(".local/share/mise/shims"),
+            PathBuf::from("/usr/local/bin"),
+        ] {
+            if !dirs.contains(&extra) {
+                dirs.push(extra);
+            }
+        }
+        if let Ok(path) = std::env::join_paths(dirs) {
+            return vec![("PATH".into(), path)];
+        }
+    }
+    Vec::new()
+}
+fn agent_command(provider: usize, task: &str) -> Result<Vec<std::ffi::OsString>> {
+    ensure!(
+        !task.trim().is_empty() && !task.trim_start().starts_with('-') && !task.contains('\0'),
+        "Invalid task"
+    );
+    let client = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+        "rmuxctl.exe"
+    } else {
+        "rmuxctl"
+    });
+    let argv = client_command(client, provider, task)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let paths = provider_environment()
+            .into_iter()
+            .next()
+            .map(|(_, v)| v)
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        let program = &argv[1];
+        ensure!(
+            std::env::split_paths(&paths)
+                .filter(|p| p.is_absolute())
+                .any(|p| p
+                    .join(program)
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)),
+            "{} is unavailable on the app's PATH. Check your CLI setup before launching.",
+            program.to_string_lossy()
+        );
+    }
+    Ok(argv)
+}
+fn client_command(client: PathBuf, provider: usize, task: &str) -> Result<Vec<std::ffi::OsString>> {
+    ensure!(
+        client.is_file(),
+        "Install rmuxctl beside rmux to launch agents"
+    );
+    let name = match provider {
+        0 => "codex",
+        1 => "claude",
+        _ => anyhow::bail!("Unknown provider"),
+    };
+    Ok(vec![client.into_os_string(), name.into(), task.into()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Preset, agent_command, read_presets, write_preset};
+    #[test]
+    fn agent_tools_presets_replace_by_name_and_reject_malformed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agents.json");
+        for provider in [0, 1] {
+            let p = Preset {
+                name: "Feature".into(),
+                repo: dir.path().to_owned(),
+                base: "main".into(),
+                workspace: "Shop".into(),
+                provider,
+                isolated: true,
+                split: true,
+            };
+            assert_eq!(write_preset(&path, p).unwrap().len(), 1);
+        }
+        assert_eq!(read_presets(&path).unwrap()[0].provider, 1);
+        let data = std::fs::read_to_string(&path).unwrap();
+        assert!(!data.contains("task"));
+        std::fs::write(&path, "{").unwrap();
+        assert!(read_presets(&path).is_err());
+        assert!(agent_command(0, "--version").is_err());
+    }
+
+    #[cfg(all(test, unix, feature = "ui-tests"))]
+    #[gpui::test]
+    fn agent_tools_launcher_runs_literal_task_in_named_workspace(cx: &mut gpui::TestAppContext) {
+        use super::{Duration, client_command};
+        use crate::window_view::agent_ui_tests::{setup, workspace};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let client = dir.path().join("fixture client");
+        std::fs::write(
+            &client,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > received\nexec /bin/cat\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o700)).unwrap();
+        setup(cx);
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a n");
+        let task = "Check $HOME; $(false) and 'quotes'";
+        h.update(cx, |root, w, cx| {
+            let t = root.tool();
+            assert!(t.dialog());
+            for (i, val) in [
+                (0, dir.path().to_str().unwrap()),
+                (3, task),
+                (4, "Checkout"),
+            ] {
+                t.fields[i].update(cx, |f, cx| f.replace_draft(val, cx));
+            }
+            root.launch_with(w, cx, move |provider, task| {
+                client_command(client, provider, task)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        h.update(cx, |root, _, _| {
+            assert_eq!(root.workspace_state.entries.len(), 3);
+            assert_eq!(
+                root.workspace_state.entries[root.workspace_state.active].name,
+                "Checkout"
+            );
+            assert!(root.dashboard.is_none());
+        })
+        .unwrap();
+        for _ in 0..100 {
+            if std::fs::read_to_string(dir.path().join("received")).ok()
+                == Some(format!("codex\n{task}\n"))
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("The fixture did not receive the literal prompt");
+    }
+}
+
+#[cfg(all(test, unix, feature = "ui-tests"))]
+mod review_tests {
+    use crate::window_view::agent_ui_tests::{pane, report, setup, workspace};
+    use rmux_terminal::program_status::State;
+    #[gpui::test]
+    fn agent_tools_review_queue(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            report(pane(r, 1, cx), "Codex", State::Done, cx)
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a i 2");
+        h.update(cx, |r, w, cx| {
+            let target = r.tool().request.unwrap();
+            r.mark_review(target, w, cx);
+            assert!(r.tool().request.is_none());
+            r.change_bucket(3);
+            assert_eq!(r.tool().request, Some(target));
+            r.mark_review(target, w, cx);
+            assert!(r.tool().request.is_none());
+        })
+        .unwrap();
+    }
+}

@@ -902,6 +902,9 @@ impl Preferences {
     }
     /// Keep recovery beside the selected config, isolating alternate profiles
     /// and test launches from the user's normal saved workspace.
+    pub fn agent_presets_path(&self) -> Option<std::path::PathBuf> {
+        self.source.as_ref().map(|path| path.with_extension("agents.json"))
+    }
     pub fn recovery_path(&self) -> Option<std::path::PathBuf> {
         if !self.restore_session { return None; }
         self.session_file.clone().or_else(|| self.source.as_ref().map(|path| path.with_extension("session.json")))

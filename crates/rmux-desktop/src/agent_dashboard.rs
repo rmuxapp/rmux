@@ -1,4 +1,8 @@
-//! Window-local, read-only overview. Never retain a closed terminal or send it input.
+//! The overview never sends input to a reporting terminal.
+#[path = "agent_git.rs"]
+mod git;
+#[path = "agent_tools.rs"]
+mod tools;
 use super::*;
 use crate::chrome_style as color;
 use rmux_terminal::program_status::State;
@@ -35,9 +39,19 @@ struct Card {
     progress: Option<u8>,
     output: Option<u64>,
     lines: Vec<String>,
+    revision: u64,
+    terminal: WeakEntity<TerminalView>,
+    directory: Option<std::path::PathBuf>,
+    branch: Option<String>,
+    task: String,
+    message: String,
+    elapsed: u64,
+    review: bool,
+    snoozed: bool,
 }
 
 pub(super) struct Dashboard {
+    tools: tools::Tools,
     cards: Vec<Card>,
     selected: Option<EntityId>,
     stale: bool,
@@ -156,6 +170,7 @@ impl WorkspaceWindow {
             }
         });
         self.dashboard = Some(Dashboard {
+            tools: tools::Tools::default(),
             cards: Vec::new(),
             selected: None,
             stale: false,
@@ -225,10 +240,40 @@ impl WorkspaceWindow {
                     progress: record.progress,
                     output: None,
                     lines: vec![],
+                    terminal: terminal.downgrade(),
+                    revision: view.program_status_revision,
+                    directory: view
+                        .agent_directory
+                        .clone()
+                        .or_else(|| view.snapshot_directory.clone())
+                        .filter(|_| view.session.remote_destination().is_none()),
+                    branch: view.git_branch.clone(),
+                    task: if previews {
+                        if record.title.is_empty() {
+                            view.agent_task.clone().unwrap_or_default()
+                        } else {
+                            record.title.clone()
+                        }
+                    } else {
+                        String::new()
+                    },
+                    message: if previews {
+                        record.message.clone()
+                    } else {
+                        String::new()
+                    },
+                    elapsed: view
+                        .agent_elapsed
+                        .unwrap_or_else(|| view.agent_started.elapsed())
+                        .as_secs(),
+                    review: view.agent_review,
+                    snoozed: view.agent_snooze.is_some_and(|(rev, until)| {
+                        rev == view.program_status_revision && until > std::time::Instant::now()
+                    }),
                 };
                 if previews
                     && (!board.local || destination.is_none())
-                    && board.filter.accepts(record.state)
+                    && (board.tools.inbox() || board.filter.accepts(record.state))
                     && (!board.expanded || board.selected == Some(id))
                 {
                     let bytes = view.session.output_bytes();
@@ -240,18 +285,34 @@ impl WorkspaceWindow {
                         card.lines = preview(&frame.text_with_limit(32768).0);
                     }
                 }
+                // Highlight an actual test summary from the visible terminal, never infer a result from progress.
+                if card.message.is_empty()
+                    && let Some(summary) = card.lines.iter().rev().find(|s| {
+                        let line = s.trim_start();
+                        line.starts_with("test result: ")
+                            || line.starts_with("Tests: ")
+                            || line.starts_with("Test Suites: ")
+                    })
+                {
+                    card.message = summary.clone();
+                }
                 cards.push(card);
             },
         );
         let board = self.dashboard.as_mut().unwrap();
+        if !prefs.agents_completed {
+            board.tools.hide_done();
+        }
         if !prefs.agents_completed && board.filter == Filter::Done {
             board.filter = Filter::All;
             board.choose_first();
             cx.notify();
         }
+        board.tools.sync_inbox(&cards, board.local);
         if board.reconcile(cards) {
             cx.notify();
         }
+        self.update_agent_stats(cx);
         true
     }
 
@@ -291,6 +352,10 @@ impl WorkspaceWindow {
         };
         let key = &event.keystroke;
         let m = key.modifiers;
+        if board.tools.active() || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g")) {
+            self.agent_tool_key(key, window, cx);
+            return;
+        }
         if m.platform || m.control || m.alt {
             return;
         }
@@ -429,7 +494,9 @@ impl WorkspaceWindow {
                     .flex_1()
                     .min_w_0()
                     .when(!narrow, |label| label.truncate())
-                    .when(narrow, |label| label.whitespace_normal().line_height(px(14.)))
+                    .when(narrow, |label| {
+                        label.whitespace_normal().line_height(px(14.))
+                    })
                     .text_size(px(if narrow { 12. } else { 13. }))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
@@ -467,10 +534,17 @@ impl WorkspaceWindow {
         let prefs = cx.global::<Preferences>();
         let previews = prefs.agents_previews && !prefs.agents_privacy;
         let completed = prefs.agents_completed;
+        let dialog = self.dashboard.as_ref().unwrap().tools.dialog();
+        let overlay = dialog.then(|| self.agent_tool_view(window, cx));
+        if !dialog && self.dashboard.as_ref().unwrap().tools.active() {
+            return self.agent_tool_view(window, cx);
+        }
         let board = self.dashboard.as_mut().unwrap();
         if !previews {
             board.expanded = false;
             for card in &mut board.cards {
+                card.task.clear();
+                card.message.clear();
                 card.lines.clear();
                 card.output = None;
             }
@@ -497,9 +571,9 @@ impl WorkspaceWindow {
         let card_height = if expanded {
             (height - 146.).max(280.)
         } else if !previews {
-            120.
+            146.
         } else {
-            ((height - 162.) / 2.).clamp(170., 282.)
+            ((height - 162.) / 2.).clamp(220., 310.)
         };
         let mut filters = div()
             .flex()
@@ -567,7 +641,7 @@ impl WorkspaceWindow {
             .gap_2();
         if cards.is_empty() {
             let message = if board.cards.is_empty() {
-                "No reports yet. Start a configured Codex or Claude session in a terminal."
+                "No reports yet. Choose New agent or start a configured session in a terminal."
             } else {
                 "No agents match this filter."
             };
@@ -607,7 +681,7 @@ impl WorkspaceWindow {
                 } else {
                     c.badge.to_string()
                 };
-                let line_count = (((card_height - 118.) / 18.).floor() as usize).clamp(2, 14);
+                let line_count = (((card_height - 172.) / 18.).floor() as usize).clamp(2, 14);
                 let mut pane = div()
                     .id(("agent-card", id))
                     .flex_1()
@@ -647,15 +721,20 @@ impl WorkspaceWindow {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(c.name.clone()),
                             )
-                            .child(div().text_color(color::muted()).child("↗")),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(color::muted())
+                                    .child(tools::duration(c.elapsed)),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(color::muted())
-                            .child(c.location.clone()),
-                    )
+                    .child(div().text_xs().truncate().text_color(color::muted()).child(
+                        if let Some(branch) = &c.branch {
+                            format!("{} · {}", c.location, branch)
+                        } else {
+                            c.location.clone()
+                        },
+                    ))
                     .child(
                         div()
                             .flex()
@@ -670,6 +749,16 @@ impl WorkspaceWindow {
                             .child(div().flex_shrink_0().text_color(tint).child(status)),
                     );
                 if previews {
+                    let activity = if c.task.is_empty() {
+                        c.message.clone()
+                    } else if !c.message.is_empty() && c.message != c.task {
+                        format!("{} · {}", c.message, c.task)
+                    } else {
+                        c.task.clone()
+                    };
+                    if !activity.is_empty() {
+                        pane = pane.child(div().text_sm().truncate().child(activity));
+                    }
                     let mut output = div()
                         .flex_1()
                         .min_h_0()
@@ -703,6 +792,62 @@ impl WorkspaceWindow {
                             ),
                     );
                 }
+                let revision = c.revision;
+                let directory = c.directory.clone();
+                let stats = directory
+                    .as_ref()
+                    .and_then(|dir| board.tools.stats.get(dir))
+                    .cloned();
+                pane = pane.child(
+                    div()
+                        .mt_auto()
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .gap_2()
+                        .when_some(directory, |d, path| {
+                            d.child(
+                                div()
+                                    .id(("agent-changes", id))
+                                    .flex_1()
+                                    .truncate()
+                                    .text_color(color::accent())
+                                    .child(stats.unwrap_or_else(|| "Worktrees ↗".into()))
+                                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                                        cx.stop_propagation();
+                                        if e.standard_click() {
+                                            this.show_agent_tools("g", Some(path.clone()), w, cx);
+                                        }
+                                    })),
+                            )
+                        })
+                        .when(c.state == State::Done, |d| {
+                            d.child(
+                                div()
+                                    .id(("review", id))
+                                    .text_color(color::accent())
+                                    .child(if c.review {
+                                        "In review"
+                                    } else {
+                                        "Queue review"
+                                    })
+                                    .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
+                                        cx.stop_propagation();
+                                        if e.standard_click() {
+                                            r.mark_review((id, revision), w, cx);
+                                        }
+                                    })),
+                            )
+                        })
+                        .child(div().ml_auto().text_color(color::muted()).child(
+                            if needs_attention(c.state) {
+                                "Open request ↗"
+                            } else {
+                                "Open terminal ↗"
+                            },
+                        )),
+                );
                 row = row.child(pane);
             }
             for _ in group.len()..columns {
@@ -712,6 +857,7 @@ impl WorkspaceWindow {
         }
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(color::background())
@@ -741,6 +887,7 @@ impl WorkspaceWindow {
                             })
                             .child("Agents"),
                     )
+                    .when(width >= 710., |d| d.child(tools::actions(board, width, cx)))
                     .child(
                         div()
                             .id("agent-scope")
@@ -780,6 +927,9 @@ impl WorkspaceWindow {
                             .child(icons::icon("close")),
                     ),
             )
+            .when(width < 710., |d| {
+                d.child(div().px_3().pb_2().child(tools::actions(board, width, cx)))
+            })
             .child(filters)
             .child(grid)
             .child(
@@ -825,6 +975,7 @@ impl WorkspaceWindow {
                         .when(board.stale, |d| d.text_color(color::warning())),
                     ),
             )
+            .when_some(overlay, |d, overlay| d.child(overlay))
             .into_any_element()
     }
 }

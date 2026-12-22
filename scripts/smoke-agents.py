@@ -42,7 +42,7 @@ for line in sys.stdin:
 
 def exercise(root, cycles, idle_seconds):
     config = root / "config.json"
-    config.write_text('{"confirm_close":"never","native_notifications":false}')
+    config.write_text('{"confirm_close":"never","native_notifications":false,"agents_enabled":true}')
     endpoint = root / "rpc"
     shell = root / "fixture-shell"
     shell.write_text('''#!/bin/sh

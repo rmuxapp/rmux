@@ -671,6 +671,12 @@ struct TerminalView {
     notifications: notifications::History,
     engine_notification_revision: u64,
     progress: Option<rmux_terminal::Progress>,
+    agent_task: Option<String>,
+    agent_review: bool,
+    agent_started: std::time::Instant,
+    agent_elapsed: Option<std::time::Duration>,
+    agent_directory: Option<std::path::PathBuf>,
+    agent_snooze: Option<(u64, std::time::Instant)>,
     program_status: Option<rmux_terminal::program_status::Summary>,
     program_status_revision: u64,
     status_details: Option<Vec<rmux_terminal::program_status::Record>>,
@@ -1021,6 +1027,20 @@ impl TerminalView {
                             {
                                 view.attention.status();
                             }
+                            if let Some(next) = &status {
+                                if view.program_status.as_ref().is_none_or(|prev| prev.record.id != next.record.id ||
+                                    (matches!(prev.record.state, State::Done | State::Error | State::Idle) && next.record.state == State::Working)) {
+                                    view.agent_started = std::time::Instant::now();
+                                    view.agent_elapsed = None;
+                                }
+                                if matches!(next.record.state, State::Done | State::Error) {
+                                    view.agent_elapsed.get_or_insert(view.agent_started.elapsed());
+                                } else {
+                                    view.agent_elapsed = None;
+                                }
+                            }
+                            view.agent_review = false;
+                            view.agent_snooze = None;
                             view.program_status = status;
                             view.program_status_revision = revision;
                             events::publish("surface.status_changed", cx.entity_id(), None, cx);
@@ -1157,6 +1177,12 @@ impl TerminalView {
             notifications: Default::default(),
             engine_notification_revision: 0,
             progress: None,
+            agent_task: None,
+            agent_review: false,
+            agent_started: std::time::Instant::now(),
+            agent_elapsed: None,
+            agent_directory: None,
+            agent_snooze: None,
             program_status: None,
             program_status_revision: 0,
             status_details: None,

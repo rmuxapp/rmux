@@ -40,6 +40,8 @@ input, or finished across projects. Press **2** for **Needs attention**, then
 jump directly to a waiting agent. Hide terminal previews in Settings when
 sharing your screen.
 
+- In Agents, press **N** to [launch an agent](docs/user-guide.md#launch-an-agent)
+  in a named workspace, **G** to compare worktrees or **I** to triage requests.
 - Toggle the dashboard with **⇧⌘A** on macOS or **Ctrl+Alt+A** on Linux and Windows.
 - Jump to the next agent needing attention in this window with **⌘⌥J** or **Ctrl+Alt+J**.
 - With [Unix socket automation](docs/guide/automation.md#unix-socket-automation)
