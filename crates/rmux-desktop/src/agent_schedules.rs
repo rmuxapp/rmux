@@ -184,6 +184,26 @@ impl Board {
         }
         Ok(())
     }
+    // Consume a private snapshot. Use exactly the same overlap, host, size,
+    // ID and dependency checks as a real tick without advancing the clock.
+    pub fn test_queue(mut self, path: &Path, expected: &Schedule) -> Result<Vec<super::Item>> {
+        let index = self
+            .schedules
+            .iter()
+            .position(|s| s == expected)
+            .context("Schedule changed. Return to Schedules and refresh.")?;
+        let start = self.items.len();
+        match self.queue_occurrence(path, index)? {
+            Outcome::Queued(_) => Ok(self.items.split_off(start)),
+            Outcome::Overlap => anyhow::bail!(
+                "A previous task or terminal is still open. A run due now would be skipped."
+            ),
+            Outcome::Full => anyhow::bail!(
+                "The board needs room for every step. Remove finished tasks before the next run."
+            ),
+            _ => anyhow::bail!("Cannot test this occurrence."),
+        }
+    }
     fn queue_occurrence(&mut self, path: &Path, index: usize) -> Result<Outcome> {
         let s = &self.schedules[index];
         ensure!(s.on_host(), "Schedule requires its assigned host.");

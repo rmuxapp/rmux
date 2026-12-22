@@ -963,6 +963,26 @@ end or revoke it with **A** in Schedules before resolving the missed run.
 Runs skipped because the board was full or a previous run was still open
 are listed separately.
 
+#### Test a saved schedule
+
+Select an upcoming schedule on its assigned computer and press **T**
+(**Test schedule**). For a paused schedule, the test uses the next time
+eligible for resume. **T** repeats the check and **Esc** returns to
+Schedules. Use **Page Up/Down** to scroll through a long workflow.
+
+The test simulates one manual run against a copy of the current board.
+It checks for overlapping work and enough room for the entire run.
+Steps appear in dependency order. Each shows its folder and provider.
+On macOS and Linux, rmux checks for executable copies of rmuxctl and the
+provider CLI without starting them. For an isolated step, the test
+resolves the base commit and checks the proposed branch and worktree
+destination. New tasks on the board can change those proposed names.
+
+The test creates no tasks, branches or worktrees and grants no permission
+to launch. It does not check provider sign-in, run the prompt, or validate
+auto-start policy. Existing approvals and scheduled runs remain active.
+Refresh Schedules if the schedule changed during the check.
+
 #### Assign a schedule to one computer
 
 On macOS or Linux, select a schedule, press **O** and confirm **Assign

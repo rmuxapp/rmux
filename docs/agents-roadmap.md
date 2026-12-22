@@ -1361,3 +1361,23 @@ dark window and a 740 × 850 light window. No live provider participated.
 
 All 58 focused schedule, task, team and workflow tests passed, along with
 the macOS desktop development build.
+
+### Phase 5 follow-up — test a saved schedule
+
+**T** rehearses manual queueing on the assigned host, including after a
+hypothetical resume. It uses the normal queue operation on an in-memory
+board and checks the stored schedule and proposed tasks again after
+inspecting the steps. The report lists prerequisites first and identifies
+provider setup errors, missing folders and conflicting Git destinations.
+Leaving the view discards the result. No approval is needed or granted.
+
+The keyboard fixture used a temporary Git repository, reversed dependency
+order, a branch collision and a retest. It compared board bytes and the
+worktree list before and after testing. Additional checks covered a missing
+folder, simulated provider failure, cancellation, a schedule advancing
+during inspection and a previous run still open. Offscreen GPUI captures
+at 1190 × 825 dark and 740 × 850 light used simulated provider availability.
+The test covers manual launch preparation. Live authentication, actual
+provider responses and automatic launch policy are outside its scope.
+
+All 63 focused tests and the macOS desktop development build passed.

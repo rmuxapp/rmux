@@ -4,6 +4,8 @@
 mod launch;
 #[path = "agent_schedule_runs.rs"]
 mod runs;
+#[path = "agent_schedule_test.rs"]
+mod trial;
 use super::*;
 pub(super) use runs::Bookmark;
 use tasks::schedules::{Operation as Op, Outcome, Source, time};
@@ -31,6 +33,7 @@ pub(super) struct Panel {
     pub(super) page_scroll: ScrollHandle,
     draft: Option<Draft>,
     runs: Option<runs::Cursor>,
+    trial: Option<trial::Test>,
     #[cfg(unix)]
     launch: Option<launch::Review>,
     #[cfg(unix)]
@@ -50,6 +53,9 @@ const PRESETS: [(&str, &str); 3] = [
 ];
 impl Panel {
     pub(super) fn active_scroll(&self) -> &ScrollHandle {
+        if let Some(test) = &self.trial {
+            return &test.scroll;
+        }
         self.review_scroll.as_ref().unwrap_or_else(|| {
             self.runs
                 .as_ref()
@@ -84,6 +90,13 @@ impl Panel {
                 ("PgUp/PgDn", "Scroll"),
                 ("Enter", "Approve"),
                 ("Esc", "Back"),
+            ];
+        }
+        if self.trial.is_some() {
+            return &[
+                ("PgUp/PgDn", "Scroll"),
+                ("T", "Test again"),
+                ("Esc", "Schedules"),
             ];
         }
         if let Some(cursor) = &self.runs {
@@ -277,8 +290,17 @@ impl Root {
             return true;
         }
         #[cfg(unix)]
-        if s.launch.is_some() || (s.runs.is_none() && matches!(key, "a" | "w")) {
+        if s.launch.is_some() || (s.runs.is_none() && s.trial.is_none() && matches!(key, "a" | "w"))
+        {
             return self.scheduled_launch_key(key, w, cx);
+        }
+        if s.trial.is_some() {
+            match key {
+                "escape" => s.trial = None,
+                "t" => self.test_schedule(w, cx),
+                _ => {}
+            }
+            return true;
         }
         if matches!(key, "c" | "d") {
             let Some(current) = board.schedules.get(s.index) else {
@@ -305,6 +327,7 @@ impl Root {
                 b.focus.focus(w);
             }
             "n" if count > 0 => self.begin_schedule(w, cx),
+            "t" if current.is_some_and(trial::available) => self.test_schedule(w, cx),
             "r" => self.task_request(None, w, cx),
             "up" | "down" => {
                 s.index = if key == "up" {
@@ -755,6 +778,9 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         }
         return body.child(launch::editor(t, review, cx));
     }
+    if let Some(test) = &s.trial {
+        return trial::view(body, t, &board.schedules[s.index], test, cx);
+    }
     if let Some(c) = s.runs.as_ref() {
         return body.child(runs::view(t, s, c, width, cx));
     }
@@ -986,6 +1012,9 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                         ))
                     },
                 )
+                .when(trial::available(current), |r| {
+                    r.child(action("t", "Test schedule", cx))
+                })
                 .child(action("delete", "Delete", cx)),
         );
     if let Some(at) = current.missed
