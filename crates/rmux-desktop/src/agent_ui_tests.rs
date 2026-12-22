@@ -1266,6 +1266,82 @@ fn agent_dashboard_compact_toolbar_and_modal(cx: &mut gpui::TestAppContext) {
     assert!(dialog.right() <= gpui::px(740.) && dialog.bottom() <= gpui::px(520.));
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn agent_quiet_usage_matching_and_exit(cx: &mut gpui::TestAppContext) {
+    use std::time::{Duration, Instant};
+    setup(cx);
+    cx.update(|cx| {
+        let mut prefs = cx.global::<Preferences>().clone();
+        prefs.native_notifications = false;
+        prefs.agents_stall_minutes = 1;
+        cx.set_global(prefs.clone());
+        cx.set_global(preferences::AppearanceBaseline(prefs));
+    });
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    let mut env = Vec::new();
+    let term = h
+        .update(cx, |root, _, cx| {
+            let term = pane(root, 1, cx);
+            report(term.clone(), "Claude", State::Working, cx);
+            term.update(cx, |v, cx| {
+                v.agent_usage = Some(
+                    crate::agent_usage::Monitor::bind(1, &mut env, cx.background_executor())
+                        .unwrap(),
+                );
+                v.agent_last_report = Some(Instant::now() - Duration::from_secs(70));
+                v.refresh_stall(cx);
+                assert!(v.agent_quiet());
+            });
+            term
+        })
+        .unwrap();
+    let tx = std::os::unix::net::UnixDatagram::unbound().unwrap();
+    tx.send_to(b"[1,20,8,5400,200000,null]", &env[0].1).unwrap();
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.update(|cx| {
+            term.read(cx)
+                .agent_usage
+                .as_ref()
+                .unwrap()
+                .last_activity("rmux-claude")
+                .is_some()
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.update(|cx| {
+        term.update(cx, |v, cx| {
+            v.refresh_stall(cx);
+            assert!(v.agent_quiet(), "another program must not inherit usage");
+            v.agent_snooze = Some((
+                v.program_status_revision,
+                Instant::now() + Duration::from_secs(60),
+            ));
+            v.program_status.as_mut().unwrap().record.id = "rmux-claude".into();
+            v.refresh_stall(cx);
+            assert!(!v.agent_quiet() && v.agent_snooze.is_none());
+            assert_eq!(v.notifications.iter().count(), 1);
+            v.session.shutdown_handle().request().unwrap();
+        })
+    });
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.update(|cx| term.read(cx).process_exit.is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.update(|cx| {
+        let v = term.read(cx);
+        assert!(v.process_exit.is_some() && v.agent_usage.is_none());
+        assert!(!v.agent_quiet());
+    });
+}
+
 #[gpui::test]
 fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppContext) {
     use std::time::{Duration, Instant};

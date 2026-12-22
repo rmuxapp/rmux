@@ -177,10 +177,10 @@ impl Tools {
     fn accepts(&self, c: &Card, local: bool) -> bool {
         (!local || c.window.is_none())
             && match self.bucket {
-                0 => c.attention() && !c.snoozed,
+                0 => c.attention() && c.snooze_minutes.is_none(),
                 1 => c.state == State::Done && !c.review,
                 3 => c.state == State::Done && c.review,
-                2 => c.attention() && c.snoozed,
+                2 => c.attention() && c.snooze_minutes.is_some(),
                 _ => false,
             }
     }
@@ -284,7 +284,7 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     let count = b
         .cards
         .iter()
-        .filter(|c| (!b.local || c.window.is_none()) && c.attention() && !c.snoozed)
+        .filter(|c| (!b.local || c.window.is_none()) && c.attention() && c.snooze_minutes.is_none())
         .count();
     let mut row = div().flex().items_center().gap_2().flex_wrap();
     for (id, title, key) in [
@@ -703,7 +703,7 @@ impl Root {
         };
         if snooze {
             let until =
-                (!c.snoozed).then(|| (c.revision, Instant::now() + Duration::from_secs(900)));
+                c.snooze_minutes.is_none().then(|| (c.revision, Instant::now() + Duration::from_secs(900)));
             if let Some(term) = c.terminal.upgrade() {
                 term.update(cx, |v, _| {
                     if v.program_status_revision == c.revision && v.agent_needs_attention() {
@@ -2105,10 +2105,10 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
             .filter(|c| {
                 (!b.local || c.window.is_none())
                     && match i {
-                        0 => c.attention() && !c.snoozed,
+                        0 => c.attention() && c.snooze_minutes.is_none(),
                         1 => c.state == State::Done && !c.review,
                         3 => c.state == State::Done && c.review,
-                        _ => c.attention() && c.snoozed,
+                        _ => c.attention() && c.snooze_minutes.is_some(),
                     }
             })
             .count();
@@ -2184,7 +2184,7 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                     .w_full()
                     .justify_between()
                     .child(badge(c.badge, tint))
-                    .child(muted(duration(c.elapsed)).text_xs()),
+                    .child(muted(c.snooze_minutes.map_or_else(|| duration(c.elapsed), |m| format!("Snoozed · {m}m left"))).text_xs()),
             )
             .child(
                 div()
@@ -2292,7 +2292,7 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                     d.child(
                         button(
                             "snooze",
-                            if c.snoozed { "Restore" } else { "Snooze 15m" },
+                            if c.snooze_minutes.is_some() { "Restore" } else { "Snooze 15m" },
                             false,
                             cx,
                             move |r, w, cx| r.request_action(target, true, w, cx),

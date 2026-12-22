@@ -608,3 +608,21 @@ and one past the launch boundary stayed unchanged. A branch rename stopped
 a fixture launch. Offscreen GPUI showed recovered sample data in dark
 1280 × 880 and light 720 × 740 windows. Killing Git mid-write, live
 providers and a crash after the final dispatch marker remain unverified.
+
+### Phase 3 follow-up — session health and usage freshness
+
+The selected agent Summary separates status report age, elapsed time,
+progress, quiet duration, remaining Inbox snooze and usage sample age.
+Claude readings include a context bar when supplied. Codex labels the
+latest request and unavailable fields. Usage can reset the quiet timer
+only for the matching provider. Claude redraws, omitted metrics and
+capacity changes alone do not count. Codex completion events count
+even without token values.
+
+13 desktop and two CLI tests passed on macOS with a development build.
+A local PTY and Unix socket exercised mismatched usage, matching activity,
+snooze clearing, notice deduplication and receiver shutdown. A fixture
+hook sent numeric usage through the local rmuxctl executable. Offscreen
+GPUI rendered sample Codex and Claude data and the snoozed Inbox at
+1280 × 880 dark and Claude at 660 × 780 light. Live provider delivery,
+OS notification banners and physical sleep behavior remain unverified.

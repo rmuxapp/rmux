@@ -1024,6 +1024,12 @@ Context usage at 90% or above and readings at least two minutes old
 appear in the warning color. An old reading alone doesn't mean a task
 has stalled.
 
+Press **V** on an agent and open **Summary** to compare the age of its
+last status report with the latest usage reading. A status line redraw
+can refresh usage numbers while the agent remains quiet. The context
+bar shows only the percentage reported by Claude Code. A missing
+percentage leaves the bar hidden.
+
 - **Codex** shows input and output tokens for the most recent completed
   model request reported by the [PostModelRequest hook](https://learn.chatgpt.com/docs/hooks).
   This may include a subagent request. It is a single reading without
@@ -1195,13 +1201,16 @@ to 1440 in `agents_stall_minutes` in Settings JSON.
 A terminal with one **Working** report moves to **Needs attention** with
 a **Quiet** badge after the interval passes without a status report,
 terminal progress change or new usage activity. Checks run every ten
-seconds. Repeated identical Claude status line readings and ordinary
-terminal output don't reset the timer. A long-running task can still be
+seconds. Only usage from the matching provider counts. A completed
+Codex request counts even when it omits token totals. Claude status line
+redraws, missing fields, changes to capacity alone and ordinary terminal
+output don't reset the timer. A long-running task can still be
 healthy. rmux leaves the process and the provider's state unchanged.
 
 Open the terminal from the Inbox or use the next-attention shortcut.
-Press **S** in the Inbox to snooze the entry for 15 minutes. New progress
-clears the quiet flag and snooze. The sidebar, Mission Control and macOS
+Press **S** in the Inbox to snooze the entry for 15 minutes. Check
+**Snoozed** or the selected agent’s **Summary** for the time remaining.
+New progress clears the quiet flag and snooze. The sidebar, Mission Control and macOS
 menu bar keep showing live attention status during snooze.
 
 Each quiet period generates at most one notice. Turn off **Agent

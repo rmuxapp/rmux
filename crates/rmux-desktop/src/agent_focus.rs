@@ -464,6 +464,105 @@ pub(super) fn controls(b: &Dashboard, split: bool, cx: &Context<WorkspaceWindow>
             pane_tabs(b, split, cx)
         })
 }
+fn token_count(value: u64) -> String {
+    let mut digits = value.to_string();
+    let mut i = digits.len();
+    while i > 3 {
+        i -= 3;
+        digits.insert(i, ',');
+    }
+    digits
+}
+
+fn usage_panel(reading: crate::agent_usage::Reading) -> Div {
+    let (provider, input, output, used, limit, cost) = reading.packet;
+    let claude = provider == rmux_protocol::USAGE_CLAUDE;
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded_md()
+        .bg(color::surface())
+        .border_1()
+        .border_color(color::border());
+    if !reading.has_data() {
+        let (source, help) = reading.lines();
+        return panel
+            .child(div().text_sm().child(source))
+            .child(label(help));
+    }
+    let heading = if claude {
+        "Latest context"
+    } else {
+        "Latest model request"
+    };
+    panel = panel.child(
+        row()
+            .flex_wrap()
+            .justify_between()
+            .child(tools::title(heading).text_sm())
+            .child(
+                label(reading.age())
+                    .when(reading.age_minutes >= 2, |d| d.text_color(color::warning())),
+            ),
+    );
+    let metric = |name: &str, value: String| {
+        row()
+            .flex_wrap()
+            .justify_between()
+            .child(label(name.to_owned()))
+            .child(div().text_sm().child(value))
+    };
+    if claude {
+        if let Some(p) = used {
+            let capacity =
+                limit.map_or(String::new(), |n| format!(" of {} tokens", token_count(n)));
+            let tint = if p >= 9000 {
+                color::warning()
+            } else {
+                color::accent()
+            };
+            panel = panel
+                .child(metric(
+                    "Window used",
+                    format!("{:.1}%{capacity}", p as f64 / 100.),
+                ))
+                .child(
+                    div().h(px(5.)).rounded_full().bg(color::border()).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(tint)
+                            .w(relative(p as f32 / 10000.)),
+                    ),
+                );
+        } else if let Some(limit) = limit {
+            panel = panel.child(metric(
+                "Window limit",
+                format!("{} tokens", token_count(limit)),
+            ));
+        } else {
+            panel = panel.child(metric("Window used", "Unavailable".into()));
+        }
+    }
+    let count = |value: Option<u64>| value.map_or_else(|| "—".to_owned(), token_count);
+    panel = panel.child(metric(
+        "Tokens",
+        format!("{} in · {} out", count(input), count(output)),
+    ));
+    if claude {
+        panel.child(metric(
+            "Session cost",
+            cost.map_or("Unavailable".into(), |v| {
+                format!("Est. USD {:.4}", v as f64 / 1_000_000.)
+            }),
+        ))
+    } else {
+        panel.child(label("Context and cost unavailable"))
+    }
+}
+
 fn pane(b: &Dashboard, c: &Card, cx: &Context<WorkspaceWindow>) -> Div {
     let private = cx.global::<Preferences>().agents_privacy;
     let mut body = div()
@@ -529,22 +628,46 @@ fn pane(b: &Dashboard, c: &Card, cx: &Context<WorkspaceWindow>) -> Div {
         {
             body = body.child(label(result.clone()));
         }
-        if let Some(progress) = c.progress {
-            body = body.child(label(format!(
-                "{progress}% · {} min elapsed",
-                c.elapsed / 60
-            )));
-        }
-        if let Some(reading) = c.usage.filter(|_| crate::agent_usage::allowed(cx)) {
-            let (source, details) = reading.lines();
-            body = body.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(color::surface())
-                    .child(label(source))
-                    .child(div().text_sm().child(details)),
+        let elapsed = tools::duration(c.elapsed);
+        let progress = c
+            .progress
+            .map_or(elapsed.clone(), |p| format!("{p}% · {elapsed}"));
+        let mut health = div().flex().flex_col().gap_1().child(
+            row()
+                .flex_wrap()
+                .justify_between()
+                .child(label(if c.progress.is_some() {
+                    "Progress · elapsed"
+                } else {
+                    "Elapsed"
+                }))
+                .child(label(progress)),
+        );
+        if let Some(minutes) = c.last_report {
+            let age = if minutes == 0 {
+                "<1m ago".to_owned()
+            } else {
+                format!("{minutes}m ago")
+            };
+            health = health.child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(label("Last report"))
+                    .child(label(age)),
             );
+        }
+        if let Some(minutes) = c.quiet_minutes {
+            health = health.child(
+                label(format!("No progress update for {minutes} min")).text_color(color::warning()),
+            );
+        }
+        if let Some(minutes) = c.snooze_minutes {
+            health = health.child(label(format!("Inbox snoozed · {minutes}m left")));
+        }
+        body = body.child(health);
+        if let Some(reading) = c.usage.filter(|_| crate::agent_usage::allowed(cx)) {
+            body = body.child(usage_panel(reading));
         }
         if !private {
             body = body.child(tools::title("Worktree changes").text_base());
@@ -861,6 +984,13 @@ mod tests {
         preferences::{AppearanceBaseline, Preferences},
         window_view::agent_ui_tests::{pane, report, setup, workspace},
     };
+    #[test]
+    fn agent_usage_exact_token_counts() {
+        assert_eq!(super::token_count(0), "0");
+        assert_eq!(super::token_count(1000), "1,000");
+        assert_eq!(super::token_count(200000), "200,000");
+        assert_eq!(super::token_count(1_000_000_000_000), "1,000,000,000,000");
+    }
     #[gpui::test]
     fn agent_dashboard_focus_in_owning_window(cx: &mut gpui::TestAppContext) {
         setup(cx);

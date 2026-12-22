@@ -105,7 +105,7 @@ struct Card {
     usage: Option<crate::agent_usage::Reading>,
     last_report: Option<u64>,
     review: bool,
-    snoozed: bool,
+    snooze_minutes: Option<u64>,
     quiet: bool,
     quiet_minutes: Option<u64>,
 }
@@ -361,8 +361,10 @@ impl WorkspaceWindow {
                         .unwrap_or_else(|| view.agent_started.elapsed())
                         .as_secs(),
                     review: view.agent_review,
-                    snoozed: view.agent_snooze.is_some_and(|(rev, until)| {
-                        rev == view.program_status_revision && until > std::time::Instant::now()
+                    snooze_minutes: view.agent_snooze.and_then(|(rev, until)| {
+                        let left = until.saturating_duration_since(std::time::Instant::now());
+                        (rev == view.program_status_revision && !left.is_zero())
+                            .then(|| left.as_nanos().div_ceil(60_000_000_000) as u64)
                     }),
                 };
                 if previews

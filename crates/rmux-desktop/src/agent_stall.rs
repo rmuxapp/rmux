@@ -85,8 +85,9 @@ impl TerminalView {
         let mut activity = self.agent_last_report.max(self.stall.progress);
         if limit.is_some()
             && let Some(monitor) = &self.agent_usage
+            && let Some(summary) = &self.program_status
         {
-            activity = activity.max(monitor.last_activity());
+            activity = activity.max(monitor.last_activity(&summary.record.id));
         }
         let quiet = activity.filter(|at| {
             limit.is_some_and(|minutes| {
