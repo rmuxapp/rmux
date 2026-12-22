@@ -178,6 +178,19 @@ impl Tasks {
             || self.dependency.is_some()
             || !self.trail.is_empty()
     }
+    pub(super) fn list_selection(&self) -> Option<(&ScrollHandle, usize)> {
+        if self.reading_channel()
+            || self.reviewing_team()
+            || self.schedules.is_some()
+            || self.library.is_some()
+        {
+            return None;
+        }
+        self.board
+            .items
+            .get(self.selected)
+            .map(|_| (&self.scroll, self.selected))
+    }
     pub(super) fn channel_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
         self.channel.as_ref().map(channels::Reader::guide)
     }
@@ -408,6 +421,14 @@ impl Root {
             Action::Delete => Some((
                 "Delete task",
                 "Permanently removes this task and prompt from the board. Worktrees and history stay intact.",
+            )),
+            Action::Approve if item.schedule.is_some() => Some((
+                "Approve",
+                if schedules::awaiting_review(&self.tool().tasks.board, &item, cx) {
+                    AUTO_REVIEW
+                } else {
+                    "Marks this work done. If auto-start is already approved, the next step or run can start automatically once this terminal closes. Check Schedules before approving if you want to stop it."
+                },
             )),
             Action::Approve => Some((
                 "Approve",
@@ -657,6 +678,8 @@ fn phase_label(board: &Board, x: &Item, blocked: bool) -> (&'static str, Rgba) {
         Cancelled => ("Cancelled", color::muted()),
     }
 }
+const AUTO_REVIEW: &str = "Once you approve this result and its terminal has closed, the next step or run can start automatically. To stop auto-start, revoke approval in Schedules first.";
+
 fn result_notice() -> Div {
     scheduled_notice(
         "Agent result unknown",
@@ -765,6 +788,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             t.tasks.selected = i;
             t.tasks.dependency = None;
             t.message.clear();
+        })
+        .when(i == s.selected, |d| {
+            d.debug_selector(|| "task-selected".into())
         })
         .flex_shrink_0();
         let team = s.team.selected.contains(&x.id);
@@ -934,6 +960,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 );
         }
     } else {
+        if item.phase == Review && schedules::awaiting_review(&s.board, item, cx) {
+            detail = detail.child(scheduled_notice("Auto-start is waiting", AUTO_REVIEW));
+        }
         let mut buttons = row();
         if let Some(text) = primary_action(&s.board, item) {
             buttons = buttons.child(primary(action("task-act", text, "enter")).py_1());

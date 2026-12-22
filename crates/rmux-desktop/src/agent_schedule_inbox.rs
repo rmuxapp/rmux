@@ -45,6 +45,9 @@ impl Entry {
 }
 
 impl Queue {
+    pub(super) fn selected_row(&self) -> Option<usize> {
+        self.entries.get(self.selected).map(|_| self.selected)
+    }
     pub(super) fn confirming(&self) -> bool {
         self.changed && !self.entries.is_empty()
     }
@@ -512,6 +515,26 @@ mod tests {
         keys(cx, "tab tab tab down enter");
         h.update(cx, |r, _, _| assert!(r.tool().page == Page::Tasks))
             .unwrap();
+        let mut check_row = || {
+            let list = visual.debug_bounds("task-list").unwrap();
+            let selected = visual.debug_bounds("task-selected").unwrap();
+            assert!(
+                selected.top() >= list.top() && selected.bottom() <= list.bottom(),
+                "{selected:?} in {list:?}"
+            );
+        };
+        check_row();
+        for width in [740., 1180.] {
+            cx.simulate_window_resize(h.into(), gpui::size(gpui::px(width), gpui::px(800.)));
+            cx.run_until_parked();
+            check_row();
+        }
+        keys(cx, "enter");
+        let (title, message) = cx.pending_prompt().unwrap();
+        assert!(title.contains("#5"));
+        assert!(message.contains("If auto-start is already approved"));
+        cx.simulate_prompt_answer("Back");
+        cx.run_until_parked();
         keys(cx, "escape");
         h.update(cx, |r, _, _| {
             let t = r.tool();

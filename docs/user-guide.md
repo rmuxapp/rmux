@@ -1042,6 +1042,13 @@ result, your review, terminal closure or the scheduled terminal slot.
 even if another task appears later on the board. If the schedule changed
 since you opened it, press **R** to refresh first.
 
+When rmux can match the selected task to a pending automatic launch, the
+task board shows **Auto-start is waiting** above **Approve**. If the
+terminal is already closed, approving the result can allow the next
+step to start immediately. To finish review without automatic continuation,
+choose **Back** in the confirmation, then open **Schedules** with **L**
+and revoke auto-start on the relevant schedule before approving the task.
+
 The remaining approval expires at the next scheduled time or 24 hours
 after the start, whichever comes first. Press **A** on an approved schedule
 to revoke it. A failed, cancelled, retried or edited step ends automatic

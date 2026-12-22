@@ -9,6 +9,20 @@ pub(super) use runs::Bookmark;
 use tasks::schedules::{Operation as Op, Outcome, Source, time};
 use tasks::workflows::Workflow;
 
+pub(super) fn awaiting_review(board: &Board, item: &Item, cx: &App) -> bool {
+    #[cfg(unix)]
+    {
+        board.schedules.iter().any(|schedule| {
+            Some(schedule.id) == item.schedule && launch::pending_task(schedule, cx) == Some(item.id)
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (board, item, cx);
+        false
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub index: usize,

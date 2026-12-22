@@ -1471,15 +1471,35 @@ exec /bin/cat
             assert_eq!(plans[0].model, "second");
         });
         let item = tasks::load(&path).unwrap().get(4).unwrap().clone();
-        let b = tasks::change(&path, Change::Edit(item, Action::Submit)).unwrap();
+        tasks::change(&path, Change::Edit(item, Action::Submit)).unwrap();
         cx.background_executor.advance_clock(Duration::from_secs(5));
         cx.run_until_parked();
         cx.update(|cx| assert_eq!(active(cx).unwrap().gate, Some(WorkflowGate::Review(4))));
-        tasks::change(
-            &path,
-            Change::Edit(b.get(4).unwrap().clone(), Action::Approve),
-        )
-        .unwrap();
+        let keys = |cx: &mut gpui::TestAppContext, keys: &str| {
+            cx.simulate_keystrokes(h.into(), keys);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l");
+        keys(cx, "enter");
+        keys(cx, "enter");
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert!(title.contains("#4"));
+        assert!(detail.contains("can start automatically"));
+        assert!(detail.contains("revoke approval"));
+        cx.simulate_prompt_answer("Back");
+        cx.run_until_parked();
+        assert_eq!(
+            tasks::load(&path).unwrap().get(4).unwrap().phase,
+            Phase::Review
+        );
+        keys(cx, "enter");
+        cx.simulate_prompt_answer("Approve");
+        cx.run_until_parked();
+        assert_eq!(
+            tasks::load(&path).unwrap().get(4).unwrap().phase,
+            Phase::Done
+        );
         clock.store(at + 120, Ordering::Release);
         cx.background_executor.advance_clock(Duration::from_secs(5));
         cx.run_until_parked();

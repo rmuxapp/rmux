@@ -682,6 +682,7 @@ impl WorkspaceWindow {
         let board = self.dashboard.as_mut().unwrap();
         board.pinned = !board.tools.active() && width >= feed::MIN_SPLIT && crate::agent_tasks::path(cx).is_some();
         board.activity_layout(width, window, cx);
+        board.tools.layout_tasks(board.feed.width(width), window, cx);
         let dialog = board.tools.dialog();
         let overlay = dialog.then(|| self.agent_tool_view(window, cx));
         if !dialog && self.dashboard.as_ref().unwrap().tools.active() {

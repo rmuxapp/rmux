@@ -1236,3 +1236,19 @@ failure. Offscreen macOS renders used sample tasks at 1180 × 800 dark
 and 740 × 850 light. The desktop render exposed truncated task names
 that a row width assertion alone missed. The fixture used local board
 updates and simulated alerts. Native alert delivery remains unverified.
+
+### Phase 5 follow-up — task visibility and automatic continuation
+
+The task board identifies review results holding up an approved launch.
+Scheduled approval prompts warn about automatic continuation even when
+this process cannot match the task to an active approval. Opening a task
+and changing layout reveal the selected row after the list has new bounds.
+
+The GPUI regression test reproduced a fifth row extending past the
+viewport on entry. It now checks full visibility on entry, at 740 pixels
+and again at 1180 pixels. The scheduled workflow fixture opened the
+active step by keyboard, backed out of approval, confirmed on the second
+attempt and verified that the next step waited for terminal exit before
+starting with its reviewed model. Offscreen light and dark renders
+covered the warning and Scheduled Inbox navigation. The test used local
+terminals, a simulated clock and a fixture provider.

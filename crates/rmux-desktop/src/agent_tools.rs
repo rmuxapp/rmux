@@ -142,6 +142,7 @@ pub(super) struct Tools {
     task_return: Option<task_view::ReturnTo>,
     scheduled: schedule_inbox::Queue,
     inbox_return: Option<schedule_inbox::Bookmark>,
+    task_list_layout: Option<(Page, f32, Pixels)>,
     channel_revision: u64,
     usage: bool,
     fields: Vec<Entity<TextField>>,
@@ -1643,6 +1644,42 @@ impl Root {
         }
         Ok(i)
     }
+}
+impl Tools {
+    fn task_list(&self) -> Option<(&ScrollHandle, usize)> {
+        match self.page {
+            Page::Tasks if !self.busy => self.tasks.list_selection(),
+            Page::Inbox if self.bucket == 4 => {
+                Some((&self.list_scroll, self.scheduled.selected_row()?))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn layout_tasks(&mut self, width: f32, window: &Window, cx: &mut Cx) {
+        let Some((_, selected)) = self.task_list() else {
+            self.task_list_layout = None;
+            return;
+        };
+        let layout = (self.page, width, window.viewport_size().height);
+        if self.task_list_layout.replace(layout) == Some(layout) {
+            return;
+        }
+        // GPUI uses the previous viewport during prepaint. Reveal the selection
+        // once the new list has bounds, without fighting subsequent wheel scroll.
+        cx.defer_in(window, move |root, _, cx| {
+            let Some(board) = &root.dashboard else { return };
+            if board.tools.task_list_layout == Some(layout)
+                && let Some((scroll, index)) = board.tools.task_list()
+                && index == selected
+            {
+                scroll.scroll_to_item(index);
+                cx.notify();
+            }
+        });
+    }
+}
+impl Root {
     pub(super) fn agent_tool_view(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let b = self.dashboard.as_ref().unwrap();
         let t = &b.tools;
