@@ -222,7 +222,11 @@ mod tests {
                 assert_eq!(send("/claim", &secret, origin), 200);
                 assert_eq!(send("/claim", &secret, origin), 403);
                 assert_eq!(send("/status", &secret, origin), 401);
-                let key = state.lock().unwrap().devices[0].key.clone();
+                let key = {
+                    let guard = state.lock().unwrap();
+                    assert!(guard.devices.is_empty());
+                    guard.pending.as_ref().unwrap().key.clone()
+                };
                 assert_eq!(send("/status", &key, origin), 200);
                 assert_eq!(send("/disconnect", &key, origin), 204);
                 assert_eq!(send("/status", &key, origin), 401);

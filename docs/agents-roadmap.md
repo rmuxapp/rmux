@@ -1894,3 +1894,22 @@ test passed over two local OpenSSH forwards on one Mac, followed by the
 macOS development build. Headless Chrome captured 390 × 740 dark and
 320 × 740 light views. Physical phones, assistive technology, a live
 tailnet and separate computers remain unverified for this change.
+
+### Phase 4 · Interrupted Tailscale invitations
+
+A QR claim consumes the invitation once. Only the first status request
+with the returned device key transfers that connection to Paired devices.
+Until then the original deadline applies and the desktop offers **P** to
+replace the code or **N** to cancel. A lost response leaves no long-lived
+device. Confirmed devices retain their original host deadline.
+
+All 25 focused remote and device checks passed with the macOS development
+build. Tests covered a lost response one millisecond before expiry, a
+replacement during connection, a delayed first request, cancellation and
+a second device timing out while another stays connected. The browser
+checked a wrong port, an interrupted claim, a rejected invitation, clearing
+an unsubmitted link when leaving the tab and connecting with a new link.
+Offscreen GPUI renders covered 1100 × 780 dark and 720 × 770 light, with
+a 320 × 740 light recovery form in Chrome. The SSH paths used two real
+loopback forwards. Tailscale Serve and browser HTTPS responses were
+simulated separately. Physical phone and live tailnet checks remain open.

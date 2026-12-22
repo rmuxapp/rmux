@@ -129,7 +129,8 @@ impl State {
     }
     fn invite(&mut self, now: DeviceTime) -> Result<()> {
         self.prune(now);
-        ensure!(self.pending.is_none() && self.devices.len() < LIMIT && now < self.until);
+        ensure!(self.devices.len() < LIMIT && now < self.until);
+        ensure!(self.pending.is_none() || self.tail.is_some());
         if let Some(tail) = &mut self.tail {
             ensure!(!tail.authority.is_empty());
             let key = random::<32>()?;
@@ -139,6 +140,7 @@ impl State {
             )
             .map_err(|_| anyhow::anyhow!("Cannot encode invitation"))?;
             tail.ticket = Some((key, Arc::new(qr)));
+            self.pending = None;
         }
         self.invite = Some((now + INVITE).min(self.until));
         Ok(())
@@ -152,14 +154,19 @@ impl State {
             .context("Closed")?;
         ensure!(bool::from(secret.as_bytes().ct_eq(key.as_bytes())));
         let json = self.pair(now)?;
-        let code = self.pending.as_ref().unwrap().code.clone();
-        ensure!(self.approve(&code, now));
+        // Consume the invitation immediately. Until the phone proves receipt
+        // of its new key, keep only the original invitation deadline.
+        self.prune(now);
         Ok(json)
     }
     fn approve(&mut self, code: &str, now: DeviceTime) -> bool {
         self.prune(now);
-        if self.devices.len() >= LIMIT
-            || !self.pending.as_ref().is_some_and(|p| p.code == code && p.online(now))
+        if self.tail.is_some()
+            || self.devices.len() >= LIMIT
+            || !self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.code == code && p.online(now))
         {
             return false;
         }
@@ -197,15 +204,23 @@ impl State {
         if let Some(p) = &mut self.pending
             && p.matches(key)
         {
-            p.last = now;
-            return (
-                202,
-                serde_json::json!({
-                    "host": self.host,
-                    "pendingMs": p.expires.saturating_sub(now).as_millis()
-                })
-                .to_string(),
-            );
+            if self.tail.is_some() {
+                // Only this authenticated request can finish a QR claim.
+                let mut grant = self.pending.take().unwrap();
+                grant.expires = self.until;
+                grant.last = now;
+                self.devices.push(grant);
+            } else {
+                p.last = now;
+                return (
+                    202,
+                    serde_json::json!({
+                        "host": self.host,
+                        "pendingMs": p.expires.saturating_sub(now).as_millis()
+                    })
+                    .to_string(),
+                );
+            }
         }
         let Some(peer) = self.devices.iter_mut().find(|p| p.matches(key)) else {
             return (401, String::new());
@@ -341,6 +356,26 @@ impl Host {
             now.saturating_sub(Duration::from_secs(11))
         };
     }
+    #[cfg(test)]
+    pub(crate) fn claim_fixture(&self) {
+        let mut state = self.lock();
+        let now = device_time();
+        state.tail = Some(Tail {
+            authority: "demo.test.ts.net:4593".into(),
+            ticket: None,
+        });
+        state.invite(now).unwrap();
+        let key = state
+            .tail
+            .as_ref()
+            .unwrap()
+            .ticket
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        state.claim(&key, now).unwrap();
+    }
     pub fn info(&self) -> Info {
         let mut state = self.lock();
         let now = device_time();
@@ -355,12 +390,15 @@ impl Host {
             seconds: state
                 .invite
                 .or_else(|| state.pending.as_ref().map(|p| p.expires))
-                .map_or(0, |e| e.saturating_sub(now).as_millis().div_ceil(1000) as u64),
+                .map_or(0, |e| {
+                    e.saturating_sub(now).as_millis().div_ceil(1000) as u64
+                }),
             host: state.host.clone(),
             minutes: state.until.saturating_sub(now).as_secs().div_ceil(60),
             inviting: state.invite.is_some(),
             pending: state.pending.as_ref().map(|p| p.code.clone()),
-            pending_online: state.pending.as_ref().is_some_and(|p| p.online(now)),
+            pending_online: state.tail.is_none()
+                && state.pending.as_ref().is_some_and(|p| p.online(now)),
             devices: state
                 .devices
                 .iter()
@@ -619,6 +657,49 @@ mod tests {
         assert!(s.devices.is_empty() && s.tail.unwrap().ticket.is_none());
     }
     #[test]
+    fn agent_remote_lost_claim_expires_or_is_replaced() -> Result<()> {
+        let now = device_time();
+        let mut state = State::fresh(now)?;
+        state.tail = Some(Tail {
+            authority: "demo.test.ts.net:4593".into(),
+            ticket: None,
+        });
+        let claim = |s: &mut State, at| -> Result<String> {
+            let secret = s.tail.as_ref().unwrap().ticket.as_ref().unwrap().0.clone();
+            let json: serde_json::Value = serde_json::from_str(&s.claim(&secret, at)?)?;
+            assert!(s.claim(&secret, at).is_err());
+            assert!(s.tail.as_ref().unwrap().ticket.is_none());
+            assert!(!s.approve(json["code"].as_str().unwrap(), at));
+            Ok(json["key"].as_str().unwrap().to_owned())
+        };
+        state.invite(now)?;
+        let late = now + INVITE - Duration::from_millis(1);
+        let lost = claim(&mut state, late)?;
+        assert_eq!(state.status(&lost, now + INVITE).0, 401);
+        assert!(state.devices.is_empty() && state.pending.is_none());
+
+        let start = now + INVITE;
+        state.invite(start)?;
+        let replaced = claim(&mut state, start)?;
+        state.invite(start)?;
+        let valid = claim(&mut state, start)?;
+        assert_eq!(state.status(&replaced, start).0, 401);
+        assert!(state.devices.is_empty());
+        let connected = start + Duration::from_secs(20);
+        state.updated = connected;
+        assert_eq!(state.status(&valid, connected).0, 200);
+        assert!(state.pending.is_none());
+        assert_eq!(state.devices.len(), 1);
+        assert_eq!(state.devices[0].expires, state.until);
+        state.invite(connected)?;
+        let lost = claim(&mut state, connected)?;
+        state.updated = connected + INVITE;
+        assert_eq!(state.status(&lost, state.updated).0, 401);
+        assert_eq!(state.status(&valid, state.updated).0, 200);
+        Ok(())
+    }
+
+    #[test]
     fn agent_remote_local_mode_rejects_tailnet_proxy() {
         let shared = Arc::new(Mutex::new(State::fresh(device_time()).unwrap()));
         // Neither a preserved Host nor a rewritten loopback Host grants proxy access.
@@ -681,7 +762,10 @@ mod tests {
         let (status, json) = state.status(&key, reconnect);
         assert_eq!(status, 202);
         let reply: serde_json::Value = serde_json::from_str(&json)?;
-        assert_eq!(reply, serde_json::json!({"host": state.host, "pendingMs": 15000}));
+        assert_eq!(
+            reply,
+            serde_json::json!({"host": state.host, "pendingMs": 15000})
+        );
         let last = now + INVITE - Duration::from_millis(250);
         let reply: serde_json::Value = serde_json::from_str(&state.status(&key, last).1)?;
         assert_eq!(reply["pendingMs"], 250);

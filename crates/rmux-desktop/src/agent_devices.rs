@@ -536,6 +536,9 @@ pub(super) fn guide(host: Option<&Host>) -> &'static [(&'static str, &'static st
     };
     let info = host.info();
     if info.pending.is_some() {
+        if info.tail.is_some() {
+            return &[("P", "New code"), ("N", "Cancel"), ("X", "Stop"), ("Esc", "Back")];
+        }
         if info.pending_online {
             return &[("A", "Review"), ("N", "Reject"), ("X", "Stop"), ("Esc", "Back")];
         }
@@ -670,6 +673,27 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
             .child(muted("Anyone on your tailnet with this code can view status. Keep it private."))
             .child(row().child(action("p","Replace code",cx)))
         )));
+    } else if info.tail.is_some() && info.pending.is_some() {
+        body = body.child(
+            panel()
+                .debug_selector(|| "tail-connecting".into())
+                .p_4()
+                .gap_3()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(title("Waiting for the device"))
+                        .child(muted(countdown).font_family(FONT_FAMILY).ml_auto()),
+                )
+                .child(muted("The invitation was used. Keep the tab open on your device until it connects."))
+                .child(muted("If the connection failed, create a new code. This cancels the pending connection."))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(action("p", "New code", cx))
+                        .child(action("n", "Cancel", cx)),
+                ),
+        );
     } else if let Some(code) = info.pending {
         body = body.child(
             panel()
@@ -859,6 +883,47 @@ mod tests {
         preferences::AppearanceBaseline,
         window_view::agent_ui_tests::{setup, workspace},
     };
+    #[gpui::test]
+    fn agent_devices_unconfirmed_qr(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("prefs.json"));
+        prefs.agents_enabled = true;
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs.clone()));
+        });
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.simulate_keystrokes("ctrl-alt-a d p");
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Start pairing");
+        cx.run_until_parked();
+        root.update(cx, |r, cx| {
+            let host = r.remote.as_ref().unwrap();
+            host.claim_fixture();
+            let info = host.info();
+            assert!(info.pending.is_some() && !info.pending_online && info.devices.is_empty());
+            assert!(super::guide(Some(host)).contains(&("P", "New code")));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tail-connecting").is_some());
+        cx.simulate_keystrokes("a p");
+        cx.run_until_parked();
+        root.update(cx, |r, cx| {
+            let host = r.remote.as_ref().unwrap();
+            let info = host.info();
+            assert!(info.pending.is_none() && info.qr.is_some() && info.devices.is_empty());
+            host.claim_fixture();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("n");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let info = root.read(cx).remote.as_ref().unwrap().info();
+            assert!(info.pending.is_none() && info.qr.is_none() && info.devices.is_empty());
+        });
+    }
     #[gpui::test]
     fn agent_devices_opt_in_and_privacy(cx: &mut gpui::TestAppContext) {
         setup(cx);

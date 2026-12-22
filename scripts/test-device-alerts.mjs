@@ -33,6 +33,20 @@ export async function testDeviceAlerts({ send, evaluate, until, capture }) {
         };
         const prompt = { requestPermission: () => new Promise(resolve => mock.answer = resolve) };
         const api = async (path, options) => {
+            if (path === "/claim") {
+                mock.claims++;
+                if (mock.drop) throw Error();
+                if (mock.reject) return {status: 403, ok: false};
+                return {ok: true, json: async () => ({
+                    key: "device-key", code: "ABCD1234", host: "aabbccddee", hostMs: 120000
+                })};
+            }
+            if (path === "/status") {
+                mock.auth = options.headers.Authorization;
+                return {status: 200, json: async () => ({
+                    host: "aabbccddee", accessMs: 119000, reports: []
+                })};
+            }
             mock.calls.push([path, options.headers["X-Rmux-Ticket"]]);
             return { ok: !mock.fail };
         };
@@ -49,7 +63,8 @@ export async function testDeviceAlerts({ send, evaluate, until, capture }) {
             mock.grant = (key, active = false) => showAlerts(key ? {public: key, active} : null);
             mock.pause = pause;
             mock.offline = showRecovery;
-        })(phone, {serviceWorker: worker}, {protocol:"https:", hash:""}, prompt, api);
+            mock.reset = reset;
+        })(phone, {serviceWorker: worker}, {protocol:"https:", origin:"https://demo.test.ts.net:4593", hash:""}, prompt, api);
         const button = document.getElementById("toggle");
         const panel = document.getElementById("alerts");
         mock.grant("AQI");
@@ -92,4 +107,27 @@ export async function testDeviceAlerts({ send, evaluate, until, capture }) {
         document.getElementById("restartHint").textContent.includes("Scan") &&
         !document.body.innerText.includes("SSH") && !document.body.innerText.includes("port ")`));
     await capture("mobile-tailnet-offline");
+    await evaluate(`
+        mock.reset("Connect"); mock.claims = 0; mock.drop = true;
+        const link = document.getElementById("link"), form = document.getElementById("invite");
+        const connect = (port, letter) => {
+            link.value = "https://demo.test.ts.net:" + port + "/#" + letter.repeat(64);
+            form.requestSubmit();
+        };
+        link.value = "private invitation"; mock.pause();
+    `);
+    assert(await evaluate("!link.value"));
+    await evaluate("connect(9999, 'a')");
+    assert(await evaluate("!mock.claims && !link.value"));
+    await evaluate("connect(4593, 'b')");
+    await until("!form.hidden && document.getElementById('status').textContent.includes('interrupted')");
+    assert(await evaluate("!link.value && mock.claims === 1 && document.getElementById('identity').hidden"));
+    await capture("mobile-invite-interrupted");
+    await evaluate("mock.drop = false; mock.reject = true; connect(4593, 'c')");
+    await until("!form.hidden && document.getElementById('status').textContent.includes('declined')");
+    assert(await evaluate("mock.claims === 2 && !link.value"));
+    await evaluate("mock.reject = false; connect(4593, 'd')");
+    await until("document.getElementById('device').textContent === 'ABCD1234'");
+    assert(await evaluate("mock.claims === 3 && mock.auth === 'Bearer device-key' && form.hidden && !link.value"));
+    await evaluate("mock.reset('End of test')");
 }

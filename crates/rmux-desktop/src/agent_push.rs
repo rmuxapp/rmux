@@ -261,10 +261,11 @@ mod tests {
             authority: "demo.example.ts.net:4593".into(),
             ticket: None,
         });
-        s.pair(now).unwrap();
-        let code = s.pending.as_ref().unwrap().code.clone();
-        assert!(s.approve(&code, now));
-        let key = s.devices[0].key.clone();
+        s.invite(now).unwrap();
+        let secret = s.tail.as_ref().unwrap().ticket.as_ref().unwrap().0.clone();
+        s.claim(&secret, now).unwrap();
+        let key = s.pending.as_ref().unwrap().key.clone();
+        assert_eq!(s.status(&key, now).0, 200);
         let shared = Arc::new(Mutex::new(s));
         let grant = Alerts::new().unwrap();
         let ticket = grant.public.clone();

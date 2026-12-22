@@ -346,8 +346,15 @@ starts off. Opening Devices alone starts nothing. Choose one method per window.
    read-only access. Keep it out of screenshots and screen shares. Your
    scanner may keep a copy. Press **P** to replace a code or invite another
    device. A code works once. Use the device ID on the phone to revoke it.
-4. Keep the tab open. If Serve stops, check Tailscale sign-in, HTTPS and
-   permissions on the host before trying again.
+4. Keep the tab open. **Waiting for the device** means the QR code has
+   been used and rmux is waiting for the phone's first status request.
+   The original two-minute deadline still applies. Press **P** to replace
+   a pending connection or **N** to cancel it. Check **Paired devices**
+   before retrying. If the phone already connected, revoke its device ID
+   separately. A new code leaves existing devices connected.
+5. If Serve stops, check Tailscale sign-in, HTTPS and permissions on the
+   host before trying again. If you paste a link into the invitation form,
+   switching away from the tab clears the field.
 
 **Optional attention alerts over Tailscale**
 

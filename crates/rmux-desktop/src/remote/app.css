@@ -12,7 +12,7 @@ h1 {letter-spacing:-.04em; margin:0}
 @media (prefers-color-scheme:light) {
   #jump:not([hidden]) {background:#fff6e5; color:#744600; border-color:#d4a458}
 }
-section,article {background:#1b1e26; border:1px solid #383944; border-radius:.8rem; padding:1rem; margin:1rem 0}
+section,article,#invite {background:#1b1e26; border:1px solid #383944; border-radius:.8rem; padding:1rem; margin:1rem 0}
 p {margin:.35rem 0 1rem}
 output {display:block; color:#b7a6fa; font:bold clamp(1rem,8vw,2rem) ui-monospace,Menlo,monospace; letter-spacing:.12em; text-align:center; margin:1rem 0}
 #codeTime {font-variant-numeric:tabular-nums}
@@ -20,7 +20,7 @@ output {display:block; color:#b7a6fa; font:bold clamp(1rem,8vw,2rem) ui-monospac
 [hidden]{display:none}
 button {min-height:48px; border:1px solid #555566; border-radius:.65rem; padding:.75rem 1rem; font:inherit; font-weight:600; background:#232631; color:inherit; width:100%}
 button:focus-visible {outline:3px solid #b7a6fa; outline-offset:3px}
-#retry,#pair {background:#b7a6fa; color:#14131b}
+#retry,#pair,#invite button {background:#b7a6fa; color:#14131b}
 .row span {color:#b7a6fa; font-weight:500}
 [data-state=Blocked] span,[data-state=Quiet] span {color:#f7c57d}
 [data-state=Error] span {color:#ff949c}
@@ -41,9 +41,9 @@ progress {display:block; width:100%; height:.55rem; margin-top:.8rem; accent-col
   :root {color-scheme:light; color:#1f2732; background:#fff}
   header, .row span,#toggle,#remaining {color:#0757a7}
   header {border-color:#d3dae4}
-  section,article,#link {background:#f6f8fb; border-color:#ccd4df}
+  section,article,#invite,#link {background:#f6f8fb; border-color:#ccd4df}
   button {background:#fff; border-color:#a5b2c2}
-  #read[aria-expanded=false],#retry,#pair {background:#0757a7; color:white}
+  #read[aria-expanded=false],#retry,#pair,#invite button {background:#0757a7; color:white}
   #screen {border-color:#6397cf}
   #screenHint,#screenTarget,#notice,label,header span,small,#status {color:#515e70}
   [data-state=Blocked] span,[data-state=Quiet] span {color:#885600}

@@ -612,6 +612,9 @@ async function pair(secret) {
     try {
         const start = clocks();
         const response = await request(tail ? "/claim" : "/pair", secret);
+        if (tail && response.status === 403) {
+            return reset("Invitation declined. Press P in Agents → Devices on the computer for a fresh code.");
+        }
         if (!response.ok) throw Error();
         session = await response.json();
         // Bound the in-memory credential even if the first status poll fails.
@@ -625,7 +628,9 @@ async function pair(secret) {
         el("leave").hidden = false;
         poll(session);
     } catch {
-        reset(tail ? "Code expired or already used. Scan a new code from Devices." : "Unable to pair. Check your tunnel and start pairing in Agents → Devices.");
+        reset(tail
+            ? "Connection interrupted. Check Tailscale on both devices. Press P in Agents → Devices for a new code, then scan it or paste the link here."
+            : "Unable to pair. Check your tunnel and start pairing in Agents → Devices.");
     } finally {
         el("pair").disabled = false;
     }
@@ -634,6 +639,7 @@ if (tail) {
     reset("Scan a new code from Agents → Devices.");
     el("invite").onsubmit = event => {
         event.preventDefault();
+        if (session || el("invite").hidden || el("pair").disabled) return;
         const value = el("link").value.trim();
         el("link").value = "";
         const prefix = location.origin + "/#";
@@ -663,6 +669,7 @@ el("retry").onclick = () => {
     poll(session);
 };
 function pause() {
+    el("link").value = "";
     if (!session) return;
     clearTimeout(timer);
     // Invalidate old responses before suspending, including back/forward cache.
