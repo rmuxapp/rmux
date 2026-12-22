@@ -10,6 +10,20 @@ pub(super) struct Target {
 }
 
 impl Review {
+    // Models follow execution order, which may differ from the order of cards.
+    pub(super) fn approved_targets(&self, models: &[String]) -> Vec<ApprovedStep> {
+        std::iter::once((self.step, &self.tree))
+            .chain(self.targets.iter().map(|p| (p.step, &p.tree)))
+            .zip(models.iter().skip(self.prior.len()))
+            .map(|((index, tree), model)| ApprovedStep {
+                index,
+                model: model.clone(),
+                base: tree.base.clone(),
+                commit: tree.commit.clone(),
+                destination: tree.path.clone(),
+            })
+            .collect()
+    }
     pub(super) fn plan_chain(mut self, resolve: Resolve) -> Result<Self> {
         use std::collections::BTreeSet;
         let steps = &self.schedule.flow.steps;

@@ -79,7 +79,8 @@ impl Tasks {
         self.channel.is_some()
     }
     pub(super) fn review_scroll(&self) -> Option<&ScrollHandle> {
-        self.schedules.as_ref()?.review_scroll.as_ref()
+        let panel = self.schedules.as_ref()?;
+        Some(panel.review_scroll.as_ref().unwrap_or(&panel.page_scroll))
     }
     pub(super) fn workflow_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
         self.schedules

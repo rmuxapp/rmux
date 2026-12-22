@@ -811,8 +811,21 @@ with Agents enabled and privacy mode off for the local scheduler to run.
    you travel. Recurring runs skip nonexistent minutes and use the first
    occurrence of a repeated minute. One-time runs require a unique time.
 4. Press **Enter** to leave a field, then **Enter** to preview up to three
-   dates and review every step. Press **Esc** to edit or **Enter** to
-   open the save confirmation.
+   dates and review every step. Use **Page Up**, **Page Down**, **Home**
+   and **End** to read long prompts. Press **Esc** to edit or **Enter**
+   to open the save confirmation.
+
+The preview shows the default model policy, directory, checkout type and
+dependencies for each step. A manual launch uses the provider default and
+the existing checkout or worktree base at launch time. Saving a schedule
+does not pin a commit or authorize an automatic launch.
+
+Under **Upcoming runs**, **Queue only** means this app has no automatic
+launch approval for that date. **Auto-start** marks dates with approval.
+The remaining approved steps show the reviewed model or provider default,
+Git commit and destination worktree. Approval still depends on the launch
+checks below. If the schedule differs from the approval, refresh with
+**R** or revoke with **A** before reviewing again.
 
 Schedules keep independent plain-text copies of prompts and settings in
 the local board. Avoid secrets. Changing or deleting the source leaves the

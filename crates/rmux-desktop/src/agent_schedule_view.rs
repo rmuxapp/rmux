@@ -13,6 +13,7 @@ use tasks::workflows::Workflow;
 pub(super) struct Panel {
     pub index: usize,
     scroll: ScrollHandle,
+    pub(super) page_scroll: ScrollHandle,
     draft: Option<Draft>,
     runs: Option<runs::Cursor>,
     #[cfg(unix)]
@@ -51,6 +52,7 @@ impl Panel {
             return &[
                 ("Tab", "Model"),
                 ("1–3", "Limit"),
+                ("PgUp/PgDn", "Scroll"),
                 ("Enter", "Approve"),
                 ("Esc", "Back"),
             ];
@@ -66,6 +68,7 @@ impl Panel {
         match &self.draft {
             None => &[
                 ("↑↓", "Schedule"),
+                ("PgUp/PgDn", "Scroll"),
                 ("N", "New"),
                 ("R", "Refresh"),
                 ("Esc", "Tasks"),
@@ -76,7 +79,11 @@ impl Panel {
                 ("Enter", "Preview"),
                 ("Esc", "Back"),
             ],
-            Some(_) => &[("Enter", "Confirm"), ("Esc", "Edit")],
+            Some(_) => &[
+                ("PgUp/PgDn", "Scroll"),
+                ("Enter", "Confirm"),
+                ("Esc", "Edit"),
+            ],
         }
     }
 }
@@ -116,6 +123,7 @@ impl Root {
         let Some(s) = &mut t.tasks.schedules else {
             return;
         };
+        s.page_scroll.set_offset(Default::default());
         s.draft = Some(Draft {
             source: selected,
             preview: vec![],
@@ -146,12 +154,28 @@ impl Root {
         let Some(s) = &mut t.tasks.schedules else {
             return false;
         };
+        if matches!(key, "pageup" | "pagedown" | "home" | "end") {
+            let scroll = s.review_scroll.as_ref().unwrap_or(&s.page_scroll);
+            let mut offset = scroll.offset();
+            let page = scroll.bounds().size.height * 0.85;
+            let bottom = -scroll.max_offset().height;
+            offset.y = match key {
+                "home" => px(0.),
+                "end" => bottom,
+                "pageup" => offset.y + page,
+                _ => offset.y - page,
+            }
+            .clamp(bottom, px(0.));
+            scroll.set_offset(offset);
+            return true;
+        }
         let board = &t.tasks.board;
         let count = board.items.len() + board.workflows.len();
         t.message.clear();
         if let Some(draft) = &mut s.draft {
             if key == "escape" {
                 b.focus.focus(w);
+                s.page_scroll.set_offset(Default::default());
                 if draft.preview.is_empty() {
                     s.draft = None;
                     t.fields.clear();
@@ -189,7 +213,10 @@ impl Root {
                     match flow
                         .and_then(|_| time::Timing::parse(value(0), value(1))?.preview(time::now()))
                     {
-                        Ok(preview) => draft.preview = preview,
+                        Ok(preview) => {
+                            s.page_scroll.set_offset(Default::default());
+                            draft.preview = preview;
+                        }
                         Err(e) => t.message = format!("{e:#}"),
                     }
                 }
@@ -219,6 +246,7 @@ impl Root {
                     (s.index + 1).min(board.schedules.len().saturating_sub(1))
                 };
                 s.scroll.scroll_to_item(s.index);
+                s.page_scroll.set_offset(Default::default());
             }
             "o" if current.is_some_and(can_assign) => {
                 let op = Op::Host(current.unwrap().clone());
@@ -376,34 +404,63 @@ fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
         _ => key.to_uppercase(),
     }))
 }
-fn times(zone: &str, runs: &[i64]) -> Div {
+fn times(zone: &str, runs: &[i64], automatic: &[i64]) -> Div {
     let mut d = panel()
         .gap_2()
         .child(title("Upcoming runs").text_base())
         .child(muted(zone.to_string()));
     for (i, at) in runs.iter().enumerate() {
-        d = d.child(row().child(badge(
-            time::display(zone, *at),
-            if i == 0 {
-                color::accent()
-            } else {
-                color::muted()
-            },
-        )));
+        let auto = automatic.contains(at);
+        d = d.child(
+            row()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(if i == 0 {
+                            color::foreground()
+                        } else {
+                            color::muted()
+                        })
+                        .child(time::display(zone, *at)),
+                )
+                .child(
+                    badge(
+                        if auto { "Auto-start" } else { "Queue only" },
+                        if auto {
+                            color::accent()
+                        } else {
+                            color::muted()
+                        },
+                    )
+                    .ml_auto(),
+                ),
+        );
     }
     d
 }
-fn steps(flow: &Workflow, approved: &[usize]) -> Div {
+struct ApprovedStep {
+    index: usize,
+    model: String,
+    base: String,
+    commit: String,
+    destination: PathBuf,
+}
+fn steps(flow: &Workflow, approved: &[ApprovedStep]) -> Div {
     let mut d = div().flex().flex_col().gap_2();
     for (index, step) in flow.steps.iter().enumerate() {
         let spec = &step.spec;
-        let checkout = if approved.contains(&index) {
-            "Auto-start in a new worktree".into()
+        let plan = approved.iter().find(|p| p.index == index);
+        let checkout = if plan.is_some() {
+            "Auto-start · New worktree".into()
         } else if spec.isolated {
-            format!("New worktree from {}", spec.base)
+            format!("New worktree from {} at launch", spec.base)
         } else {
-            "Existing checkout".into()
+            "Existing checkout at launch".into()
         };
+        let model = plan
+            .map(|p| p.model.as_str())
+            .filter(|m| !m.is_empty())
+            .unwrap_or("Provider default");
         d = d.child(
             panel()
                 .child(
@@ -421,13 +478,24 @@ fn steps(flow: &Workflow, approved: &[usize]) -> Div {
                 .child(muted(format!(
                     "Step #{} · {checkout}{}",
                     step.id,
-                    if spec.split && !approved.contains(&index) {
+                    if spec.split && plan.is_none() {
                         " · Shell split"
                     } else {
                         ""
                     }
                 )))
+                .child(muted(format!("Model · {model}")))
                 .child(muted(spec.directory.display().to_string()).font_family(FONT_FAMILY))
+                .when_some(plan, |d, target| {
+                    d.child(
+                        muted(format!("{} · {}", target.base, target.commit))
+                            .font_family(FONT_FAMILY),
+                    )
+                    .child(muted(format!(
+                        "Worktree · {}",
+                        target.destination.display()
+                    )))
+                })
                 .when(!step.requires.is_empty(), |d| {
                     d.child(muted(format!(
                         "Requires {}",
@@ -438,7 +506,14 @@ fn steps(flow: &Workflow, approved: &[usize]) -> Div {
                             .join(", ")
                     )))
                 })
-                .child(div().text_sm().child(spec.task.clone())),
+                .child(
+                    div()
+                        .text_sm()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(color::border())
+                        .child(spec.task.clone()),
+                ),
         );
     }
     d
@@ -501,7 +576,8 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                     flow.name,
                     t.value(0, cx)
                 )))
-                .child(times(&t.value(1, cx), &d.preview))
+                .child(times(&t.value(1, cx), &d.preview, &[]))
+                .child(muted("Saving queues work only. Manual launches use the checkout or Git reference at launch time. Auto-start requires separate approval."))
                 .child(steps(&flow, &[]));
         }
         let expr = t.value(0, cx);
@@ -601,6 +677,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             button(("schedule-row", i), "", i == s.index, cx, move |r, _, _| {
                 if let Some(v) = &mut r.tool().tasks.schedules {
                     v.index = i;
+                    v.page_scroll.set_offset(Default::default());
                 }
             })
             .flex_col()
@@ -683,14 +760,23 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     {
         detail = launch::controls(detail, current, cx);
     }
+    #[cfg(unix)]
+    let outdated = launch::outdated(current, cx);
+    #[cfg(not(unix))]
+    let outdated = false;
     if current.needs_review {
         detail = detail.child(muted("The saved time no longer matches the time zone. Delete and recreate this schedule to review new dates.").text_color(color::warning()));
-    } else if !current.paused
+    } else if !outdated
+        && !current.paused
         && let Some(next) = current.next
         && let Ok(preview) = time::Timing::parse(&current.expression, &current.zone)
             .and_then(|plan| plan.preview(next - 1))
     {
-        detail = detail.child(times(&current.zone, &preview));
+        #[cfg(unix)]
+        let dates = launch::approved_dates(current, cx);
+        #[cfg(not(unix))]
+        let dates = &[];
+        detail = detail.child(times(&current.zone, &preview, dates));
     } else {
         detail = detail.child(muted(current.zone.clone()));
     }
@@ -751,7 +837,9 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     let approved = launch::approved_steps(current, cx);
     #[cfg(not(unix))]
     let approved = &[];
-    detail = detail.child(steps(&current.flow, approved));
+    if !outdated {
+        detail = detail.child(steps(&current.flow, approved));
+    }
     body.child(
         div()
             .flex()
@@ -787,7 +875,7 @@ mod tests {
                 workspace: "Morning checks".into(),
                 directory: dir.path().to_path_buf(),
                 provider: 0,
-                task: "Check failures".into(),
+                task: "Check failures\n".repeat(65),
                 isolated: false,
                 base: "HEAD".into(),
                 branch: String::new(),
@@ -822,6 +910,26 @@ mod tests {
                     .len(),
                 3
             )
+        })
+        .unwrap();
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(720.), gpui::px(640.)));
+        keys(cx, "pagedown");
+        h.update(cx, |r, _, _| {
+            assert!(r.tool().tasks.review_scroll().unwrap().offset().y < gpui::px(0.));
+        })
+        .unwrap();
+        keys(cx, "end");
+        h.update(cx, |r, _, _| {
+            let scroll = r.tool().tasks.review_scroll().unwrap();
+            assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        })
+        .unwrap();
+        keys(cx, "home");
+        h.update(cx, |r, _, _| {
+            assert_eq!(
+                r.tool().tasks.review_scroll().unwrap().offset().y,
+                gpui::px(0.)
+            );
         })
         .unwrap();
         keys(cx, "enter");

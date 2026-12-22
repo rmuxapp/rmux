@@ -142,6 +142,7 @@ pub(super) struct Review {
     upcoming: Vec<(i64, git::WorktreePlan)>,
     repeat: bool,
     previous: Option<tasks::Item>,
+    queued: Option<Schedule>,
     targets: std::collections::VecDeque<chain::Target>,
     prior: Vec<(usize, tasks::Item)>,
     deadline: Option<i64>,
@@ -200,6 +201,7 @@ impl Review {
             upcoming,
             repeat: false,
             previous: None,
+            queued: None,
             targets: Default::default(),
             prior: vec![],
             deadline: None,
@@ -215,7 +217,9 @@ impl Review {
     }
     fn following(&self, claimed: Schedule, item: &tasks::Item) -> Option<Self> {
         if self.deadline.is_some() {
-            return self.advance_chain(item);
+            let mut next = self.advance_chain(item)?;
+            next.queued = Some(claimed);
+            return Some(next);
         }
         if !self.repeat {
             return None;
@@ -283,11 +287,12 @@ fn scheduled_command(
 struct Approval {
     path: PathBuf,
     id: u64,
-    steps: Vec<usize>,
+    steps: Vec<ApprovedStep>,
+    expected: Option<Schedule>,
     workflow: bool,
     at: i64,
+    dates: Vec<i64>,
     remaining: usize,
-    waiting: bool,
     valid: Arc<AtomicBool>,
     note: String,
 }
@@ -296,21 +301,39 @@ fn active(cx: &App) -> Option<&Approval> {
     cx.try_global::<Approval>()
         .filter(|a| a.valid.load(Ordering::Acquire))
 }
-pub(super) fn approved_steps<'a>(current: &Schedule, cx: &'a App) -> &'a [usize] {
-    active(cx)
-        .filter(|a| {
-            a.id == current.id
-                && (Some(a.at) == current.next
-                    || a.waiting && current.history.first().is_some_and(|e| e.at == a.at))
-                && Some(&a.path) == tasks::path(cx).as_ref()
-        })
+fn approval_for<'a>(current: &Schedule, cx: &'a App) -> Option<&'a Approval> {
+    active(cx).filter(|a| a.id == current.id && Some(&a.path) == tasks::path(cx).as_ref())
+}
+pub(super) fn outdated(current: &Schedule, cx: &App) -> bool {
+    approval_for(current, cx).is_some_and(|a| a.expected.as_ref() != Some(current))
+}
+pub(super) fn approved_steps<'a>(current: &Schedule, cx: &'a App) -> &'a [ApprovedStep] {
+    approval_for(current, cx)
+        .filter(|a| a.expected.as_ref() == Some(current))
         .map_or(&[], |a| a.steps.as_slice())
+}
+pub(super) fn approved_dates<'a>(current: &Schedule, cx: &'a App) -> &'a [i64] {
+    approval_for(current, cx)
+        .filter(|a| a.expected.as_ref() == Some(current))
+        .map_or(&[], |a| a.dates.as_slice())
 }
 pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
     let status = cx
         .try_global::<Approval>()
         .filter(|a| a.id == current.id && Some(&a.path) == tasks::path(cx).as_ref());
     if let Some(a) = status.filter(|a| a.valid.load(Ordering::Acquire)) {
+        if a.expected.as_ref() != Some(current) {
+            return detail.child(
+                panel()
+                    .child(
+                        muted(
+                            "This view differs from the approval. Refresh to check the schedule.",
+                        )
+                        .text_color(color::warning()),
+                    )
+                    .child(row().child(action("a", "Revoke", cx))),
+            );
+        }
         return detail.child(
             panel()
                 .child(
@@ -516,7 +539,11 @@ fn finish(cx: &mut App, flag: &Arc<AtomicBool>, note: String) {
         .is_some_and(|a| Arc::ptr_eq(&a.valid, flag))
         && flag.swap(false, Ordering::AcqRel)
     {
-        cx.global_mut::<Approval>().note = note;
+        let a = cx.global_mut::<Approval>();
+        a.note = note;
+        a.steps.clear();
+        a.dates.clear();
+        a.expected = None;
         cx.refresh_windows();
     }
 }
@@ -816,13 +843,20 @@ impl Root {
         cx.set_global(Approval {
             path: path.clone(),
             id: review.schedule.id,
-            steps: std::iter::once(review.step)
-                .chain(review.targets.iter().map(|t| t.step))
-                .collect(),
+            steps: review.approved_targets(&models),
+            expected: Some(review.schedule.clone()),
             workflow: review.deadline.is_some(),
             at,
+            dates: std::iter::once(at)
+                .chain(
+                    review
+                        .upcoming
+                        .iter()
+                        .filter(|_| review.repeat)
+                        .map(|(time, _)| *time),
+                )
+                .collect(),
             remaining: review.remaining(),
-            waiting: false,
             valid: valid.clone(),
             note: format!(
                 "{} · {} min limit · New worktree · {}",
@@ -936,10 +970,11 @@ impl Root {
                                     if let Some(next) = following && valid.load(Ordering::Acquire) {
                                         let a = cx.global_mut::<Approval>();
                                         a.at = next.schedule.next.unwrap();
+                                        a.dates.retain(|time| *time >= a.at);
                                         a.remaining = next.remaining();
-                                        if a.workflow { a.steps.remove(0); }
-                                        a.waiting = !next.prior.is_empty();
-                                        if a.waiting {
+                                        a.steps = next.approved_targets(&models);
+                                        a.expected = Some(next.queued.as_ref().unwrap_or(&next.schedule).clone());
+                                        if a.workflow {
                                             a.note = format!("Approve task #{id} and close its terminal to start {}.", next.spec().workspace);
                                         }
                                         cx.refresh_windows();
@@ -1227,8 +1262,27 @@ exec /bin/cat
         keys(cx, "enter");
         cx.simulate_prompt_answer("Approve workflow");
         cx.run_until_parked();
-        cx.update(|cx| assert_eq!(active(cx).unwrap().remaining, 2));
+        let mut snapshot = tasks::load(&path).unwrap().schedules[0].clone();
+        cx.update(|cx| {
+            assert_eq!(active(cx).unwrap().remaining, 2);
+            let plans = approved_steps(&snapshot, cx);
+            assert_eq!(plans.len(), 2);
+            assert_eq!(plans[0].index, 1);
+            assert!(plans[0].model.is_empty());
+            assert_eq!(plans[1].index, 0);
+            assert_eq!(plans[1].model, "test-model");
+            assert_ne!(plans[0].destination, plans[1].destination);
+            assert_eq!(plans[0].commit, plans[1].commit);
+            snapshot.flow.steps[0].spec.task = "Replaced".into();
+            assert!(outdated(&snapshot, cx));
+            assert!(approved_dates(&snapshot, cx).is_empty());
+            assert!(approved_steps(&snapshot, cx).is_empty());
+        });
         keys(cx, "a");
+        cx.update(|cx| {
+            let a = cx.global::<Approval>();
+            assert!(a.expected.is_none() && a.steps.is_empty());
+        });
         cx.update(|cx| assert!(active(cx).is_none()));
         assert_eq!(tasks::load(&path).unwrap().items.len(), 2);
     }
@@ -1274,6 +1328,13 @@ exec /bin/cat
             .unwrap()
         };
         let first = terminal(cx, "Prepare");
+        let snapshot = tasks::load(&path).unwrap().schedules[0].clone();
+        cx.update(|cx| {
+            let plans = approved_steps(&snapshot, cx);
+            assert_eq!(plans.len(), 1);
+            assert_eq!(plans[0].index, 0);
+            assert_eq!(plans[0].model, "second");
+        });
         let item = tasks::load(&path).unwrap().get(4).unwrap().clone();
         let b = tasks::change(&path, Change::Edit(item, Action::Submit)).unwrap();
         tasks::change(
@@ -1432,6 +1493,10 @@ exec /bin/cat
             cx.update(|cx| {
                 let a = active(cx).unwrap();
                 assert!(a.note.contains("15 min"));
+                let dates = approved_dates(&schedule, cx);
+                assert_eq!(dates.len(), a.remaining);
+                assert_eq!(dates.first().copied(), schedule.next);
+                assert!(dates.windows(2).all(|pair| pair[0] < pair[1]));
                 assert_eq!(a.remaining, if privacy { 3 } else { 1 });
             });
             if privacy {

@@ -712,3 +712,19 @@ themes. Simulated notification and worker APIs exercised permission denial,
 revocation while subscribing, paused setup, declined replacement, mute and
 cleanup on failure. No push service was contacted. Real OS permissions,
 background wake and delivery on a physical phone remain unverified.
+
+### Phase 5 follow-up — visible approval scope
+
+Upcoming dates distinguish automatic starts from queue-only occurrences.
+The manual preview identifies provider defaults and checkout behavior.
+Remaining approved steps retain their model, commit and worktree details
+in memory in execution order, mapped back to the correct step cards.
+A mismatched schedule hides those details and offers refresh or revocation.
+Long reviews support Page Up, Page Down, Home and End.
+
+27 focused tests and the desktop development build passed. Coverage includes
+a workflow with reversed dependency order, advancing to a different model,
+revocation, changed snapshots, three-run dates and keyboard scrolling. The
+real rmuxctl launcher used local provider stand-ins in a PTY. Offscreen GPUI
+rendered synthetic workflows at 1280 × 880 dark and 735 × 790 light. Model
+availability and account policies at live providers remain unverified.
