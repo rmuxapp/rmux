@@ -45,7 +45,7 @@ impl Reader {
         } else {
             &[
                 ("↑↓", "Member"),
-                ("Enter", "Match"),
+                ("Enter", "View post"),
                 ("M", "Latest"),
                 ("X", "Revoke"),
                 ("Esc", "Back"),
@@ -135,10 +135,9 @@ impl Root {
             }
             "enter" => {
                 if let Some(id) = reader.selected
-                    && let Some(WaitStatus::Matched { sequence, .. }) =
-                        room.snapshot().waits.get(&id)
+                    && let Some(sequence) = room.snapshot().waits.get(&id).and_then(wait_post)
                 {
-                    reader.inspect(*sequence);
+                    reader.inspect(sequence);
                 }
             }
             "x" if current.is_some() => {
@@ -209,18 +208,33 @@ impl Root {
         .detach();
     }
 }
-fn inspect_button(reader: &Reader, sequence: u64, waiter: Option<u64>, cx: &Cx) -> Stateful<Div> {
+fn wait_post(wait: &WaitStatus) -> Option<u64> {
+    match *wait {
+        WaitStatus::Matched { sequence, .. } => Some(sequence),
+        WaitStatus::Waiting { reply_to, .. }
+        | WaitStatus::Timeout { reply_to, .. }
+        | WaitStatus::Unavailable { reply_to, .. } => reply_to,
+        _ => None,
+    }
+}
+
+fn inspect_button(
+    reader: &Reader,
+    sequence: u64,
+    waiter: Option<(u64, WaitStatus)>,
+    cx: &Cx,
+) -> Stateful<Div> {
     let weak = reader.room.clone();
     let id = match waiter {
-        Some(id) => format!("channel-match-{id}-{sequence}"),
+        Some((id, _)) => format!("channel-match-{id}-{sequence}"),
         None => format!("channel-post-{sequence}"),
     };
     button(
         SharedString::from(id.clone()),
-        if waiter.is_some() {
-            "View match"
-        } else {
-            "Inspect"
+        match waiter {
+            Some((_, WaitStatus::Matched { .. })) => "View match",
+            Some(_) => "View post",
+            None => "Inspect",
         },
         false,
         cx,
@@ -313,6 +327,20 @@ fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &
     for (id, wait) in &snapshot.waits {
         if matches!(wait, WaitStatus::Matched {sequence: n, ..} if *n == sequence) {
             header = header.child(badge(format!("Matched for Task #{id}"), color::success()));
+        } else if wait_post(wait) == Some(sequence) {
+            let text = match wait {
+                WaitStatus::Waiting {
+                    from: Some(sender), ..
+                } => format!("Task #{id} awaits Task #{sender}"),
+                WaitStatus::Waiting { .. } => format!("Task #{id} awaits a reply"),
+                WaitStatus::Timeout { .. } => format!("Task #{id} timed out"),
+                WaitStatus::Unavailable {
+                    from: Some(sender), ..
+                } => format!("Task #{id} could not reach Task #{sender}"),
+                _ => format!("No teammates available to Task #{id}"),
+            };
+            header = header
+                .child(badge(text, color::warning()).debug_selector(|| "channel-post-wait".into()));
         }
     }
     body = body
@@ -450,7 +478,7 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                 )
             };
             let (label, tint, detail) = match wait {
-                WaitStatus::Waiting { from, reply_to } => (
+                WaitStatus::Waiting { from, reply_to, .. } => (
                     "Waiting",
                     color::warning(),
                     match reply_to {
@@ -475,14 +503,16 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                         None => format!("No post from {}", target(from)),
                     },
                 ),
-                WaitStatus::Unavailable(from) => (
-                    "Unavailable",
-                    color::warning(),
-                    from.map_or_else(
+                WaitStatus::Unavailable { from, reply_to } => ("Unavailable", color::warning(), {
+                    let reason = from.map_or_else(
                         || "No teammates left".into(),
-                        |sender| format!("Task #{sender} is outside this channel"),
-                    ),
-                ),
+                        |sender| format!("Task #{sender} has no access"),
+                    );
+                    match reply_to {
+                        Some(post) => format!("Post {post} · {reason}"),
+                        None => reason,
+                    }
+                }),
                 WaitStatus::Gap => (
                     "Missing context",
                     color::warning(),
@@ -494,23 +524,47 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                     "Wait ended without a confirmed result".into(),
                 ),
             };
+            let detail = if !matches!(wait, WaitStatus::Matched { .. })
+                && wait_post(&wait).is_some_and(|n| !messages.iter().any(|m| m.sequence == n))
+            {
+                format!("{detail} · Post expired")
+            } else {
+                detail
+            };
             status = status.child(
-                row()
-                    .child(title(format!("Task #{id}")).text_sm().min_w(px(72.)))
-                    .child(badge(label, tint).min_w(px(100.)))
-                    .child(muted(detail))
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .border_l_2()
+                            .pl_2()
+                            .border_color(if reader.selected == Some(id) {
+                                color::accent()
+                            } else {
+                                color::border()
+                            })
+                            .child(
+                                row()
+                                    .child(title(format!("Task #{id}")).text_sm().mr_1())
+                                    .child(badge(label, tint)),
+                            )
+                            .child(muted(detail).text_xs()),
+                    )
                     .when_some(
-                        match wait {
-                            WaitStatus::Matched { sequence, .. }
-                                if messages.iter().any(|m| m.sequence == sequence) =>
-                            {
-                                Some(sequence)
-                            }
-                            _ => None,
-                        },
+                        wait_post(&wait)
+                            .filter(|&sequence| messages.iter().any(|m| m.sequence == sequence)),
                         |d, sequence| {
                             d.child(
-                                inspect_button(reader, sequence, Some(id), cx)
+                                inspect_button(reader, sequence, Some((id, wait)), cx)
+                                    .flex_none()
                                     .when(reader.selected == Some(id), |button| {
                                         button.child(crate::keycap::cap("Enter"))
                                     }),
@@ -597,6 +651,63 @@ mod ui_tests {
             cx.set_global(prefs);
             assert!(crate::agent_channel::active(cx).is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn agent_channel_inspect_unanswered_post(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let path = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            crate::agent_tasks::path(cx).unwrap()
+        });
+        let members = crate::agent_channel::open(&path, &[12, 15, 18]).unwrap();
+        let room = &members[0].room;
+        members[0].test_request(
+            json!({"post":"Can you check that a payment retry keeps the same request ID?"}),
+        );
+        members[1].test_request(json!({"post":"The checkout layout is ready for review."}));
+        members[2].test_request(json!({"reply":{"reply_to":2,"text":"Verified the narrow layout and keyboard navigation."}}));
+        room.remove(15);
+        assert_eq!(
+            members[0].test_request(json!({"wait":{"from":15,"after":3,"reply_to":1,"seconds":2}}))
+                ["outcome"],
+            "unavailable"
+        );
+        assert_eq!(
+            members[2].test_request(json!({"wait":{"from":15,"after":1,"seconds":2}}))["matched_sequence"],
+            2
+        );
+        let h = cx.add_window(workspace);
+        cx.update(|cx| crate::agent_channel::register(room, cx));
+        let keys = |cx: &mut gpui::TestAppContext, key: &str| {
+            cx.simulate_keystrokes(h.into(), key);
+            cx.run_until_parked();
+        };
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(1170.), gpui::px(830.)));
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "c");
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(740.), gpui::px(850.)));
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        let button = visual.debug_bounds("channel-match-12-1").unwrap();
+        keys(cx, "enter");
+        assert!(visual.debug_bounds("channel-post-wait").is_some());
+        let post = |cx: &mut gpui::TestAppContext| {
+            h.update(cx, |r, _, _| r.tool().tasks.channel.as_ref().unwrap().post)
+                .unwrap()
+        };
+        assert_eq!(post(cx), Some(1));
+        keys(cx, "escape");
+        visual.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(post(cx), Some(1));
+        keys(cx, "escape down enter");
+        assert_eq!(post(cx), Some(2));
     }
 
     #[gpui::test]

@@ -1466,3 +1466,19 @@ old questions, changed and restored screens, withdrawal, reconnect and
 exact bracketed paste without Enter in a test PTY. Headless Chrome used
 synthetic reports at 390 × 740 dark and 320 × 740 light on one Mac.
 Physical devices, live providers and a real tailnet remain unverified.
+
+### Phase 2 follow-up — finding unanswered posts
+
+Channel reads and wait results list outstanding reply requests the caller
+can answer, even when the cursor already includes the question. Entries
+contain only task and post numbers. Enter opens the original post during
+a specific wait, after timeout or when the requested member is unavailable.
+A matched wait still opens the matching message.
+
+22 focused channel, task and team tests and the macOS development build
+passed. Local rmuxctl processes checked discovery after a cursor, an
+unrelated update and a matching reply. Socket tests covered directed and
+open requests, member removal, timeout and loss of access. GPUI checked
+keyboard and mouse navigation. Offscreen renders used sample messages at
+1170 × 830 dark and 740 × 850 light. Live provider behavior remains
+unverified. Agents must read the channel or already be waiting for a post.

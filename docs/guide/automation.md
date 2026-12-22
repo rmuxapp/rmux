@@ -595,6 +595,22 @@ Supply the last cursor to read later posts. A gap means the cursor is ahead
 of the current channel or older messages have expired. Only the most recent
 64 posts are retained. Requests are never retried automatically.
 
+`read` and completed `wait` calls also return `reply_requests`. Each
+entry describes a teammate currently waiting for an explicit reply that
+your task can provide. For example, Task 3 might receive
+
+```json
+{"waiting_task":2,"reply_to":7,"from":3}
+```
+
+Here Task 2 is waiting for Task 3 to reply to Post 7. When `from` is
+`null`, any teammate other than the waiting task can answer. The waiting
+task may differ from the original author. Requests are a snapshot,
+independent of the message cursor. If the original post isn't in the
+current batch, run `channel read` without a cursor to check it. Only
+reply if the post is still available and you understand it. A wait can
+end before you respond. Replies are visible to all remaining members.
+
 Use `wait` with the last read cursor or the sequence returned by a post.
 The example waits for a post from task 3 after sequence 7. Omit `--from`
 to accept any other teammate. A matching post already in the channel returns

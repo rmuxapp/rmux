@@ -1281,6 +1281,10 @@ keystrokes. An idle agent must start another turn to read updates.
 **Latest wait per member** shows who is waiting for whom and how each
 member’s last wait ended. **Matched** identifies the post and sender.
 Select a member with **↑↓** and press **Enter** or click **View match**.
+For a specific reply request, **Enter** or **View post** opens the
+original question while the member is waiting, after a timeout or if
+the requested teammate is unavailable. Teammates can see outstanding
+requests they can answer in the `reply_requests` list from `channel read`.
 The reader shows the exact post, which members matched it in their latest
 waits and the neighboring posts. Replies preview the original post.
 Press **O** to read it in full while it is still available. Once it expires,
