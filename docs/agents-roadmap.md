@@ -115,3 +115,15 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   prompts and full boards. The virtual keyboard fixture verified that
   queueing creates no workspaces. Native layout and accessibility checks
   remain open.
+
+- Unix team channels are opt-in per launch. Posts are attributed to a
+  launch grant, including children inheriting that grant. A local CLI
+  round trip, separate team sockets, forged sender rejection, bounded
+  messages, cursor gaps, dropped members and revocation were exercised.
+  The combined headless run passed 96 tests. Eight focused checks passed
+  after adding channel redraws and inheritance guards. They included
+  a virtual privacy-mode change and team dismissal without process exit.
+  To include the real CLI round trip, first build the debug rmuxctl via
+  `mise exec -- cargo build --locked -p rmux-cli`, then run
+  `mise exec -- env RMUX_TEST_CHANNEL_CLIENT="$PWD/target/debug/rmuxctl" cargo test --locked -p rmux-desktop --features ui-tests,gpui/runtime_shaders -- --include-ignored agent_channel_`.
+  Live provider environment filtering and native layout remain unverified.

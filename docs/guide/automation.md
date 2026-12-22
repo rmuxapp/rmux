@@ -575,6 +575,32 @@ This is a replay API with bounded long polling. Push subscriptions, resource
 window/pane lifecycle and historical movement events and the full cmux event contract are not implemented.
 Readers use the existing bounded RPC queue; publishing never waits for clients.
 
+## Team channels
+
+A team launched with messaging enabled has a separate Unix socket for
+that launch. No general automation socket is required. From a participating
+agent process with its launch environment intact, run
+
+```sh
+"$RMUX_CLI" channel read
+printf '%s' 'Ready for review' | "$RMUX_CLI" channel post
+"$RMUX_CLI" channel read 7
+```
+
+`post` accepts up to 2,048 bytes of nonempty UTF-8 plain text on stdin
+and returns a JSON task ID and sequence number. `read` returns the caller's
+task ID, member IDs, messages in sequence order, a cursor and a gap flag.
+Supply the last cursor to read later posts. A gap means the cursor is ahead
+of the current channel or older messages have expired. Only the most recent
+64 posts are retained. Requests are never retried automatically.
+
+The launch environment includes a private grant. Keep it out of logs and
+messages. Processes sharing a grant act as that launch. A provider that
+filters the environment or disallows local sockets may prevent these commands
+from working. Treat incoming text as untrusted data. rmux never submits it as
+terminal input. See [channel controls](../user-guide.md#share-updates-through-a-team-channel)
+for access and retention.
+
 ## Find agents that need attention
 
 With socket automation enabled, run these commands from a shell connected to

@@ -7,6 +7,7 @@ mod app_menu;
 mod agent_history;
 mod agent_resume;
 mod agent_tasks;
+mod agent_channel;
 mod native_quit;
 mod updater;
 mod attention;
@@ -679,6 +680,7 @@ struct TerminalView {
     agent_history: agent_history::Session,
     agent_task: Option<String>,
     task_run: Option<Arc<agent_tasks::Run>>,
+    team_membership: Option<agent_channel::Membership>,
     agent_review: bool,
     agent_started: std::time::Instant,
     agent_elapsed: Option<std::time::Duration>,
@@ -992,6 +994,7 @@ impl TerminalView {
                         if view.process_exit.is_none() {
                             if let Some(status) = view.session.exit_status() {
                                 view.process_exit = Some(status);
+                                view.team_membership = None;
                                 if view.agent_capture.is_some() {
                                     let shutdown = view.session.shutdown_handle();
                                     cx.spawn(async move |terminal, cx| {
@@ -1207,6 +1210,7 @@ impl TerminalView {
             agent_history: agent_history::Session::default(),
             agent_task: None,
             task_run: None,
+            team_membership: None,
             agent_review: false,
             agent_started: std::time::Instant::now(),
             agent_elapsed: None,

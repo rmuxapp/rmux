@@ -204,9 +204,11 @@ impl WorkspaceWindow {
     fn observe_settings(cx: &mut Context<Self>) {
         cx.observe_global::<Preferences>(|_, cx| {
             agent_dashboard::feed::clear_if_disabled(cx);
+            crate::agent_channel::enforce_preferences(cx);
             cx.notify();
         }).detach();
         cx.observe_global::<preferences::AppearanceBaseline>(|this, cx| {
+            crate::agent_channel::enforce_preferences(cx);
             if this.settings_state.is_some() { cx.notify(); }
         }).detach();
         cx.observe_global::<preferences::LastSettingsSave>(|this, cx| {

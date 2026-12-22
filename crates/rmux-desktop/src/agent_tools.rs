@@ -78,6 +78,7 @@ struct PreparedLaunch {
     first: PreparedTerminal,
     second: Option<PreparedTerminal>,
     capture: Option<crate::agent_resume::Capture>,
+    membership: Option<crate::agent_channel::Membership>,
     run: Option<agent_tasks::Run>,
     name: String,
     only: bool,
@@ -100,6 +101,7 @@ pub(super) struct Tools {
     page: Page,
     history: history::History,
     tasks: task_view::Tasks,
+    channel_revision: u64,
     fields: Vec<Entity<TextField>>,
     provider: usize,
     isolated: bool,
@@ -125,6 +127,13 @@ pub(super) fn duration(sec: u64) -> String {
     format!("{}m {:02}s", sec / 60, sec % 60)
 }
 impl Tools {
+    pub(super) fn channel_changed(&mut self) -> bool {
+        if self.page != Page::Tasks {
+            return false;
+        }
+        let revision = crate::agent_channel::revision();
+        std::mem::replace(&mut self.channel_revision, revision) != revision
+    }
     pub(super) fn active(&self) -> bool {
         self.page != Page::Cards
     }
@@ -1092,6 +1101,7 @@ impl Root {
                         let (path, first, second, capture, run) = result?;
                         let i = r.attach_launch(
                             PreparedLaunch {
+                                membership: None,
                                 path,
                                 first,
                                 second,
@@ -1132,6 +1142,7 @@ impl Root {
         cx: &mut Cx,
     ) -> Result<usize> {
         let PreparedLaunch {
+            membership,
             path,
             first,
             second,
@@ -1185,6 +1196,9 @@ impl Root {
                         v.track_task(run, cx);
                     }
                     v.agent_capture = capture;
+                    if v.process_exit.is_none() {
+                        v.team_membership = membership;
+                    }
                     v.agent_directory = Some(path.clone());
                     v.agent_task = Some(summary);
                 }
@@ -1376,6 +1390,13 @@ impl Root {
                         ]
                     } else if let Some(guide) = t.tasks.workflow_guide() {
                         guide
+                    } else if t.tasks.reading_channel() {
+                        &[
+                            ("↑↓", "Member"),
+                            ("X", "Revoke"),
+                            ("Delete", "Close channel"),
+                            ("Esc", "Back"),
+                        ]
                     } else if t.tasks.reviewing_team() {
                         &[("Enter", "Confirm team"), ("Esc", "Back")]
                     } else if t.page == Page::Tasks {

@@ -316,7 +316,7 @@ impl WorkspaceWindow {
         }
         board.tools.sync_inbox(&cards, board.local);
         let activity_changed = board.feed.changed(cx);
-        if board.reconcile(cards) || activity_changed {
+        if board.reconcile(cards) || activity_changed || board.tools.channel_changed() {
             cx.notify();
         }
         self.update_agent_stats(cx);

@@ -48,3 +48,17 @@ mod tests {
         }
     }
 }
+
+pub const TEAM_SOCKET: &str = "RMUX_TEAM_SOCKET";
+pub const TEAM_GRANT: &str = "RMUX_TEAM_GRANT";
+pub const TEAM_PREFIX: &str = "rmux-team-";
+pub const TEAM_MESSAGE_BYTES: usize = 2048;
+
+pub fn valid_team_message(text: &str) -> bool {
+    text.len() <= TEAM_MESSAGE_BYTES
+        && !text.trim().is_empty()
+        && !text.chars().any(|c| {
+            (c.is_control() && c != '\n' && c != '\t')
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}

@@ -609,6 +609,10 @@ impl Session {
             std::env::var_os(if cfg!(windows) { "COMSPEC" } else { "SHELL" }),
         )?;
         let mut command = CommandBuilder::new(&shell);
+        // A nested rmux must not grant its parent's team access to unrelated
+        // terminals. Only explicitly supplied launch settings can add it back.
+        command.env_remove("RMUX_TEAM_SOCKET");
+        command.env_remove("RMUX_TEAM_GRANT");
         if let Some(directory) = directory {
             command.cwd(directory);
         }
@@ -704,6 +708,10 @@ impl Session {
             .filter(|program| !program.is_empty())
             .ok_or_else(|| anyhow::anyhow!("command requires a nonempty program name"))?;
         let mut command = CommandBuilder::new(program);
+        // A nested rmux must not grant its parent's team access to unrelated
+        // terminals. Only explicitly supplied launch settings can add it back.
+        command.env_remove("RMUX_TEAM_SOCKET");
+        command.env_remove("RMUX_TEAM_GRANT");
         command.args(&argv[1..]);
         if let Some(directory) = directory {
             command.cwd(directory);
@@ -2546,6 +2554,20 @@ trap - EXIT HUP TERM
         assert!(Session::command_in(&[], 80, 24, None).is_err());
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn agent_channel_parent_access_is_not_inherited() -> Result<()> {
+        let argv=["/bin/sh","-c",r#"test -z "$RMUX_TEAM_GRANT$RMUX_TEAM_SOCKET" && printf clean || printf inherited"#].map(std::ffi::OsString::from);
+        let session=Session::command_in(&argv,80,4,None)?;
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
+        while !session.shutdown_handle().is_output_drained(){
+            anyhow::ensure!(std::time::Instant::now()<deadline,"timeout");
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(session.frame()?.text().contains("clean"));
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn command_environment_is_literal_and_scoped_to_child() -> Result<()> {

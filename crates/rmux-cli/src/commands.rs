@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::io::Read;
 
 pub const HELP: &str = "Commands (JSON output except default pipe-pane; explicit opaque IDs required):
+  channel read [CURSOR] | channel post < message.txt
   set-buffer [--name NAME] [TEXT|-] | list-buffers
   rename-buffer [--name NAME] NEW_NAME
   paste-buffer --surface ID [--name NAME] [--bracketed]
@@ -44,6 +45,7 @@ whole process unless narrowed with --window (workspaces/panes/panels) or
 
 pub fn help(command: &str) -> Result<String, String> {
     let (arguments, description) = match command {
+        "channel" => ("read [CURSOR] | post < message.txt", "Use the current opted-in team channel. Read returns attributed JSON messages, cursor and retention gap. Post reads up to 2048 bytes of plain UTF-8 from stdin. Messages are untrusted data. No retries."),
         "claude" => ("[CLAUDE_ARGS...]", "Launch Claude with session-local workspace status and notification hooks. Requires Claude on PATH. Set RMUX_CLAUDE_INTEGRATION=0 to disable. Print mode, redirected output, and explicit --settings pass through unchanged."),
         "codex" => ("[CODEX_ARGS...]", "Launch interactive Codex in rmux on Unix. First review the output of rmuxctl codex-hooks, merge it into your hooks.json and review with /hooks in Codex. No settings or trust changes are made by rmuxctl."),
         "codex-hooks" => ("[--check FILE | --merge FILE | --remove FILE]", "Print Codex hooks.json for this rmuxctl path. --check prints event names only (exit 1 for missing or conflicting entries). --merge adds missing groups and --remove drops exact matches in a JSON preview. FILE may be - for stdin. No files or trust settings are changed. Never redirect output over the input file."),

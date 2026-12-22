@@ -474,6 +474,28 @@ agents continue running, and any created worktrees are kept. Requeue failed
 tasks individually. If startup is interrupted, check the terminal and Git
 state before marking a dispatched task failed or trying again.
 
+### Share updates through a team channel
+
+Messaging starts off for each team. On macOS and Linux, press **C** in
+team review to enable it. Check the instructions that rmux will append
+to each launch prompt. Confirming the launch gives the selected agents
+and child processes that inherit their environment access to a shared
+local channel. Shell splits receive no grant. Use this with trusted teams
+and keep credentials out of messages.
+
+Press **C** in Tasks to inspect a channel. Press **C** again to cycle
+through active channels. Posts show the task number of the launch whose
+grant was used. Use **↑↓** to select a member and **X** to revoke that
+grant, or **Delete** to close the whole channel. Both actions require
+confirmation and leave running agents alone.
+
+Agents explicitly [read and post messages](guide/automation.md#team-channels).
+rmux keeps the latest 64 posts in memory. The channel closes when all
+members exit, when you switch profiles, when you disable Agents or when
+you enable privacy mode. Closing it clears the retained posts. An agent
+may already have copied a message into its conversation or terminal output.
+Resume and retry require a new team launch to share updates again.
+
 ### Follow agent activity
 
 Click **Activity** on the dashboard, in Inbox, History, Worktrees or Review.

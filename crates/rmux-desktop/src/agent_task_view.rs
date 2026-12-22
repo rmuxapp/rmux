@@ -1,4 +1,6 @@
 //! Manually dispatched tasks. Editing a saved assignment never starts a process.
+#[path = "agent_channel_view.rs"]
+mod channels;
 #[path = "agent_team.rs"]
 mod team;
 #[path = "agent_workflow_view.rs"]
@@ -14,6 +16,7 @@ pub(super) struct Tasks {
     pub drafting: bool,
     board: Board,
     team: team::Team,
+    channel: Option<channels::Reader>,
     library: Option<workflows::Library>,
     selected: usize,
     dependency: Option<usize>,
@@ -21,6 +24,9 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
+    pub(super) fn reading_channel(&self) -> bool {
+        self.channel.is_some()
+    }
     pub(super) fn workflow_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
         self.library.as_ref().map(|lib| lib.guide())
     }
@@ -234,6 +240,7 @@ impl Root {
         if !t.tasks.team.review.is_empty() {
             match key {
                 "escape" => t.tasks.team.review.clear(),
+                "c" if cfg!(unix) => t.tasks.team.messaging = !t.tasks.team.messaging,
                 "enter" => self.confirm_team(w, cx, agent_command),
                 _ => return false,
             }
@@ -241,6 +248,9 @@ impl Root {
         }
         if t.tasks.library.is_some() && t.tasks.source.as_ref() == Some(&path) {
             return self.workflow_key(key, w, cx);
+        }
+        if (key == "c" || t.tasks.channel.is_some()) && cfg!(unix) {
+            return self.channel_key(key, w, cx);
         }
         if key == "w" && t.tasks.source.as_ref() == Some(&path) {
             t.tasks.library = Some(workflows::Library::default());
@@ -359,6 +369,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     {
         return workflows::view(t, lib, cx);
     }
+    if let Some(reader) = &s.channel {
+        return channels::view(reader, cx);
+    }
     if s.source.as_ref() == Some(&path) && !s.team.review.is_empty() {
         return team::review(&s.team, cx);
     }
@@ -367,6 +380,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .child(primary(action("task-new", "+ New task", "n")))
             .when(s.source.as_ref() == Some(&path), |d| {
                 d.child(action("task-workflows", "Workflows", "w").child(crate::keycap::cap("W")))
+            })
+            .when(!crate::agent_channel::active(cx).is_empty(), |d| {
+                d.child(action("task-channels", "Channels", "c").child(crate::keycap::cap("C")))
             })
             .child(action("task-refresh", "Refresh", "r"))
             .when(s.team.selected.len() >= 2, |d| {

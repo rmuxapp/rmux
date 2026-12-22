@@ -1,6 +1,7 @@
 //! Small external client: no GPUI, Ghostty, shell or terminal dependencies.
 mod agents;
 mod commands;
+mod channel;
 mod agent_hooks;
 mod codex_hooks;
 use agent_hooks::Provider;
@@ -159,6 +160,7 @@ fn run() -> Result<i32, String> {
         print!("{help}");
         return Ok(0);
     }
+    if args.first().is_some_and(|arg| arg == "channel") { return channel::run(&args[1..]); }
     if args.first().is_some_and(|arg| arg == "completions") {
         if args.len() != 2 { return Err("usage: rmuxctl completions bash|zsh|fish".into()); }
         print!("{}", completions::script(args[1].to_str().ok_or("shell must be UTF-8")?)?);

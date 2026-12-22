@@ -1,12 +1,14 @@
 //! Review every assignment before starting independent worktrees. Preparation
 //! is ordered to avoid racing Git locks. Agents run concurrently in separate PTYs.
 use super::*;
+use crate::agent_channel as channel;
 use std::{collections::BTreeSet, ffi::OsString};
 
 #[derive(Default)]
 pub(super) struct Team {
     pub selected: BTreeSet<u64>,
     pub review: Vec<Member>,
+    pub messaging: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,12 +105,20 @@ impl Assignment {
         Ok(self)
     }
 
-    fn prepare(self, settings: LaunchSettings, remember: bool) -> Result<PreparedLaunch> {
+    fn prepare(
+        self,
+        settings: LaunchSettings,
+        remember: bool,
+        membership: Option<channel::Membership>,
+    ) -> Result<PreparedLaunch> {
         let Self { tree, command, run } = self;
         let spec = &run.item.spec;
         let provider = spec.provider;
         let start = (|| -> Result<_> {
             let mut env = provider_environment();
+            if let Some(member) = &membership {
+                member.grant(&mut env)?;
+            }
             let capture = if remember {
                 Some(crate::agent_resume::Capture::bind(provider, &mut env)?)
             } else {
@@ -124,6 +134,7 @@ impl Assignment {
         })();
         match start {
             Ok((path, first, second, capture)) => Ok(PreparedLaunch {
+                membership,
                 path,
                 first,
                 second,
@@ -166,6 +177,7 @@ impl Root {
             return;
         }
         t.busy = true;
+        t.tasks.team.messaging = false;
         t.message = "Checking repositories…".into();
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
         let job = cx
@@ -200,6 +212,7 @@ impl Root {
     ) {
         let Some(path) = tasks::path(cx) else { return };
         let members = self.tool().tasks.team.review.clone();
+        let messaging = self.tool().tasks.team.messaging;
         if members.len() < 2 {
             return;
         }
@@ -207,7 +220,21 @@ impl Root {
             return;
         };
         let title = format!("Launch {} agents in separate worktrees?", members.len());
-        let answer=w.prompt(PromptLevel::Warning,&title,Some("Each agent receives its reviewed prompt as a command argument. Git creates a branch and worktree per task. Worktrees share repository settings and permissions. Successful launches stay open if another fails."),&["Cancel","Launch team"],cx);
+        let sharing = if messaging {
+            "Messaging is on. Agents and their child processes can read and post in one shared local channel. They receive the extra instructions shown in review."
+        } else {
+            "Team messaging is off."
+        };
+        let detail = format!(
+            "Each agent receives its reviewed prompt as a command argument. Git creates a branch and worktree per task. Worktrees share repository settings and permissions. Successful launches stay open if another fails.\n\n{sharing}"
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &["Cancel", "Launch team"],
+            cx,
+        );
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
         cx.spawn_in(w, async move |root, cx| {
             let ok = matches!(answer.await, Ok(1));
@@ -221,6 +248,7 @@ impl Root {
                         b.focus == focus
                             && b.tools.page == Page::Tasks
                             && !b.tools.busy
+                            && b.tools.tasks.team.messaging == messaging
                             && b.tools.tasks.team.review == members
                     }) && tasks::path(cx).as_ref() == Some(&path)
                     {
@@ -252,6 +280,7 @@ impl Root {
         cx: &mut Cx,
     ) {
         let count = members.len();
+        let messaging = self.tool().tasks.team.messaging;
         if self.command_launching
             || self.automation_available(cx).is_err()
             || self.workspace_state.entries.len() + count > 64
@@ -273,9 +302,30 @@ impl Root {
         self.tool().message = "Validating team assignments…".into();
         cx.notify();
         let file = path.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { claim(&file, members, command) });
+        let job = cx.background_executor().spawn(async move {
+            let grants = if messaging {
+                let ids = members.iter().map(|m| m.original.id).collect::<Vec<_>>();
+                channel::open(&file, &ids)?
+                    .into_iter()
+                    .map(Some)
+                    .collect::<Vec<_>>()
+            } else {
+                (0..count).map(|_| None).collect()
+            };
+            let assignments = claim(&file, members, |provider, task| {
+                if messaging {
+                    let prompt = format!("{task}\n\n{}", channel::INSTRUCTIONS);
+                    ensure!(
+                        prompt.len() <= 8192,
+                        "Shorten the prompt to leave space for channel instructions."
+                    );
+                    command(provider, &prompt)
+                } else {
+                    command(provider, task)
+                }
+            })?;
+            Ok::<_, anyhow::Error>(assignments.into_iter().zip(grants).collect::<Vec<_>>())
+        });
         cx.spawn_in(w, async move |root, cx| {
             let mut errors = vec![];
             let mut launched = 0;
@@ -286,7 +336,10 @@ impl Root {
                     vec![]
                 }
             };
-            for assignment in assignments {
+            if let Some((_, Some(member))) = assignments.first() {
+                let _ = cx.update(|_, cx| channel::register(&member.room, cx));
+            }
+            for (assignment, membership) in assignments {
                 let id = assignment.run.item.id;
                 let allowed = cx
                     .update(|_, cx| {
@@ -339,7 +392,7 @@ impl Root {
                                 assignment.tree.path.display()
                             );
                         }
-                        assignment.prepare(settings, remember)
+                        assignment.prepare(settings, remember, membership)
                     })
                     .await;
                 let launch = match prepared {
@@ -405,6 +458,22 @@ pub(super) fn review(team: &Team, cx: &Cx) -> Div {
     let mut body=div().flex().flex_col().gap_3()
         .child(title(format!("Review team · {} agents",team.review.len())))
         .child(muted("Each task runs in a new Git worktree. Only committed files from the shown revision are included. Check the prompts and paths before launching."));
+    if cfg!(unix) {
+        let label = if team.messaging {
+            "✓ Team channel on"
+        } else {
+            "Enable team channel"
+        };
+        let toggle = button("team-messages", label, team.messaging, cx, |r, _, _| {
+            let team = &mut r.tool().tasks.team;
+            team.messaging = !team.messaging;
+        })
+        .child(crate::keycap::cap("C"));
+        let info=panel().child(row().child(toggle))
+            .child(muted("Optional · Shared by these agents and their child processes. Last 64 messages kept in memory. Revoke access from Tasks."))
+            .when(team.messaging,|d|d.child(title("Added to every prompt").text_base()).child(muted(channel::INSTRUCTIONS)));
+        body = body.child(info);
+    }
     for member in &team.review {
         let spec = &member.original.spec;
         let tree = &member.tree;
@@ -540,10 +609,14 @@ mod tests {
             .update(cx, |r, _, _| r.tool().tasks.team.review.clone())
             .unwrap();
         assert_eq!(plans.len(), 3);
+        h.update(cx, |r, _, _| assert!(!r.tool().tasks.team.messaging))
+            .unwrap();
+        cx.simulate_keystrokes(h.into(), "c");
         cx.simulate_keystrokes(h.into(), "enter");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert!(plans.iter().all(|m| !m.tree.path.exists()));
+        cx.update(|cx| assert!(crate::agent_channel::active(cx).is_empty()));
         assert!(
             tasks::load(&path)
                 .unwrap()
@@ -554,7 +627,7 @@ mod tests {
         let client = dir.path().join("test client");
         fs::write(
             &client,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > received\nexec /bin/cat\n",
+            "#!/bin/sh\ntest -S \"$RMUX_TEAM_SOCKET\" && test -n \"$RMUX_TEAM_GRANT\" || exit 1\nprintf '%s\\n' \"$@\" > received\nexec /bin/cat\n",
         )
         .unwrap();
         fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
@@ -599,9 +672,38 @@ mod tests {
             }
             assert_eq!(
                 fs::read_to_string(file).unwrap(),
-                format!("codex\n{}\n", m.original.spec.task)
+                format!(
+                    "codex\n{}\n\n{}\n",
+                    m.original.spec.task,
+                    crate::agent_channel::INSTRUCTIONS
+                )
             );
         }
+        let room = cx.update(|cx| crate::agent_channel::active(cx).remove(0));
+        assert_eq!(room.snapshot().0, vec![1, 3]);
+        cx.simulate_keystrokes(h.into(), "c down x");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(room.snapshot().0, vec![1, 3]);
+        cx.simulate_keystrokes(h.into(), "x");
+        cx.simulate_prompt_answer("Revoke");
+        cx.run_until_parked();
+        assert_eq!(room.snapshot().0, vec![1]);
+        cx.simulate_keystrokes(h.into(), "backspace");
+        cx.simulate_prompt_answer("Close channel");
+        cx.run_until_parked();
+        assert!(room.snapshot().0.is_empty());
+        h.update(cx, |r, _, cx| {
+            for i in 2..4 {
+                assert!(
+                    !crate::window_view::agent_ui_tests::pane(r, i, cx)
+                        .read(cx)
+                        .session
+                        .process_exited()
+                );
+            }
+        })
+        .unwrap();
         assert!(!repo.join("received").exists());
         assert_ne!(plans[0].tree.path, plans[2].tree.path);
         tasks::change(&path, Change::Edit(board.items[1].clone(), Action::Retry)).unwrap();
