@@ -53,3 +53,11 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
 - Review labels terminal test output by agent, workspace and pane. Revision
   attribution still needs a recorded test run. Long filenames and accessibility
   need further visual checks.
+- Local History requires saved consent and pauses immediately in privacy mode.
+  The latest 200 summaries are searchable and removable. Virtual tests
+  cover closing the original window, opening History in a second window,
+  deletion, file permissions, preserving an unreadable archive and retry.
+  Two separate native fixture launches showed four then eight records.
+  The last path-label layout change still needs visual verification.
+- The combined Agents, Mission Control and settings filters passed 68 tests
+  with runtime shaders and virtual GPUI windows.

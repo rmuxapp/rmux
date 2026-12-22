@@ -307,7 +307,8 @@ hooks and existing CLI automation continue running.
 | `agents_notifications` | true | Show new launcher notifications while Agents is enabled |
 | `agents_completed` | true | Include completed reports on the dashboard and menu bar |
 | `agents_startup` | false | Open the dashboard on a normal launch |
-| `agents_privacy` | false | Hide terminal excerpts even when previews are enabled |
+| `agents_history` | false | After saving, retain 200 local session summaries including task text, folders and branches. See [agent history](../user-guide.md#search-agent-history) |
+| `agents_privacy` | false | Hide terminal excerpts and saved history and pause recording |
 
 Privacy mode leaves app, workspace and tab names visible. It does not mask
 the terminal itself or the notification history. The **Enable Agents?** dialog appears

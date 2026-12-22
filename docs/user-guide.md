@@ -394,6 +394,28 @@ and preserves your working copy. Refresh if the file or branch changed.
 For locked or detached worktrees, binary files, clipped lines and
 untracked files, use Git directly.
 
+### Search agent history
+
+History starts off. To keep local session summaries after closing a
+terminal, turn on **Settings → Agents → Save agent history locally** and
+save. Press **H** from the Agents cards. Search by task, agent, status,
+folder or branch. Combine terms such as `checkout done`. Choose **Refresh**
+to load reports received since opening History.
+
+The default profile keeps up to 200 summaries in
+`config.agent-history.json` beside the settings file. Each includes the
+last reported status, update time, elapsed time, provider label, local
+folder, branch when available, and up to 256 characters from the launch
+task or reported title. These fields may contain sensitive text and are
+stored in plain text. History excludes terminal output, provider transcripts
+and report message bodies. A saved status describes the last report and
+does not imply that an agent is still running.
+
+**Delete** removes one summary and **Clear all** removes the archive after
+confirmation. Active sessions can report again. Privacy mode immediately
+hides history and pauses recording. Disabling history leaves existing data
+on disk. Clear it before disabling if you want to remove it.
+
 ### Triage requests
 
 Press **I** in Agents. Choose **1** Needs attention, **2** Completed,

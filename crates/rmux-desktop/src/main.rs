@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod app_menu;
+mod agent_history;
 mod native_quit;
 mod updater;
 mod attention;
@@ -404,6 +405,7 @@ fn quit_after_cleanup(cx: &mut App) {
                     handle.wait().await;
                     if handle.has_history_sink() { handle.wait_output_drained().await; }
                 }
+                agent_history::flush().await;
                 if let Some(worker) = history_worker {
                     if let Err(error) = executor.spawn(async move { worker.flush() }).await {
                         eprintln!("rmux: final history save failed: {error:#}");
@@ -671,6 +673,7 @@ struct TerminalView {
     notifications: notifications::History,
     engine_notification_revision: u64,
     progress: Option<rmux_terminal::Progress>,
+    agent_history: agent_history::Session,
     agent_task: Option<String>,
     agent_review: bool,
     agent_started: std::time::Instant,
@@ -821,6 +824,7 @@ impl TerminalView {
                 if this.snapshot_directory == directory && this.git_branch != branch {
                     this.clear_pull_request();
                     this.git_branch = branch;
+                    this.fill_history_branch(cx);
                     cx.emit(TabMetadataChanged); cx.notify();
                 }
                 if std::mem::take(&mut this.git_refresh_pending) { this.refresh_git_context(cx); }
@@ -1015,6 +1019,7 @@ impl TerminalView {
                         };
                         let mut metadata_changed = false;
                         let mut directory_changed = false;
+                        let status_changed = metadata.program_status.is_some();
                         if let Some((revision, status)) = metadata.program_status {
                             use rmux_terminal::program_status::State;
                             if !view.input_focused
@@ -1030,6 +1035,7 @@ impl TerminalView {
                             if let Some(next) = &status {
                                 if view.program_status.as_ref().is_none_or(|prev| prev.record.id != next.record.id ||
                                     (matches!(prev.record.state, State::Done | State::Error | State::Idle) && next.record.state == State::Working)) {
+                                    view.agent_history = agent_history::Session::default();
                                     view.agent_started = std::time::Instant::now();
                                     view.agent_elapsed = None;
                                 }
@@ -1115,6 +1121,9 @@ impl TerminalView {
                                 metadata_changed = true;
                             }
                         }
+                        if status_changed {
+                            view.record_agent_history(cx);
+                        }
                         if directory_changed {
                             events::publish("surface.directory_changed", cx.entity_id(), None, cx);
                         }
@@ -1177,6 +1186,7 @@ impl TerminalView {
             notifications: Default::default(),
             engine_notification_revision: 0,
             progress: None,
+            agent_history: agent_history::Session::default(),
             agent_task: None,
             agent_review: false,
             agent_started: std::time::Instant::now(),
@@ -6277,6 +6287,7 @@ fn main() {
                 for handle in handles {
                     handle.wait().await;
                 }
+                agent_history::flush().await;
             }
         }).detach();
         cx.on_window_closed(|cx| {

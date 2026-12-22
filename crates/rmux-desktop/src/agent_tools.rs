@@ -1,4 +1,6 @@
 //! Secondary views owned by Agents. Review writes the Git index only after explicit confirmation.
+#[path = "agent_history_view.rs"]
+mod history;
 #[path = "agent_review.rs"]
 mod review;
 use super::*;
@@ -18,12 +20,14 @@ enum Page {
     Cards,
     Launch,
     Inbox,
+    History,
     Trees,
     Create,
 }
 #[derive(Default)]
 pub(super) struct Tools {
     page: Page,
+    history: history::History,
     fields: Vec<Entity<TextField>>,
     provider: usize,
     isolated: bool,
@@ -153,8 +157,12 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     for (id, title, key) in [
         ("i", format!("Inbox {count}"), "I"),
         ("g", "Worktrees".into(), "G"),
+        ("h", "History".into(), "H"),
         ("n", "+ New agent".into(), "N"),
     ] {
+        if id == "h" && !cx.global::<Preferences>().agents_history {
+            continue;
+        }
         row = row.child(
             button(id, title, id == "n", cx, move |r, w, cx| {
                 r.show_agent_tools(id, None, w, cx)
@@ -297,6 +305,7 @@ impl Root {
             return;
         }
         b.tools.page = Page::Cards;
+        b.tools.history = history::History::default();
         b.tools.fields.clear();
         b.tools.message.clear();
         b.tools.patch = None;
@@ -335,6 +344,7 @@ impl Root {
         let t = &mut b.tools;
         t.page = match key {
             "i" => Page::Inbox,
+            "h" => Page::History,
             "g" => Page::Trees,
             "create" => Page::Create,
             _ => Page::Launch,
@@ -352,15 +362,17 @@ impl Root {
         t.sync_inbox(&b.cards, b.local);
         t.fields.clear();
         let len = match t.page {
-            Page::Trees => 1,
+            Page::Trees | Page::History => 1,
             Page::Launch => 6,
             Page::Create => 3,
             _ => 0,
         };
-        for text in [repo.as_str(), "HEAD", "", "", name, ""]
-            .into_iter()
-            .take(len)
-        {
+        let first = if t.page == Page::History {
+            ""
+        } else {
+            repo.as_str()
+        };
+        for text in [first, "HEAD", "", "", name, ""].into_iter().take(len) {
             let f = if t.fields.len() == 3 {
                 cx.new(TextField::task)
             } else {
@@ -378,6 +390,7 @@ impl Root {
                     }
                     EditEvent::Submitted { .. } => b.focus.focus(w),
                     EditEvent::Changed(_) => {
+                        b.tools.history.page = 0;
                         if i == 0
                             && b.tools.page == Page::Trees
                             && b.tools.tree_source.as_ref() != Some(&b.tools.repo(cx))
@@ -394,7 +407,12 @@ impl Root {
             .detach();
             t.fields.push(f);
         }
-        if t.page == Page::Launch {
+        if t.page == Page::History {
+            if crate::agent_history::active_path(cx).is_some() {
+                t.fields[0].read(cx).focus.focus(w);
+                self.history_request(crate::agent_history::Op::List, cx);
+            }
+        } else if t.page == Page::Launch {
             t.fields[3].read(cx).focus.focus(w);
             if let Some(file) = cx.global::<Preferences>().agent_presets_path() {
                 let job = cx
@@ -535,7 +553,7 @@ impl Root {
             }
         } else if key == "tab" && !t.fields.is_empty() {
             let ids: Vec<usize> = match t.page {
-                Page::Trees => vec![0],
+                Page::Trees | Page::History => vec![0],
                 Page::Create => vec![0, 1, 2],
                 _ if t.isolated => vec![0, 3, 1, 2, 4, 5],
                 _ => vec![0, 3, 4, 5],
@@ -1004,6 +1022,7 @@ impl Root {
             f32::from(w.viewport_size().width) - if self.sidebar { self.sidebar_width } else { 0. };
         let heading = match t.page {
             Page::Inbox => "Inbox",
+            Page::History => "History",
             Page::Trees if t.patch.is_some() => "Review",
             Page::Trees => "Worktrees",
             Page::Launch => "New agent",
@@ -1023,6 +1042,7 @@ impl Root {
         } else {
             content = content.child(match t.page {
                 Page::Inbox => inbox_view(b, width, cx),
+                Page::History => history::view(t, cx),
                 Page::Trees => match &t.patch {
                     Some(patch) => review::view(patch, &t.trees[t.index], b, width, cx),
                     None => tree_view(t, width, cx),
@@ -1149,6 +1169,8 @@ impl Root {
                             ("R", "Refresh"),
                             ("Esc", "Worktrees"),
                         ]
+                    } else if t.page == Page::History {
+                        &[("Tab", "Search"), ("Esc", "Back")]
                     } else if t.page == Page::Trees {
                         &[
                             ("↑↓", "Worktree"),

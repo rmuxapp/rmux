@@ -354,7 +354,9 @@ impl WorkspaceWindow {
         };
         let key = &event.keystroke;
         let m = key.modifiers;
-        if board.tools.active() || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g")) {
+        if board.tools.active()
+            || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g" | "h"))
+        {
             self.agent_tool_key(key, window, cx);
             return;
         }

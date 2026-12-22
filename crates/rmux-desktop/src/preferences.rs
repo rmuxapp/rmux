@@ -274,6 +274,7 @@ pub struct Preferences {
     pub agents_completed: bool,
     pub agents_startup: bool,
     pub agents_privacy: bool,
+    pub agents_history: bool,
     pub cursor_opacity: u8,
     pub foreground_color: Option<HexColor>,
     pub background_color: Option<HexColor>,
@@ -336,6 +337,7 @@ impl Default for Preferences {
             agents_completed: true,
             agents_startup: false,
             agents_privacy: false,
+            agents_history: false,
             cursor_opacity: 100,
             foreground_color: None,
             background_color: None,
@@ -631,6 +633,7 @@ impl Preferences {
             && self.agents_completed == other.agents_completed
             && self.agents_startup == other.agents_startup
             && self.agents_privacy == other.agents_privacy
+            && self.agents_history == other.agents_history
     }
     pub fn restore_panel(&mut self, baseline: &Self) {
         self.restore_appearance(baseline);
@@ -653,6 +656,7 @@ impl Preferences {
         self.agents_completed = baseline.agents_completed;
         self.agents_startup = baseline.agents_startup;
         self.agents_privacy = baseline.agents_privacy;
+        self.agents_history = baseline.agents_history;
     }
     pub fn edit_panel_value(&self, key: &str, value: serde_json::Value) -> Result<Self> {
         ensure!(matches!(key, "foreground_color" | "background_color" | "cursor_color" | "cursor_text"
@@ -902,6 +906,10 @@ impl Preferences {
     }
     /// Keep recovery beside the selected config, isolating alternate profiles
     /// and test launches from the user's normal saved workspace.
+    pub fn agent_history_path(&self) -> Option<PathBuf> {
+        if !self.agents_enabled || !self.agents_history || self.agents_privacy {return None;}
+        self.source.as_ref().map(|path|path.with_extension("agent-history.json"))
+    }
     pub fn agent_presets_path(&self) -> Option<std::path::PathBuf> {
         self.source.as_ref().map(|path| path.with_extension("agents.json"))
     }
@@ -1965,10 +1973,11 @@ mod agent_preferences_tests {
         let mut draft=prefs.clone();
         draft.agents_enabled=true;
         draft.agents_privacy=true;
+        draft.agents_history=true;
         draft.agents_menu_bar=false;
         draft.save_panel_with_receipt(&prefs)?;
         let read=prefs.reload()?;
-        assert!(read.agents_enabled && read.agents_privacy && !read.agents_menu_bar);
+        assert!(read.agents_enabled && read.agents_history && read.agents_privacy && !read.agents_menu_bar);
         assert_eq!(read.font_size,17.);
         assert!(!read.offer_agents());
         std::fs::write(&path,"{}")?;
