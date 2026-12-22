@@ -1,7 +1,7 @@
 //! A saved graph is inert. Both saving and expanding a template require review.
 use super::*;
 use std::collections::BTreeSet;
-use tasks::workflows::{Operation, Workflow};
+use tasks::workflows::{Operation, Step};
 
 #[derive(Default)]
 pub(super) struct Library {
@@ -9,6 +9,7 @@ pub(super) struct Library {
     cursor: usize,
     chosen: BTreeSet<u64>,
     scroll: ScrollHandle,
+    page: ScrollHandle,
     mode: Mode,
 }
 
@@ -22,6 +23,45 @@ enum Mode {
 }
 
 impl Library {
+    pub(super) fn review_scroll(&self) -> Option<&ScrollHandle> {
+        matches!(self.mode, Mode::Save | Mode::Queue).then_some(&self.page)
+    }
+
+    // Refresh by identity. A stale brief must never move to the workflow
+    // that happens to occupy the same position in the updated library.
+    pub(super) fn refresh(&mut self, old: &Board, new: &Board) -> Option<&'static str> {
+        let workflow = old.workflows.get(self.index);
+        let matched = new.workflows.iter().position(|w| Some(w) == workflow);
+        self.index = matched.unwrap_or(0);
+        self.page = ScrollHandle::new();
+        self.scroll = ScrollHandle::new();
+        match self.mode {
+            Mode::Browse | Mode::Queue => {
+                self.scroll.scroll_to_item(self.index);
+                if workflow.is_some() && matched.is_none() {
+                    self.mode = Mode::Browse;
+                    return Some(
+                        "Workflow changed or removed. Select a workflow and review it again.",
+                    );
+                }
+            }
+            Mode::Choose | Mode::Save => {
+                if new.items.is_empty() || self.chosen.iter().any(|id| new.get(*id).is_none()) {
+                    *self = Self::at(self.index);
+                    return Some("A selected task was removed. Choose tasks again.");
+                }
+                let selected = old.items.get(self.cursor).map(|x| x.id);
+                self.cursor = new
+                    .items
+                    .iter()
+                    .position(|x| Some(x.id) == selected)
+                    .unwrap_or(0);
+                self.scroll.scroll_to_item(self.cursor);
+            }
+        }
+        None
+    }
+
     pub(super) fn guide(&self) -> &'static [(&'static str, &'static str)] {
         match self.mode {
             Mode::Browse => &[
@@ -36,10 +76,16 @@ impl Library {
                 ("Enter", "Review"),
                 ("Esc", "Back"),
             ],
-            Mode::Save => &[("Tab", "Name"), ("Enter", "Confirm save"), ("Esc", "Back")],
+            Mode::Save => &[
+                ("Tab", "Name"),
+                ("PgUp/PgDn", "Scroll"),
+                ("Enter", "Save"),
+                ("Esc", "Back"),
+            ],
             Mode::Queue => &[
                 ("Tab", "Brief"),
-                ("Enter", "Confirm queue"),
+                ("PgUp/PgDn", "Scroll"),
+                ("Enter", "Queue"),
                 ("Esc", "Back"),
             ],
         }
@@ -110,12 +156,22 @@ impl Root {
             return false;
         };
         let board = &t.tasks.board;
+        if key == "r" {
+            self.task_request(None, w, cx);
+            return true;
+        }
+        if let Some(page) = lib.review_scroll()
+            && scroll_page(page, key)
+        {
+            return true;
+        }
         if key == "tab" {
             if let Some(f) = t.fields.first() {
                 let focus = &f.read(cx).focus;
                 if focus.is_focused(w) {
                     b.focus.focus(w)
                 } else {
+                    scroll_page(&lib.page, "home");
                     focus.focus(w)
                 }
             }
@@ -127,7 +183,10 @@ impl Root {
             t.fields.clear();
             match lib.mode {
                 Mode::Browse => t.tasks.library = None,
-                Mode::Save => lib.mode = Mode::Choose,
+                Mode::Save => {
+                    lib.page = ScrollHandle::new();
+                    lib.mode = Mode::Choose;
+                }
                 _ => *lib = Library::at(lib.index),
             }
             return true;
@@ -257,35 +316,64 @@ impl Root {
 }
 
 fn action(id: &'static str, text: &'static str, key: &'static str, cx: &Cx) -> Stateful<Div> {
+    let cap = match key {
+        "escape" => "Esc",
+        "enter" => "Enter",
+        "delete" => "Del",
+        "n" => "N",
+        "r" => "R",
+        _ => key,
+    };
     button(id, text, false, cx, move |r, w, cx| {
         r.task_key(key, w, cx);
     })
+    .child(crate::keycap::cap(cap))
 }
 
-fn summary(flow: &Workflow) -> String {
-    let n = flow.steps.len();
+fn summary(steps: &[Step]) -> String {
+    let n = steps.len();
+    let edges = steps.iter().map(|s| s.requires.len()).sum::<usize>();
     format!(
-        "{n} {} · {} dependencies",
+        "{n} {} · {edges} {}",
         if n == 1 { "task" } else { "tasks" },
-        flow.steps.iter().map(|s| s.requires.len()).sum::<usize>()
+        if edges == 1 {
+            "dependency"
+        } else {
+            "dependencies"
+        }
     )
 }
 
 pub(super) fn view(t: &Tools, lib: &Library, cx: &Cx) -> Div {
     let board = &t.tasks.board;
     let mut body = div().flex().flex_col().gap_3();
+    let heading = match lib.mode {
+        Mode::Browse => "Saved workflows",
+        Mode::Choose => "Choose tasks",
+        Mode::Save => "Review workflow",
+        Mode::Queue => &board.workflows[lib.index].name,
+    };
     let mut bar = row()
-        .child(action("workflow-back", "‹ Back", "escape", cx).child(crate::keycap::cap("Esc")));
+        .child(action("workflow-back", "‹ Back", "escape", cx).mr_2())
+        .child(title(heading.to_owned()))
+        .child(action("workflow-refresh", "Refresh", "r", cx).ml_auto());
     match lib.mode {
         Mode::Browse => {
-            bar = bar
-                .child(title("Saved workflows"))
-                .when(!board.items.is_empty(), |d| {
-                    d.child(primary(action("workflow-new", "+ New workflow", "n", cx)))
-                });
+            bar = bar.when(!board.items.is_empty(), |d| {
+                d.child(action("workflow-new", "+ New", "n", cx).ml_2())
+            });
             body = body.child(bar);
             if board.workflows.is_empty() {
-                return body.child(panel().child(title("Reuse a set of tasks")).child(muted(if board.items.is_empty(){"Save a task on the board first."}else{"Choose New workflow to save tasks with their prerequisites. Each reuse creates fresh tasks for review."})));
+                let hint = if board.items.is_empty() {
+                    "Save a task on the board first."
+                } else {
+                    "Choose New to save tasks with their prerequisites. Each reuse creates fresh tasks for review."
+                };
+                return body.child(
+                    panel()
+                        .child(title("Reuse a set of tasks"))
+                        .child(muted(hint)),
+                );
             }
             let mut list = div()
                 .id("workflow-list")
@@ -311,22 +399,17 @@ pub(super) fn view(t: &Tools, lib: &Library, cx: &Cx) -> Div {
                     .flex_shrink_0()
                     .p_3()
                     .flex_wrap()
-                    .child(muted(summary(flow)).ml_auto()),
+                    .child(muted(summary(&flow.steps)).ml_auto()),
                 );
             }
             body.child(list).child(
                 row()
-                    .child(primary(action(
-                        "workflow-review",
-                        "Review tasks",
-                        "enter",
-                        cx,
-                    )))
+                    .child(primary(action("workflow-review", "Review tasks", "enter", cx)).py_1())
                     .child(action("workflow-remove", "Delete workflow", "delete", cx)),
             )
         }
         Mode::Choose => {
-            body = body.child(bar.child(title("Choose tasks"))).child(muted(
+            body = body.child(bar).child(muted(
                 "Prerequisites are included automatically. Review all prompts before saving.",
             ));
             let mut list = div()
@@ -377,21 +460,24 @@ pub(super) fn view(t: &Tools, lib: &Library, cx: &Cx) -> Div {
             body.child(list).when_some(included, |d, flow| {
                 d.child(
                     row()
-                        .child(primary(action(
-                            "workflow-check",
-                            "Review workflow",
-                            "enter",
-                            cx,
-                        )))
-                        .child(muted(summary(&flow))),
+                        .child(
+                            primary(action("workflow-check", "Review workflow", "enter", cx))
+                                .py_1(),
+                        )
+                        .child(muted(summary(&flow.steps))),
                 )
             })
         }
         Mode::Save | Mode::Queue => {
             let save = lib.mode == Mode::Save;
-            body=body.child(bar.child(title(if save{"Review workflow".into()}else{board.workflows[lib.index].name.clone()})))
-                .child(field(t,0,if save{"Workflow name"}else{"Optional brief for every new task"}))
-                .child(muted(if save{"Stored locally in plain text. Reuse creates fresh worktree branches for isolated tasks."}else{"Check each prompt and folder. Queueing creates local tasks only."}));
+            body = body
+                .child(bar)
+                .child(field(t, 0, if save { "Workflow name" } else { "Optional brief for every new task" }))
+                .child(muted(if save {
+                    "Stored locally in plain text. Reuse creates fresh worktree branches for isolated tasks."
+                } else {
+                    "Check each prompt and folder. Queueing creates local tasks only."
+                }));
             let steps: Result<Vec<_>> = match t.workflow_op(cx) {
                 Ok(Operation::Save(flow)) => Ok(flow.steps),
                 Ok(Operation::Queue {
@@ -414,22 +500,40 @@ pub(super) fn view(t: &Tools, lib: &Library, cx: &Cx) -> Div {
                 Ok(steps) => steps,
                 Err(e) => return body.child(muted(e.to_string())),
             };
-            for step in steps {
-                let spec = step.spec;
+            body = body.child(title(summary(&steps)).text_base());
+            let order = match tasks::workflows::review_order(&steps) {
+                Ok(order) => order,
+                Err(e) => return body.child(muted(e.to_string())),
+            };
+            for index in order {
+                let step = &steps[index];
+                let spec = &step.spec;
                 let mut card = panel()
                     .child(
                         row()
-                            .child(badge(
-                                if spec.provider == 0 {
-                                    "Codex"
-                                } else {
-                                    "Claude Code"
-                                },
-                                color::accent(),
-                            ))
-                            .child(title(format!("#{} · {}", step.id, spec.workspace))),
+                            .child(
+                                badge(
+                                    if spec.provider == 0 {
+                                        "Codex"
+                                    } else {
+                                        "Claude Code"
+                                    },
+                                    color::accent(),
+                                )
+                                .mr_2(),
+                            )
+                            .child(title(format!("#{} · {}", step.id, spec.workspace)))
+                            .when(step.requires.is_empty(), |d| {
+                                d.child(muted("Ready first").ml_auto().text_color(color::accent()))
+                            }),
                     )
                     .child(muted(spec.directory.display().to_string()));
+                if let Some(source) = &spec.review_source {
+                    card = card.child(
+                        muted(format!("Review handoff · {}", source.branch))
+                            .text_color(color::accent()),
+                    );
+                }
                 if spec.isolated {
                     card = card.child(muted(format!(
                         "Worktree · {} → {}",
@@ -455,16 +559,21 @@ pub(super) fn view(t: &Tools, lib: &Library, cx: &Cx) -> Div {
                         div()
                             .text_sm()
                             .text_color(color::foreground())
-                            .child(spec.task),
+                            .child(spec.task.clone()),
                     ),
                 );
             }
-            body.child(row().justify_end().child(primary(action(
-                "workflow-commit",
-                if save { "Save workflow" } else { "Queue tasks" },
-                "enter",
-                cx,
-            ))))
+            body.child(
+                row().justify_end().child(
+                    primary(action(
+                        "workflow-commit",
+                        if save { "Save workflow" } else { "Queue tasks" },
+                        "enter",
+                        cx,
+                    ))
+                    .py_1(),
+                ),
+            )
         }
     }
 }
@@ -508,7 +617,23 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
         cx.run_until_parked();
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(740.), gpui::px(480.)));
         cx.simulate_keystrokes(h.into(), "w n enter");
+        cx.run_until_parked();
+        let scroll = |cx: &mut gpui::TestAppContext, key: &str| {
+            cx.simulate_keystrokes(h.into(), key);
+            cx.run_until_parked();
+            h.update(cx, |root, _, _| {
+                let page = root.tool().tasks.review_scroll().unwrap();
+                assert!(page.max_offset().height > gpui::px(0.));
+                page.offset().y
+            })
+            .unwrap()
+        };
+        assert!(scroll(cx, "pagedown") < gpui::px(0.));
+        assert_eq!(scroll(cx, "pageup"), gpui::px(0.));
+        assert!(scroll(cx, "end") < gpui::px(0.));
+        assert_eq!(scroll(cx, "home"), gpui::px(0.));
         h.update(cx, |root, _, _| {
             assert!(root.tool().tasks.library.as_ref().unwrap().mode == Mode::Save)
         })
@@ -533,19 +658,84 @@ mod tests {
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(tasks::load(&path).unwrap().items, saved.items);
+        // A different window consumes the next task ID while review is open.
+        assert!(scroll(cx, "end") < gpui::px(0.));
+        cx.simulate_keystrokes(h.into(), "enter");
+        tasks::change(&path, Change::Add(saved.items[0].spec.clone())).unwrap();
+        cx.simulate_prompt_answer("Queue tasks");
+        cx.run_until_parked();
+        assert_eq!(tasks::load(&path).unwrap().items.len(), 3);
+        h.update(cx, |r, _, _| {
+            assert!(r.tool().message.contains("board changed"));
+            assert_eq!(
+                r.tool().tasks.review_scroll().unwrap().offset().y,
+                gpui::px(0.)
+            );
+        })
+        .unwrap();
+        assert_eq!(scroll(cx, "r"), gpui::px(0.));
+        assert!(scroll(cx, "end") < gpui::px(0.));
+        assert_eq!(scroll(cx, "tab"), gpui::px(0.));
+        cx.simulate_keystrokes(h.into(), "tab");
+        h.update(cx, |r, _, cx| {
+            let super::Operation::Queue { first, brief, .. } = r.tool().workflow_op(cx).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(first, 4);
+            assert_eq!(brief, "Check fixtures");
+        })
+        .unwrap();
+        assert!(cx.pending_prompt().is_none());
         cx.simulate_keystrokes(h.into(), "enter");
         cx.simulate_prompt_answer("Queue tasks");
         cx.run_until_parked();
         let b = tasks::load(&path).unwrap();
-        assert_eq!(b.items.len(), 4);
-        assert_eq!(b.items[2].requires, [4]);
-        assert!(b.items[3].spec.task.ends_with("Check fixtures"));
+        assert_eq!(b.items.len(), 5);
+        assert_eq!(b.items[3].requires, [5]);
+        assert!(
+            b.items[3..]
+                .iter()
+                .all(|item| item.spec.task.ends_with("Check fixtures"))
+        );
         h.update(cx, |r, _, _| {
             assert_eq!(r.workspace_state.entries.len(), 2);
-            assert_eq!(r.tool().tasks.selected, 2);
+            assert_eq!(r.tool().tasks.selected, 4);
         })
         .unwrap();
-        cx.simulate_keystrokes(h.into(), "w backspace");
+        // A replacement with the same name must never inherit an old brief.
+        cx.simulate_keystrokes(h.into(), "w enter tab");
+        h.update(cx, |r, _, cx| {
+            r.tool().fields[0].update(cx, |f, cx| f.replace_draft("Private draft", cx));
+        })
+        .unwrap();
+        let replacement = b.workflows[0].clone();
+        tasks::change(
+            &path,
+            Change::Workflow(super::Operation::Remove(replacement.clone())),
+        )
+        .unwrap();
+        tasks::change(
+            &path,
+            Change::Workflow(super::Operation::Save(
+                b.capture(
+                    replacement.name.clone(),
+                    &std::collections::BTreeSet::from([2]),
+                )
+                .unwrap(),
+            )),
+        )
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "enter r");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            let t = r.tool();
+            assert!(t.tasks.library.as_ref().unwrap().mode == Mode::Browse);
+            assert!(t.fields.is_empty());
+            assert!(t.message.contains("changed or removed"));
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "backspace");
         cx.simulate_prompt_answer("Delete workflow");
         cx.run_until_parked();
         let after = tasks::load(&path).unwrap();

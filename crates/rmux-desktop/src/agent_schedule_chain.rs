@@ -25,18 +25,12 @@ impl Review {
             .collect()
     }
     pub(super) fn plan_chain(mut self, resolve: Resolve) -> Result<Self> {
-        use std::collections::BTreeSet;
         let steps = &self.schedule.flow.steps;
         ensure!(steps.len() > 1, "Choose a multi-step workflow.");
-        let mut included = BTreeSet::from([steps[self.step].id]);
-        while included.len() < steps.len() {
-            let (step, s) = steps
-                .iter()
-                .enumerate()
-                .find(|(_, s)| {
-                    !included.contains(&s.id) && s.requires.iter().all(|id| included.contains(id))
-                })
-                .context("Unresolved prerequisites.")?;
+        let order = tasks::workflows::review_order(steps)?;
+        ensure!(order[0] == self.step, "Review the first ready step again.");
+        for step in order.into_iter().skip(1) {
+            let s = &steps[step];
             let spec = &s.spec;
             let branch = format!("{}-step-{}", self.tree.branch, step + 1);
             let tree = git::plan_task(spec, &branch)
@@ -48,7 +42,6 @@ impl Review {
                 tree,
                 runtime,
             });
-            included.insert(s.id);
         }
         self.deadline = Some(scheduler::workflow_deadline(&self.schedule)?);
         Ok(self)

@@ -851,7 +851,10 @@ Open **Agents → Tasks** and press **W** for Workflows. Press **N** to
 start with the currently selected task. Use **↑↓** and **Space** to
 include or remove tasks. A **Required** label marks a prerequisite that
 will be included automatically. Press **Enter** to review the complete
-set of prompts, folders, provider settings and dependencies.
+set of prompts, folders, provider settings and dependencies. The review
+shows prerequisites before dependent tasks. **Ready first** marks tasks
+without prerequisites. Use **Page Up**, **Page Down**, **Home** and
+**End** to read a long review outside the text field.
 
 Use **Tab** to edit the workflow name. Press **Enter** to finish editing,
 then **Enter** to open the save confirmation. Workflows keep independent
@@ -863,8 +866,14 @@ add an optional brief to every new prompt. Check the expanded prompts and
 folders, then confirm **Queue tasks**. Each copy starts with fresh IDs, no
 approvals and no previous attempts. Isolated tasks keep their original
 base and get a new branch. Dependencies refer only to the new copies.
-Queueing does not start any processes. Review and launch the ready tasks
-individually or as a team.
+Queueing selects the first ready task on the board. It does not start
+any processes. Review and launch the ready tasks individually or as a team.
+
+If another window changes the board, finish editing and press **R** to
+refresh. Check the updated task numbers, branches and dependencies before
+confirming again. Your brief stays in the review while the saved workflow
+matches. If the workflow changed or disappeared, rmux clears the brief and
+returns to the list, even if a replacement has the same name.
 
 Press **Esc** to go back. **Delete** in the workflow list removes a
 template after confirmation. Previously queued tasks remain on the board.

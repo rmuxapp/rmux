@@ -1295,3 +1295,18 @@ now explicitly unlock at the end of ownership. The Unix regression test
 keeps a duplicate descriptor alive through reacquisition, verifies that a
 background owner still excludes competitors and checks that closing the
 duplicate cannot release the new owner's lock.
+
+### Phase 2 follow-up — workflow review and concurrent edits
+
+Template review and automatic workflow planning share prerequisite order.
+The board keeps assigned IDs stable and selects the first ready task after
+queueing. Review supports keyboard scrolling and refresh. Refresh keeps a
+brief only for an exact workflow match and never confirms the new queue.
+
+A GPUI test changed the next task ID during confirmation, checked that
+no partial batch appeared, refreshed, reviewed the new IDs and queued
+both tasks with the original brief and remapped dependency. Replacing
+the template under the same name cleared a second brief. Page Up, Page
+Down, Home, End and Tab were exercised at 740 × 480. Offscreen renders
+at 1180 × 900 dark and 740 × 850 light used synthetic checkout tasks.
+The queue test used local files and started no provider.

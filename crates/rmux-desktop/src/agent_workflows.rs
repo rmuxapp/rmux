@@ -128,6 +128,24 @@ impl Board {
     }
 }
 
+// Keep storage and assigned IDs stable. Display and schedule the earliest
+// eligible step first, even when it has a higher ID than its dependants.
+pub fn review_order(steps: &[Step]) -> Result<Vec<usize>> {
+    let mut included = BTreeSet::new();
+    let mut order = Vec::with_capacity(steps.len());
+    while order.len() < steps.len() {
+        let index = steps
+            .iter()
+            .position(|step| {
+                !included.contains(&step.id) && step.requires.iter().all(|id| included.contains(id))
+            })
+            .context("Unresolved prerequisites.")?;
+        included.insert(steps[index].id);
+        order.push(index);
+    }
+    Ok(order)
+}
+
 impl Workflow {
     pub(super) fn check(&self) -> Result<()> {
         ensure!(
@@ -229,6 +247,7 @@ mod tests {
             flow.steps.iter().map(|s| s.id).collect::<Vec<_>>(),
             [1, 2, 4]
         );
+        assert_eq!(review_order(&flow.steps)?, [2, 1, 0]);
         let save = Change::Workflow(Operation::Save(flow.clone()));
         edit(2, Action::Toggle(4))?;
         assert!(change(&file, save.clone()).is_err());

@@ -201,6 +201,9 @@ impl Tasks {
         if let Some(channel) = &self.channel {
             return Some(channel.scroll());
         }
+        if let Some(lib) = &self.library {
+            return lib.review_scroll();
+        }
         let panel = self.schedules.as_ref()?;
         Some(panel.active_scroll())
     }
@@ -266,11 +269,13 @@ impl Root {
         });
         let schedule_index = schedule_index.or_else(|| bookmark.as_ref().map(|_| 0));
         let adding = matches!(change, Some(Change::Add(_)));
+        let refresh_library = change.is_none() && t.tasks.library.is_some();
         let workflow = matches!(change, Some(Change::Workflow(_)));
         let saved = matches!(change, Some(Change::Workflow(Operation::Save(_))));
         let queued = matches!(change, Some(Change::Workflow(Operation::Queue { .. })));
-        let selected = if let Some(Change::Workflow(Operation::Queue { first, .. })) = &change {
-            Some(*first)
+        let selected = if let Some(Change::Workflow(Operation::Queue { workflow, first, .. })) = &change {
+            workflow.steps.iter().position(|s| s.requires.is_empty())
+                .and_then(|offset| first.checked_add(offset as u64))
         } else {
             back_id.or_else(|| t.tasks.board.items.get(t.tasks.selected).map(|x| x.id))
         };
@@ -325,7 +330,17 @@ impl Root {
                                     .position(|x| Some(x.id) == selected)
                                     .unwrap_or_default()
                             };
-                            let library = if workflow && !queued {
+                            let library = if refresh_library {
+                                let mut library = t.tasks.library.take();
+                                if let Some(lib) = &mut library {
+                                    if let Some(message) = lib.refresh(&t.tasks.board, &board) {
+                                        t.fields.clear();
+                                        t.message = message.into();
+                                    }
+                                    b.focus.focus(w);
+                                }
+                                library
+                            } else if workflow && !queued {
                                 Some(workflows::Library::at(if saved {
                                     board.workflows.len().saturating_sub(1)
                                 } else {
@@ -368,7 +383,12 @@ impl Root {
                             };
                             t.tasks.scroll.scroll_to_item(pos);
                         }
-                        Err(e) => t.message = format!("{e:#}"),
+                        Err(e) => {
+                            if let Some(page) = t.tasks.library.as_ref().and_then(workflows::Library::review_scroll) {
+                                scroll_page(page, "home");
+                            }
+                            t.message = format!("{e:#}");
+                        }
                     }
                     cx.notify();
                 })
