@@ -17,6 +17,14 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 - [ ] Dependency scheduling with cycle checks, failure handling and duplicate launch prevention.
 - [ ] Reusable workflow templates with review before execution.
 
+### Proposed follow-up for Review
+
+**Hand off to agent** would let the reviewer choose the next provider, verify the
+worktree and edit the exact context before queuing a dependent task. Keep the
+original session running and require explicit launch. A new worktree needs a
+reviewed commit or a separate transfer step to include uncommitted edits.
+The Summary briefing currently has no recipient or send action.
+
 ## Visibility and context
 
 - [ ] Provider usage and cost with source, units and unavailable states.
@@ -39,6 +47,13 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 Use the mise tasks for focused coverage. Check real desktop layouts at narrow and wide widths and exercise keyboard-only operation. Test local functionality offline. Validate remote boundaries, disconnects and revocation before enabling remote features. Native Windows runtime validation remains deferred. Publication is a separate decision.
 
 ### Current evidence
+
+GitHub in Worktrees previews origin locally, then requests an explicit read
+of open issues, pull requests and combined check states. Fixture tests cover
+origin changes before and during lookup, malformed and partial responses,
+access and identity mismatch, link construction, keyboard navigation, returning
+to Worktrees and privacy mode. Offscreen renders use simulated data. Live
+authenticated GitHub and native browser opening remain unverified.
 
 Summary has headless coverage for shared worktrees, task dependencies, excluded
 text, narrow and wide layouts, confirmation cancellation, privacy mode and

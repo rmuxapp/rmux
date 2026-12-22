@@ -625,6 +625,7 @@ impl WorkspaceWindow {
         let completed = prefs.agents_completed;
         self.dashboard.as_mut().unwrap().clear_private_summary(cx);
         self.dashboard.as_mut().unwrap().tools.forget_memory(cx);
+        self.dashboard.as_mut().unwrap().tools.clear_private_github(cx);
         let dialog = self.dashboard.as_ref().unwrap().tools.dialog();
         let overlay = dialog.then(|| self.agent_tool_view(window, cx));
         if !dialog && self.dashboard.as_ref().unwrap().tools.active() {

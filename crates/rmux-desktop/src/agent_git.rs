@@ -585,3 +585,7 @@ mod tests {
         Ok(())
     }
 }
+
+pub(super) fn origin(dir: &Path) -> Result<String> {
+    git(dir, &["remote", "get-url", "--all", "origin"])
+}

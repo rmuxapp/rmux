@@ -1,4 +1,6 @@
 //! Secondary views owned by Agents. Review writes the Git index only after explicit confirmation.
+#[path = "agent_github.rs"]
+mod github;
 #[path = "agent_history_view.rs"]
 mod history;
 #[path = "agent_memory.rs"]
@@ -119,6 +121,7 @@ pub(super) struct Tools {
     trees: Vec<git::Tree>,
     index: usize,
     patch: Option<review::Review>,
+    github: Option<github::Panel>,
     clean_only: bool,
     request: Option<(EntityId, u64)>,
     changed: bool,
@@ -396,6 +399,7 @@ impl Root {
             return;
         }
         b.tools.memory = Default::default();
+        b.tools.github = None;
         b.tools.page = Page::Cards;
         b.tools.history = history::History::default();
         b.tools.tasks = task_view::Tasks::default();
@@ -440,6 +444,8 @@ impl Root {
         t.tasks = task_view::Tasks::default();
         t.memory = Default::default();
         t.usage = false;
+        t.github = None;
+        t._scan = None;
         t.page = match key {
             "b" => Page::Tasks,
             "i" => Page::Inbox,
@@ -686,7 +692,9 @@ impl Root {
         }
         let b = self.dashboard.as_mut().unwrap();
         let t = &mut b.tools;
-        if key == "escape" {
+        if t.github.is_some() {
+            self.github_key(key,w,cx);
+        } else if key == "escape" {
             if t.patch.is_some() {
                 t._scan = None;
                 t.message.clear();
@@ -733,6 +741,7 @@ impl Root {
                         }
                     }
                 }
+                "g" => self.github_key("g", w, cx),
                 "enter" => self.inspect_patch(git::ReviewScope::Branch, None, cx),
                 _ => return,
             }
@@ -1296,6 +1305,7 @@ impl Root {
             Page::Inbox => "Inbox",
             Page::History => "History",
             Page::Tasks => "Task board",
+            Page::Trees if t.github.is_some() => "GitHub",
             Page::Trees if t.patch.is_some() => "Review",
             Page::Trees => "Worktrees",
             Page::Launch => "New agent",
@@ -1317,9 +1327,10 @@ impl Root {
                 Page::Inbox => inbox_view(b, width, cx),
                 Page::Tasks => task_view::view(t, width, cx),
                 Page::History => history::view(self, w, t, cx),
-                Page::Trees => match &t.patch {
-                    Some(patch) => review::view(patch, &t.trees[t.index], b, width, cx),
-                    None => tree_view(t, width, cx),
+                Page::Trees => match (&t.github, &t.patch) {
+                    (Some(p), _) => github::view(p, cx),
+                    (_, Some(patch)) => review::view(patch, &t.trees[t.index], b, width, cx),
+                    _ => tree_view(t, width, cx),
                 },
                 _ => launch_view(t, cx),
             });
@@ -1373,10 +1384,10 @@ impl Root {
                             .flex_shrink_0()
                             .child(button(
                                 "agents-back",
-                                "‹ Agents",
+                                if t.github.is_some() {"‹ Worktrees"} else {"‹ Agents"},
                                 false,
                                 cx,
-                                |r, w, cx| r.back_to_cards(w, cx),
+                                |r, w, cx| if r.tool().github.is_some() {r.github_key("escape",w,cx)} else {r.back_to_cards(w, cx)},
                             ))
                             .child(title(heading)),
                     )
@@ -1480,10 +1491,21 @@ impl Root {
                             ("Tab", "Search"),
                             ("Esc", "Back"),
                         ]
+                    } else if t.github.is_some() {
+                        &[
+                            ("Tab", "View"),
+                            ("↑↓", "Select"),
+                            ("Enter", "Open in browser"),
+                            ("R", "Load / refresh"),
+                            ("Esc", "Worktrees"),
+                        ]
+                    } else if t.page == Page::Trees && agent_tasks::path(cx).is_none() {
+                        &[("↑↓", "Worktree"), ("Enter", "Review"), ("Tab", "Folder"), ("Esc", "Back")]
                     } else if t.page == Page::Trees {
                         &[
                             ("↑↓", "Worktree"),
                             ("Enter", "Review"),
+                            ("G", "GitHub"),
                             ("Tab", "Folder"),
                             ("Esc", "Back"),
                         ]
@@ -2175,6 +2197,7 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     cx,
                     move |_, _, cx| cx.reveal_path(&path),
                 ))
+                .when(agent_tasks::path(cx).is_some(), |d| d.child(button("github-preview", "GitHub", false, cx, |r,w,cx| r.github_key("g",w,cx)).child(crate::keycap::cap("G"))))
                 .child(primary(button(
                     "compare",
                     "Compare changes",

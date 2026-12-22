@@ -27,7 +27,7 @@ impl std::fmt::Display for Ambiguous {
 }
 impl std::error::Error for Ambiguous {}
 fn parse(bytes: &[u8]) -> Result<Option<PullRequest>> {
-    ensure!(bytes.len() <= 65536, "Pull request response exceeded 64 KiB");
+    ensure!(bytes.len() <= 65536, "GitHub response exceeded 64 KiB");
     let mut rows: Vec<PullRequest> = serde_json::from_slice(bytes).context("Invalid GitHub CLI response")?;
     ensure!(rows.len() <= 2, "Unexpected pull request count");
     if rows.len() == 2 { return Err(Ambiguous.into()); }
@@ -69,7 +69,7 @@ where F: FnMut(&'static str, Duration) -> Fut,
     let started = Instant::now();
     for state in ["open", "all"] {
         let remaining = Duration::from_secs(10).checked_sub(started.elapsed())
-            .filter(|remaining| !remaining.is_zero()).context("Pull request lookup timed out")?;
+            .filter(|remaining| !remaining.is_zero()).context("GitHub lookup timed out")?;
         if let Some(pr) = parse(&query(state, remaining).await?)? {
             ensure!(state != "open" || pr.state == "OPEN", "Unexpected closed PR in open results");
             return Ok(Some(pr));
@@ -78,24 +78,24 @@ where F: FnMut(&'static str, Duration) -> Fut,
     Ok(None)
 }
 
-async fn capture(mut command: Command, timeout: Duration) -> Result<Vec<u8>> {
+pub(crate) async fn capture(mut command: Command, timeout: Duration) -> Result<Vec<u8>> {
     let mut output = tempfile::tempfile()?;
     command.stdout(output.try_clone()?);
     let mut running = Running(command.spawn().context("Could not launch gh; install it with mise and sign in with gh auth login")?);
     let started = Instant::now();
     loop {
-        ensure!(output.metadata()?.len() <= 65536, "Pull request response exceeded 64 KiB");
+        ensure!(output.metadata()?.len() <= 65536, "GitHub response exceeded 64 KiB");
         if let Some(status) = running.0.try_wait()? {
             ensure!(status.success(), "GitHub lookup failed; check gh authentication, repository access and network connectivity");
             break;
         }
-        ensure!(started.elapsed() < timeout, "Pull request lookup timed out");
+        ensure!(started.elapsed() < timeout, "GitHub lookup timed out");
         gpui::Timer::after(Duration::from_millis(50)).await;
     }
     output.rewind()?;
     let mut bytes = Vec::new();
     output.take(65537).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 65536, "Pull request response exceeded 64 KiB");
+    ensure!(bytes.len() <= 65536, "GitHub response exceeded 64 KiB");
     Ok(bytes)
 }
 #[cfg(test)]

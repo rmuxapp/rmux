@@ -405,6 +405,26 @@ other branch. Shared paths flag possible overlapping edits, even when Git can me
 them cleanly. **Clean & merged** lists unlocked secondary worktrees with
 no local edits or unique commits. Review and remove them yourself in Git.
 
+### Check GitHub issues, pull requests and CI
+
+In **Agents → Worktrees**, select a local worktree and press **G** for
+**GitHub**. This reads the local Git origin. Check the owner and repository
+before pressing **R** (**Load from GitHub**). The lookup requires a signed-in
+GitHub CLI (`gh`) on the app’s PATH and a single GitHub.com HTTPS or SSH
+origin without embedded credentials. Privacy mode hides this feature.
+
+The request uses your GitHub CLI account and sends the owner and repository
+name with a read-only query. No local branch, diff, task prompt or terminal
+output is included. Results are kept in the open view. Refresh explicitly
+with **R**. If origin changes, return to Worktrees and verify it again.
+
+Use **1** for open pull requests, **2** for open issues, or **Tab** to switch.
+Each view shows the ten most recently updated items and the total open count
+across the repository. Check badges summarize the default branch and each
+pull request’s head. Missing check data does not establish that tests passed.
+Use **↑↓** to select an item, **Enter** to open it in your browser and
+**Esc** to return to Worktrees.
+
 ### Review changes
 
 In Worktrees, select a worktree with the arrow keys and press **Enter**
@@ -578,6 +598,11 @@ hides some cards. Privacy mode hides Summary.
   binary and untracked files. These changes can include edits by anyone.
 - **Task board** covers the entire profile. Ready tasks still need a manual
   launch. Waiting tasks have unmet dependencies.
+
+**AI handoff** drafts a briefing for you to review. It does not transfer a
+session or dispatch work to another agent. For collaboration, use
+[team channels](#share-updates-through-a-team-channel) or queue a follow-up
+task with a prerequisite.
 
 For an optional **AI handoff**, press **A** and enter a model name for a
 trusted local server supporting POST `/v1/chat/completions`. Use **Tab** to
