@@ -733,6 +733,8 @@ require a manual launch.
 | State | What to do |
 | --- | --- |
 | Ready | Press **Enter** to review the prompt and folder. **Launch task** saves any edits and starts the agent. |
+| Preparing | rmux has reserved the team assignment. Wait for worktree setup, or refresh with **R** after an interruption. |
+| Setup failed | The agent did not start. Inspect any retained worktree before using **Requeue**. |
 | Dispatched | Check the terminal. A completion report sends work to Review. If no report arrives, use **Send to review** or **Mark failed** manually. |
 | Review | Check the work and confirm **Approve** to mark it Done. Use **M** to mark it failed if it needs another attempt. |
 | Failed or Cancelled | Close the old terminal before using **Requeue**. For isolated retries, check the new branch suggestion in **Review launch**. The previous worktree stays on disk. |
@@ -975,8 +977,15 @@ closed, press **Enter** to requeue that task, then **Enter** again to
 review the proposed branch, base and prompt. Requeue alone starts nothing.
 The previous attempt’s links remain available until the new attempt starts.
 A fresh worktree starts from the selected base and excludes uncommitted
-changes in the old worktree. If startup is interrupted, check the terminal
-and Git state before marking a dispatched task failed or trying again.
+changes in the old worktree.
+
+After an interruption, reopen Tasks or press **R**. rmux marks an abandoned
+team assignment **Setup failed** only if its saved state shows the provider
+could not have started and its process lock is free. A worktree may exist
+even when setup stopped before rmux saved the folder link. Check the
+branch in Worktrees. Recovery never starts a process or deletes files.
+For **Dispatched** tasks, including older records without setup information,
+check the terminal and Git state before marking a task failed or trying again.
 
 ### Share updates through a team channel
 

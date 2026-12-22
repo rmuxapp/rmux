@@ -119,8 +119,12 @@ impl Assignment {
         membership: Option<channel::Membership>,
         usage: Option<gpui::BackgroundExecutor>,
     ) -> Result<PreparedLaunch> {
-        let Self { tree, command, run } = self;
-        let spec = &run.item.spec;
+        let Self {
+            tree,
+            command,
+            mut run,
+        } = self;
+        let spec = run.item.spec.clone();
         let provider = spec.provider;
         let start = (|| -> Result<_> {
             let mut env = provider_environment();
@@ -136,10 +140,13 @@ impl Assignment {
                 None
             };
             let path = tree.path.clone();
+            #[cfg(unix)]
+            tree.verify_checkout()?;
             ensure!(
-                tasks::load(&run.path)?.get(run.item.id) == Some(&run.item),
-                "Task changed during checkout."
+                Some(git::task_checkout(&path)?) == run.item.checkout,
+                "Worktree changed during checkout."
             );
+            run.finish_team_setup()?;
             let (first, second) = settings.prepare(&path, &command, &env, spec.split, false)?;
             Ok((path, first, second, capture, usage))
         })();
@@ -453,7 +460,7 @@ impl Root {
             let file = path.clone();
             let board = cx
                 .background_executor()
-                .spawn(async move { tasks::load(&file) })
+                .spawn(async move { tasks::refresh(&file) })
                 .await;
             let _ = cx.update(|_, cx| {
                 root.update(cx, |r, cx| {
@@ -607,6 +614,113 @@ mod tests {
             base: "HEAD".into(),
         }
     }
+    #[test]
+    fn agent_team_interrupted_checkout_recovery() -> anyhow::Result<()> {
+        // Exercise the real board and process locks. Simulate loss of the
+        // app while some members have not reached their provider yet.
+        if let Some(root) = std::env::var_os("RMUX_TEST_TEAM_DIRECTORY") {
+            let root = Path::new(&root);
+            let path = root.join("board.json");
+            let plans = preview(tasks::load(&path)?.items)?;
+            let mut assignments = claim(&path, plans, |p, id| {
+                client_command("/bin/cat".into(), p, id)
+            })?
+            .into_iter();
+            let mut dispatched = assignments.next().unwrap().checkout()?;
+            dispatched.run.finish_team_setup()?;
+            let preparing = assignments.next().unwrap().checkout()?;
+            assert!(preparing.run.report(Action::Submit).is_err());
+            let pending = assignments.next().unwrap();
+            let mut cancelled = assignments.next().unwrap().checkout()?;
+            cancelled.run.report(Action::Cancel)?;
+            assert!(cancelled.run.finish_team_setup().is_err());
+            fs::write(root.join("ready"), b"")?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            std::mem::forget((dispatched, preparing, pending, cancelled));
+            return Ok(());
+        }
+        let (dir, repo) = git::fixture()?;
+        let path = dir.path().join("board.json");
+        for provider in [0, 1, 0, 1] {
+            tasks::change(&path, Change::Add(spec(&repo, provider)))?;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("RMUX_TEST_TEAM_DIRECTORY", dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        for _ in 0..1000 {
+            if dir.path().join("ready").exists() || child.try_wait()?.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let live = tasks::refresh(&path)?;
+        let output = child.wait_with_output()?;
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        assert!(!live.items[0].setup_pending);
+        assert!(live.items[1].setup_pending && live.items[1].checkout.is_some());
+        assert!(live.items[2].setup_pending && live.items[2].checkout.is_none());
+        assert!(
+            live.items[..3]
+                .iter()
+                .all(|item| item.phase == Phase::Running)
+        );
+        assert_eq!(live.items[3].phase, Phase::Cancelled);
+        let after = tasks::refresh(&path)?;
+        assert_eq!(after.items[0], live.items[0]);
+        assert_eq!(after.items[3], live.items[3]);
+        for i in [1, 2] {
+            assert_eq!(after.items[i].phase, Phase::Failed);
+            assert_eq!(after.items[i].checkout, live.items[i].checkout);
+        }
+        assert_eq!(tasks::refresh(&path)?.items, after.items);
+        let checkout = after.items[1].checkout.clone().unwrap();
+        assert!(checkout.root.join("shared file").is_file());
+        let queued = tasks::change(&path, Change::Edit(after.items[1].clone(), Action::Retry))?;
+        assert!(!queued.items[1].setup_pending);
+        assert_ne!(queued.items[1].spec.branch, checkout.branch);
+        assert_eq!(queued.items[1].attempts, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn agent_team_changed_checkout_stops_before_spawn() -> anyhow::Result<()> {
+        let (dir, repo) = git::fixture()?;
+        let path = dir.path().join("board.json");
+        tasks::change(&path, Change::Add(spec(&repo, 0)))?;
+        let board = tasks::change(&path, Change::Add(spec(&repo, 1)))?;
+        let plans = preview(board.items)?;
+        let mut assignments = claim(&path, plans, |_, _| {
+            Ok(vec!["/usr/bin/touch".into(), "received".into()])
+        })?;
+        let member = assignments.remove(0).checkout()?;
+        let worktree = member.tree.path.clone();
+        git::git(&worktree, &["branch", "-m", "different"])?;
+        let settings = super::LaunchSettings {
+            scroll: 8192,
+            colors: [None; 3],
+            palette: None,
+        };
+        let result = member.prepare(settings, false, None, None);
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("reviewed target")
+        );
+        assert!(!worktree.join("received").exists());
+        let b = tasks::refresh(&path)?;
+        assert_eq!(b.items[0].phase, Phase::Failed);
+        assert!(b.items[0].setup_pending);
+        assert_eq!(b.items[1].phase, Phase::Running);
+        Ok(())
+    }
+
     #[test]
     fn agent_team_claim_is_atomic_and_rejects_destination_collisions() -> anyhow::Result<()> {
         let (dir, repo) = git::fixture()?;

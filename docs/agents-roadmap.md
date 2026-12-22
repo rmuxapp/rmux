@@ -589,3 +589,22 @@ branch paths and requeue before first launch. Offscreen GPUI renders used
 synthetic task states at 1280 × 880 dark and 720 × 740 light. Live provider
 retries, native keyboard handling and interruption during checkout remain
 open checks.
+
+### Phase 2 follow-up — interrupted team preparation
+
+Team claims persist a preparation marker before Git runs. The task board
+shows Preparing and prevents submission for review during setup. Before
+launch, rmux rechecks checkout identity, the exact task and host eligibility.
+On Unix it also verifies the reviewed commit, branch and common Git folder.
+Once the provider could have started, the preparation marker is absent.
+Board refresh recovers abandoned preparation under both board and attempt
+locks, preserving cancellations, checkout links and uncertain dispatches.
+
+15 focused macOS tests and a desktop development build passed. A separate
+test process held four assignments during a refresh and exited without
+dropping its locks in application code. Refresh recovered exactly two
+assignments, one before checkout and one after binding. A cancelled member
+and one past the launch boundary stayed unchanged. A branch rename stopped
+a fixture launch. Offscreen GPUI showed recovered sample data in dark
+1280 × 880 and light 720 × 740 windows. Killing Git mid-write, live
+providers and a crash after the final dispatch marker remain unverified.

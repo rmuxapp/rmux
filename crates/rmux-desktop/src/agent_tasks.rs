@@ -122,6 +122,10 @@ pub struct Item {
     pub attempt_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
+    // Set atomically with a team claim. Cleared durably before the first
+    // possible provider spawn. Absence on older boards is deliberately unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_pending: bool,
     revision: u64,
 }
 
@@ -188,6 +192,18 @@ impl Board {
         );
         for item in &self.items {
             item.spec.check()?;
+            if item.setup_pending {
+                ensure!(
+                    item.spec.isolated
+                        && item.attempt_id.is_some()
+                        && item.attempts > 0
+                        && matches!(
+                            item.phase,
+                            Phase::Running | Phase::Cancelled | Phase::Failed
+                        ),
+                    "Invalid team preparation state"
+                );
+            }
             if let Some(target) = &item.checkout {
                 ensure!(
                     item.attempt_id.is_some()
@@ -336,6 +352,7 @@ fn mutate(
                 host_epoch: None,
                 attempt_id: None,
                 checkout: None,
+                setup_pending: false,
                 revision: 0,
             });
         }
@@ -386,7 +403,9 @@ fn mutate(
                             Err(pos) => next.requires.insert(pos, id),
                         }
                     }
-                    Action::Submit if next.phase == Running => next.phase = Review,
+                    Action::Submit if next.phase == Running && !next.setup_pending => {
+                        next.phase = Review
+                    }
                     Action::Approve if next.phase == Review => next.phase = Done,
                     Action::Cancel if matches!(next.phase, Queued | Running | Review) => {
                         next.phase = Cancelled
@@ -399,6 +418,7 @@ fn mutate(
                         if next.spec.isolated && next.attempts > 0 {
                             next.spec.branch = next.fresh_branch();
                         }
+                        next.setup_pending = false;
                         next.phase = Queued;
                     }
                     Action::Delete if matches!(next.phase, Failed | Cancelled | Done) => {
@@ -444,10 +464,48 @@ pub fn claim_team(path: &Path, members: Vec<(Item, Spec)>) -> Result<Vec<Run>> {
             "Every team member needs its own Git worktree."
         );
         let (run, _) = mutate(path, &mut board, Change::Start(item, spec))?;
-        runs.push(run.context("Could not claim team member")?);
+        let mut run = run.context("Could not claim team member")?;
+        let item = board
+            .items
+            .iter_mut()
+            .find(|i| **i == run.item)
+            .context("Missing team member")?;
+        item.setup_pending = true;
+        run.item = item.clone();
+        runs.push(run);
     }
     persist(path, &board)?;
     Ok(runs)
+}
+
+/// Only explicit board opens and refreshes recover interrupted setup.
+/// A process lock is the proof of ownership, not terminal visibility. Never
+/// infer failure for an attempt which could have reached the provider.
+pub fn refresh(path: &Path) -> Result<Board> {
+    let board = load(path)?;
+    let preparing = |item: &Item| item.phase == Phase::Running && item.setup_pending;
+    if !board.items.iter().any(preparing) {
+        return Ok(board);
+    }
+    let _lock = board_lock(path).context("Board is busy. Refresh again.")?;
+    let mut board = load(path)?;
+    let mut guards = Vec::new();
+    for item in &mut board.items {
+        if preparing(item)
+            && let Ok(guard) = run_lock(path, item.id)
+        {
+            guards.push(guard);
+            item.phase = Phase::Failed;
+            item.revision = item
+                .revision
+                .checked_add(1)
+                .context("Task revision exhausted")?;
+        }
+    }
+    if !guards.is_empty() {
+        persist(path, &board)?;
+    }
+    Ok(board)
 }
 
 pub fn change(path: &Path, change: Change) -> Result<Board> {
@@ -485,6 +543,28 @@ impl Run {
         self.item = bound;
         Ok(())
     }
+    pub fn finish_team_setup(&mut self) -> Result<()> {
+        let _lock = board_lock(&self.path).context("Task board busy. Retry the launch.")?;
+        let mut board = load(&self.path)?;
+        ensure!(
+            self.item.setup_pending
+                && self.item.checkout.is_some()
+                && self.item.phase == Phase::Running
+                && board.host_allows(&self.item),
+            "This assignment is no longer eligible to launch."
+        );
+        let item = board
+            .items
+            .iter_mut()
+            .find(|i| **i == self.item)
+            .context("Task changed during checkout.")?;
+        item.setup_pending = false;
+        let ready = item.clone();
+        persist(&self.path, &board)?;
+        self.item = ready;
+        Ok(())
+    }
+
     pub fn report(&self, action: Action) -> Result<()> {
         change(&self.path, Change::Edit(self.item.clone(), action))?;
         Ok(())

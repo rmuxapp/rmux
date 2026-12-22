@@ -183,6 +183,7 @@ impl Workflow {
                     host_epoch: None,
                     attempt_id: None,
                     checkout: None,
+                    setup_pending: false,
                     requires: step.requires.iter().map(|id| ids[id]).collect(),
                 })
             })

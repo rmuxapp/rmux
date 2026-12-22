@@ -150,7 +150,7 @@ impl Root {
         let job = cx.background_executor().spawn(async move {
             match change {
                 Some(change) => tasks::change(&file, change),
-                None => tasks::load(&file),
+                None => tasks::refresh(&file),
             }
         });
         cx.spawn_in(w, async move |root, cx| {
@@ -451,7 +451,9 @@ impl Root {
                 t.tasks.source = Some(path);
                 t.tasks.launch = Some(item);
             }
-            "enter" if item.phase == Running => self.task_edit(item, Action::Submit, w, cx),
+            "enter" if item.phase == Running && !item.setup_pending => {
+                self.task_edit(item, Action::Submit, w, cx)
+            }
             "enter" if item.phase == Review => self.task_edit(item, Action::Approve, w, cx),
             "enter"
                 if state.board.host_allows(&item) && matches!(item.phase, Cancelled | Failed) =>
@@ -479,6 +481,8 @@ fn phase_label(board: &Board, x: &Item) -> (&'static str, Rgba) {
         Queued if !board.host_allows(x) => ("Host locked", color::warning()),
         Queued if !board.ready(x) => ("Waiting", color::warning()),
         Queued => ("Ready", color::accent()),
+        Running if x.setup_pending => ("Preparing", color::accent()),
+        Failed if x.setup_pending => ("Setup failed", color::warning()),
         Running => ("Dispatched", color::accent()),
         Review => ("Review", color::warning()),
         Done => ("Done", color::success()),
@@ -691,7 +695,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         let mut buttons = row();
         let primary_label = match item.phase {
             Queued if s.board.ready(item) => Some("Review launch"),
-            Running => Some("Send to review"),
+            Running if !item.setup_pending => Some("Send to review"),
             Review => Some("Approve"),
             Cancelled | Failed if s.board.host_allows(item) => Some("Requeue"),
             _ => None,
@@ -722,7 +726,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         } else {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
-        if spec.isolated
+        if item.setup_pending && item.phase == Failed {
+            detail = detail.child(muted("Setup stopped before the agent started. Check for a partial worktree before requeuing.").text_color(color::warning()));
+        } else if spec.isolated
             && item.attempts > 0
             && matches!(item.phase, Failed | Cancelled)
             && s.board.host_allows(item)

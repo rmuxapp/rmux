@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn actions(mut body: Div, item: &Item, displayed_branch: Option<&str>, cx: &Cx) -> Div {
-    if item.attempt_id.is_none() {
+    if item.attempt_id.is_none() || (item.setup_pending && item.checkout.is_none()) {
         return body;
     }
     let button_for = |id: &'static str, label: &'static str, key: &'static str| {
@@ -15,7 +15,7 @@ pub(super) fn actions(mut body: Div, item: &Item, displayed_branch: Option<&str>
     let mut bar = row();
     if tasks::live_terminal(item, cx).is_some() {
         bar = bar.child(button_for("task-terminal", "Terminal", "j"));
-    } else {
+    } else if !item.setup_pending {
         bar = bar.child(muted("Terminal offline"));
     }
     if let Some(target) = &item.checkout {
