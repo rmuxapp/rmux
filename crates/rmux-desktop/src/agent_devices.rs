@@ -876,7 +876,7 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix, feature = "ui-tests"))]
 mod tests {
     use crate::{
         Preferences,

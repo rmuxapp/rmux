@@ -893,6 +893,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(all(unix, feature = "ui-tests"))]
     #[gpui::test]
     fn agent_github_local_preview_navigation_privacy(cx: &mut gpui::TestAppContext) {
         use crate::{
