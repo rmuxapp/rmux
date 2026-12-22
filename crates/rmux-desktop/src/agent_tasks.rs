@@ -117,6 +117,8 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
@@ -155,6 +157,7 @@ impl Board {
     }
     pub fn ready(&self, item: &Item) -> bool {
         item.phase == Phase::Queued
+            && self.host_allows(item)
             && item
                 .requires
                 .iter()
@@ -307,6 +310,7 @@ fn mutate(
                 attempts: 0,
                 requires: vec![],
                 schedule: None,
+                host_epoch: None,
                 attempt_id: None,
                 checkout: None,
                 revision: 0,
@@ -318,6 +322,12 @@ fn mutate(
                 .iter()
                 .position(|x| x == expected)
                 .context("Task changed. Refresh before continuing.")?;
+            if matches!(change, Change::Start(..) | Change::Edit(_, Action::Retry)) {
+                ensure!(
+                    board.host_allows(expected),
+                    "This task requires its original schedule host assignment."
+                );
+            }
             let mut next = expected.clone();
             next.revision = next
                 .revision

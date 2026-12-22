@@ -214,7 +214,11 @@ impl Root {
                 };
                 s.scroll.scroll_to_item(s.index);
             }
-            "p" if current.is_some_and(|v| !v.needs_review && v.next.is_some()) => {
+            "o" if current.is_some_and(can_assign) => {
+                let op = Op::Host(current.unwrap().clone());
+                self.confirm_schedule(op, w, cx);
+            }
+            "p" if current.is_some_and(|v| v.on_host() && !v.needs_review && v.next.is_some()) => {
                 let op = Op::Toggle(current.unwrap().clone());
                 self.confirm_schedule(op, w, cx)
             }
@@ -222,7 +226,9 @@ impl Root {
                 let op = Op::Remove(current.unwrap().clone());
                 self.confirm_schedule(op, w, cx)
             }
-            "c" if current.is_some_and(|v| !v.needs_review && v.missed.is_some()) => {
+            "c" if current
+                .is_some_and(|v| v.on_host() && !v.needs_review && v.missed.is_some()) =>
+            {
                 let op = Op::CatchUp(current.unwrap().clone());
                 self.confirm_schedule(op, w, cx)
             }
@@ -255,6 +261,16 @@ impl Root {
                 &flow.name,
                 "Save a plain-text copy of the reviewed steps and prompts on this device. While rmux is running, scheduled tasks will enter the board for manual launch. Edits to the source will not change this copy.",
             ),
+            Op::Host(s) if s.owner.pinned() => (
+                "Release host",
+                &s.flow.name,
+                "Pause scheduling and revoke this assignment. Unclaimed steps and retries from this assignment will stay locked, even after reassignment. The missed run option will clear. Already claimed work can continue.",
+            ),
+            Op::Host(s) => (
+                "Assign this computer",
+                &s.flow.name,
+                "Only this computer will queue and launch new runs. rmux saves a schedule-specific fingerprint of the system ID in this board. This clears missed runs and automatic approvals. Paused schedules stay paused. Use one authoritative board. Independent copies cannot coordinate.",
+            ),
             Op::Toggle(s) if s.paused => (
                 "Resume",
                 &s.flow.name,
@@ -264,6 +280,11 @@ impl Root {
                 "Pause",
                 &s.flow.name,
                 "Stop future runs. Existing tasks and terminals stay open.",
+            ),
+            Op::Remove(s) if !s.owner.local() => (
+                "Delete schedule",
+                &s.flow.name,
+                "Delete the schedule, host assignment and run history. Existing tasks and terminals stay open. Steps tied to this assignment can no longer launch or retry.",
             ),
             Op::Remove(s) => (
                 "Delete schedule",
@@ -304,14 +325,14 @@ impl Root {
                     };
                     let same = match &op {
                         Op::Create { .. } => b.tools.create_schedule(cx).ok().as_ref() == Some(&op),
-                        Op::Toggle(v) | Op::Remove(v) | Op::CatchUp(v) => {
+                        Op::Host(v) | Op::Toggle(v) | Op::Remove(v) | Op::CatchUp(v) => {
                             s.draft.is_none()
                                 && b.tools.tasks.board.schedules.get(s.index) == Some(v)
                         }
                     };
                     if same {
                         #[cfg(unix)]
-                        if let Op::Toggle(v) | Op::Remove(v) = &op {
+                        if let Op::Host(v) | Op::Toggle(v) | Op::Remove(v) = &op {
                             launch::revoke(cx, v.id);
                         }
                         r.task_request(Some(Change::Schedule(Box::new(op))), w, cx);
@@ -321,6 +342,12 @@ impl Root {
         })
         .detach();
     }
+}
+fn can_assign(s: &tasks::schedules::Schedule) -> bool {
+    s.owner.pinned()
+        || (cfg!(any(target_os = "macos", target_os = "linux"))
+            && !s.needs_review
+            && s.next.is_some())
 }
 fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
     button(
@@ -551,6 +578,8 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     for (i, entry) in board.schedules.iter().enumerate() {
         let (label, tint) = if entry.needs_review {
             ("Check timing", color::warning())
+        } else if !entry.on_host() {
+            (entry.host_label(), color::warning())
         } else if entry.paused {
             ("Paused", color::muted())
         } else if entry.next.is_none() {
@@ -588,20 +617,38 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         .child(
             row()
                 .child(title(current.flow.name.clone()))
-                .child(muted("Local schedule").ml_2()),
+                .child(muted(current.host_label()).ml_2())
+                .when(can_assign(current), |d| {
+                    d.child(
+                        action(
+                            "o",
+                            if current.owner.pinned() {
+                                "Release host"
+                            } else {
+                                "Assign host"
+                            },
+                            cx,
+                        )
+                        .ml_auto(),
+                    )
+                }),
         )
         .child(
             row()
-                .when(!current.needs_review && current.next.is_some(), |r| {
-                    r.child(action(
-                        "p",
-                        if current.paused { "Resume" } else { "Pause" },
-                        cx,
-                    ))
-                })
-                .when(!current.needs_review && current.missed.is_some(), |r| {
-                    r.child(action("c", "Catch up", cx))
-                })
+                .when(
+                    current.on_host() && !current.needs_review && current.next.is_some(),
+                    |r| {
+                        r.child(action(
+                            "p",
+                            if current.paused { "Resume" } else { "Pause" },
+                            cx,
+                        ))
+                    },
+                )
+                .when(
+                    current.on_host() && !current.needs_review && current.missed.is_some(),
+                    |r| r.child(action("c", "Catch up", cx)),
+                )
                 .when(
                     board
                         .items
@@ -611,6 +658,17 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                 )
                 .child(action("delete", "Delete", cx)),
         );
+    if current.owner.released() {
+        detail = detail.child(
+            muted("Paused · Assign a computer, then resume to queue future runs.")
+                .text_color(color::warning()),
+        );
+    } else if !current.on_host() {
+        detail = detail.child(
+            muted("Only the assigned computer can queue or launch this schedule.")
+                .text_color(color::warning()),
+        );
+    }
     #[cfg(unix)]
     {
         detail = launch::controls(detail, current, cx);
@@ -762,6 +820,14 @@ mod tests {
         assert!(tasks::load(&path).unwrap().schedules.is_empty());
         for (key, verb) in [
             ("enter", "Save schedule"),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ("o", "Assign this computer"),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ("o", "Release host"),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ("o", "Assign this computer"),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ("p", "Resume"),
             ("p", "Pause"),
             ("p", "Resume"),
             ("delete", "Delete schedule"),
@@ -774,7 +840,14 @@ mod tests {
             if key == "delete" {
                 assert!(b.schedules.is_empty());
             } else {
-                assert_eq!(b.schedules[0].paused, verb == "Pause");
+                let schedule = &b.schedules[0];
+                match verb {
+                    "Assign this computer" => {
+                        assert!(schedule.owner.pinned() && schedule.on_host())
+                    }
+                    "Release host" => assert!(schedule.paused && schedule.owner.released()),
+                    _ => assert_eq!(schedule.paused, verb == "Pause"),
+                }
             }
         }
         keys(cx, "escape");

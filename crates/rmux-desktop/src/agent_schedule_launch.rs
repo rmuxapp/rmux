@@ -140,6 +140,10 @@ pub(super) struct Review {
 type Resolve = fn(&Spec, &git::WorktreePlan) -> Result<Runtime>;
 impl Review {
     fn build(schedule: Schedule, resolve: Resolve) -> Result<Self> {
+        ensure!(
+            schedule.on_host(),
+            "Review this schedule on its assigned host."
+        );
         let at = schedule.next.context("No upcoming run.")?;
         ensure!(
             !schedule.paused && !schedule.needs_review && at > time::now(),
@@ -313,7 +317,11 @@ pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
     if let Some(a) = status {
         detail = detail.child(muted(a.note.clone()));
     }
-    if !current.paused && !current.needs_review && current.next.is_some_and(|at| at > time::now()) {
+    if current.on_host()
+        && !current.paused
+        && !current.needs_review
+        && current.next.is_some_and(|at| at > time::now())
+    {
         detail = detail.child(if current.flow.steps.len() > 1 {
             row()
                 .child(action("a", "First step", cx))
@@ -1449,6 +1457,15 @@ mod tests {
     fn check_timer(cx: &mut gpui::TestAppContext, repeat: bool) {
         use std::sync::atomic::AtomicI64;
         let (_dir, path, schedule) = fixture(cx).unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let schedule = if repeat {
+            schedule
+        } else {
+            tasks::change(&path, Change::Schedule(Box::new(Op::Host(schedule))))
+                .unwrap()
+                .schedules
+                .remove(0)
+        };
         let at = schedule.next.unwrap();
         let clock = Arc::new(AtomicI64::new(at - 2));
         let now = clock.clone();

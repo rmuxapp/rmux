@@ -453,7 +453,9 @@ impl Root {
             }
             "enter" if item.phase == Running => self.task_edit(item, Action::Submit, w, cx),
             "enter" if item.phase == Review => self.task_edit(item, Action::Approve, w, cx),
-            "enter" if matches!(item.phase, Cancelled | Failed) => {
+            "enter"
+                if state.board.host_allows(&item) && matches!(item.phase, Cancelled | Failed) =>
+            {
                 self.task_edit(item, Action::Retry, w, cx)
             }
             "x" if matches!(item.phase, Queued | Running | Review) => {
@@ -474,6 +476,7 @@ impl Root {
 fn phase_label(board: &Board, x: &Item) -> (&'static str, Rgba) {
     use Phase::*;
     match x.phase {
+        Queued if !board.host_allows(x) => ("Host locked", color::warning()),
         Queued if !board.ready(x) => ("Waiting", color::warning()),
         Queued => ("Ready", color::accent()),
         Running => ("Dispatched", color::accent()),
@@ -623,6 +626,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             item.attempts
         ))))
         .child(title(spec.workspace.clone()))
+        .when(!s.board.host_allows(item) && matches!(item.phase,Queued|Failed|Cancelled), |d| d.child(
+            muted("Launch requires the original host assignment. Released steps cannot be reassigned.").text_color(color::warning())
+        ))
         .child(muted(spec.directory.display().to_string()))
         .when(spec.isolated, |d| {
             d.child(muted(format!("Worktree · {} → {}", spec.base, spec.branch)))
@@ -683,7 +689,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             Queued if s.board.ready(item) => Some("Review launch"),
             Running => Some("Send to review"),
             Review => Some("Approve"),
-            Cancelled | Failed => Some("Requeue"),
+            Cancelled | Failed if s.board.host_allows(item) => Some("Requeue"),
             _ => None,
         };
         if let Some(text) = primary_label {

@@ -50,7 +50,8 @@ when to create a new run. Launch defaults to manual. On Unix a window can
 approve the first ready step of one upcoming run. For recurring single tasks,
 the user can approve three specific runs with a review gate between them.
 A separate workflow approval covers one occurrence in dependency order.
-Full provider policy validation and designated-host operation remain open.
+Schedules can be assigned to one macOS or Linux host on a single board.
+Live multi-machine behavior and full provider policy validation remain open.
 
 - [ ] **Agents → Schedules**. Schedule a saved task or an entire workflow.
   Review the prompt, provider, model, target repository, starting revision,
@@ -333,6 +334,25 @@ A simulated clock drove one window timer through a single dispatch.
 An accelerated timer stopped the PTY and marked an unreported attempt
 failed. This does not establish live provider behavior, coverage of external
 plugins or managed policy, or a full wall-clock scheduling cycle.
+
+### Designated host evidence
+
+Assignment uses a per-schedule fingerprint of the system identity and a
+fresh assignment ID. The task board checks the ID when claiming manual,
+team, device-requested and automatic starts. Release pauses future runs
+and retires the assignment. Pending work stays locked to its original
+assignment and already claimed work can continue. Independent boards
+have no distributed coordination.
+
+36 focused tests passed. Two simulated identities on one temporary board
+covered offline time, catch-up, unavailable identity, stale assignment,
+duplicate polling, rejection of foreign task and team claims, release,
+deletion and reassignment with clock rollback. The macOS keyboard fixture
+used the system identity for assignment, release and reassignment. A timer
+fixture launched a stand-in provider once under a host assignment.
+Offscreen GPUI rendered sample schedules at 1280 × 880 in dark mode and
+720 × 740 in light mode. Live tests with two computers, a Linux host,
+sleep and wake, and a real provider remain outstanding.
 
 ### Run history and Inbox evidence
 

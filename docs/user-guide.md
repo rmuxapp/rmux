@@ -760,6 +760,33 @@ If rmux misses the scheduled minute, **C** offers to queue one copy
 without replaying the backlog. Runs skipped because the board was full
 or a previous run was still open are listed separately.
 
+#### Assign a schedule to one computer
+
+On macOS or Linux, select a schedule, press **O** and confirm **Assign
+this computer**. Only that host can queue future runs, catch up a missed
+run or start the resulting tasks. Launch still requires the usual manual
+or automatic approval. Check the folder and provider settings on the host.
+Keep rmux running there. A paired phone can disconnect without moving
+execution.
+
+- **P** pauses future scheduling while keeping the host and existing tasks.
+- **O** on an assigned schedule offers **Release host**. This pauses
+  scheduling, clears the missed run option and invalidates outstanding
+  approvals. Work that was already claimed can continue. Unclaimed steps
+  from the released assignment remain visible and locked against launch
+  and retry, including after deleting the schedule.
+- To change computers, release the old assignment, finish or cancel its
+  remaining steps and close their terminals. On the new host, open the
+  same board, check the paths, press **O** to assign it, then **P** to
+  resume from the next future occurrence. Review automatic launches again.
+
+rmux records a fingerprint specific to that assignment, derived from the
+system ID. A different or unavailable ID prevents launch. The assignment
+relies on a trusted board and a unique system ID. It does not transfer
+files or coordinate independent copies. Keep one authoritative board.
+A cloned machine ID, a restored snapshot or conflicting cloud sync copies
+can defeat this protection.
+
 #### Find a scheduled run
 
 In **Schedules**, press **H** for the selected schedule's history. Use

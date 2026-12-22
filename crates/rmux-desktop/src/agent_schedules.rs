@@ -2,6 +2,9 @@
 //! A single atomic replacement commits both the new IDs and the next due time.
 #[path = "agent_schedule_alerts.rs"]
 pub(crate) mod alerts;
+#[path = "agent_schedule_host.rs"]
+mod host;
+pub use host::Owner;
 #[path = "agent_schedule_time.rs"]
 pub mod time;
 use super::{Board, LIMIT, Lease, Phase, load, persist, run_lock, workflows::Workflow};
@@ -17,6 +20,8 @@ const MAX_HISTORY: usize = 24;
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Owner::local")]
+    pub owner: Owner,
     pub flow: Workflow,
     pub expression: String,
     pub zone: String,
@@ -56,6 +61,7 @@ pub enum Operation {
         zone: String,
         first: i64,
     },
+    Host(Schedule),
     Toggle(Schedule),
     Remove(Schedule),
     CatchUp(Schedule),
@@ -119,6 +125,10 @@ impl Board {
                 s.id != 0 && ids.insert(s.id) && s.history.len() <= MAX_HISTORY,
                 "Invalid schedule record"
             );
+            ensure!(
+                !s.owner.released() || (s.paused && s.missed.is_none()),
+                "Invalid released schedule"
+            );
             s.flow.check()?;
             ensure!(
                 s.expression.len() <= 128
@@ -148,6 +158,7 @@ impl Board {
     }
     fn queue_occurrence(&mut self, path: &Path, index: usize) -> Result<Outcome> {
         let s = &self.schedules[index];
+        ensure!(s.on_host(), "Schedule requires its assigned host.");
         // Even a terminal marked Done may hold its process lease until exit.
         for item in self.items.iter().filter(|item| item.schedule == Some(s.id)) {
             if matches!(item.phase, Phase::Queued | Phase::Running | Phase::Review)
@@ -163,6 +174,7 @@ impl Board {
         let mut batch = s.flow.expand(first, "")?;
         for item in &mut batch {
             item.schedule = Some(s.id);
+            item.host_epoch = s.owner.epoch();
         }
         let old = self.items.len();
         self.next += batch.len() as u64;
@@ -206,6 +218,7 @@ impl Board {
                     getrandom::u64().map_err(|_| anyhow::anyhow!("Cannot allocate schedule ID"))?;
                 self.schedules.push(Schedule {
                     id,
+                    owner: Owner::Local,
                     flow,
                     expression,
                     zone,
@@ -217,7 +230,8 @@ impl Board {
                     revision: 0,
                 });
             }
-            Operation::Toggle(ref expected)
+            Operation::Host(ref expected)
+            | Operation::Toggle(ref expected)
             | Operation::Remove(ref expected)
             | Operation::CatchUp(ref expected) => {
                 let index = self
@@ -226,15 +240,22 @@ impl Board {
                     .position(|s| s == expected)
                     .context("Schedule changed. Refresh and review again.")?;
                 ensure!(
-                    !expected.needs_review || matches!(op, Operation::Remove(_)),
+                    !expected.needs_review
+                        || matches!(op, Operation::Remove(_))
+                        || (matches!(op, Operation::Host(_)) && expected.owner.pinned()),
                     "Time settings changed. Delete and recreate this schedule."
                 );
                 match op {
+                    Operation::Host(_) => self.change_owner(path, index)?,
                     Operation::Remove(_) => {
                         self.schedules.remove(index);
                     }
                     Operation::Toggle(_) => {
                         let s = &mut self.schedules[index];
+                        ensure!(
+                            s.on_host(),
+                            "Only the assigned host can pause or resume this schedule."
+                        );
                         ensure!(s.next.is_some(), "Schedule already finished.");
                         if s.paused {
                             let timing = Timing::parse(&s.expression, &s.zone)?;
@@ -270,16 +291,16 @@ impl Board {
     }
 
     fn due(&self, now: i64) -> bool {
-        self.schedules
-            .iter()
-            .any(|s| !s.needs_review && !s.paused && s.next.is_some_and(|at| at <= now))
+        self.schedules.iter().any(|s| {
+            s.on_host() && !s.needs_review && !s.paused && s.next.is_some_and(|at| at <= now)
+        })
     }
     fn advance(&mut self, path: &Path, now: i64) -> Result<()> {
         for i in 0..self.schedules.len() {
             let s = &self.schedules[i];
             let Some(at) = s
                 .next
-                .filter(|at| !s.needs_review && !s.paused && *at <= now)
+                .filter(|at| s.on_host() && !s.needs_review && !s.paused && *at <= now)
             else {
                 continue;
             };
@@ -327,6 +348,7 @@ pub fn workflow_deadline(expected: &Schedule) -> Result<i64> {
 
 #[cfg(unix)]
 fn checked_occurrence(board: &Board, expected: &Schedule) -> Result<(Schedule, Vec<super::Item>)> {
+    ensure!(expected.on_host(), "Schedule requires its assigned host.");
     let at = expected.next.context("Schedule finished")?;
     let current = board
         .schedules
@@ -350,6 +372,7 @@ fn checked_occurrence(board: &Board, expected: &Schedule) -> Result<(Schedule, V
     let mut items = reviewed.flow.expand(*first, "")?;
     for item in &mut items {
         item.schedule = Some(expected.id);
+        item.host_epoch = expected.owner.epoch();
     }
     Ok((reviewed, items))
 }
@@ -584,7 +607,7 @@ impl Watch {
         self.next = board
             .schedules
             .iter()
-            .filter(|s| !s.needs_review && !s.paused)
+            .filter(|s| s.on_host() && !s.needs_review && !s.paused)
             .filter_map(|s| s.next)
             .min();
         self.file = file;
@@ -832,5 +855,137 @@ mod tests {
         b.schedule_op(&path, Operation::Remove(b.schedules[0].clone()), AT + 181)?;
         assert!(b.schedules.is_empty());
         b.validate()
+    }
+    struct SimulatedHost;
+    impl Drop for SimulatedHost {
+        fn drop(&mut self) {
+            host::TEST_MACHINE.set(None);
+        }
+    }
+    fn computer(id: Option<u8>) {
+        host::TEST_MACHINE.set(Some(id.map(|v| [v; 16])));
+    }
+    fn owner_op(path: &Path, s: &Schedule) -> Result<Board> {
+        change(path, Change::Schedule(Box::new(Operation::Host(s.clone()))))
+    }
+    #[test]
+    fn agent_schedule_only_one_assigned_machine_and_no_replay() -> Result<()> {
+        let _reset = SimulatedHost;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let local = seed(&path)?;
+        assert!(!std::fs::read_to_string(&path)?.contains("owner"));
+        computer(None);
+        assert!(owner_op(&path, &local.schedules[0]).is_err());
+        computer(Some(1));
+        let pinned = owner_op(&path, &local.schedules[0])?;
+        let first = &pinned.schedules[0];
+        assert!(first.on_host());
+        assert!(owner_op(&path, &local.schedules[0]).is_err());
+        for other in [Some(2), None] {
+            computer(other);
+            assert!(!load(&path)?.schedules[0].on_host());
+            assert!(!tick(&path, AT, || true)?);
+            assert!(load(&path)?.schedules[0].history.is_empty());
+            assert!(
+                change(
+                    &path,
+                    Change::Schedule(Box::new(Operation::Toggle(first.clone())))
+                )
+                .is_err()
+            );
+        }
+        computer(Some(1));
+        assert!(tick(&path, AT, || true)?);
+        assert!(!tick(&path, AT, || true)?);
+        let b = load(&path)?;
+        let item = b.get(3).unwrap().clone();
+        assert!(b.ready(&item));
+        assert_eq!(b.schedules[0].history.len(), 1);
+        computer(Some(2));
+        assert!(!b.ready(&item));
+        let launch = || super::super::Run::start(&path, item.clone(), item.spec.clone());
+        assert!(launch().is_err());
+        #[cfg(unix)]
+        assert!(claim_next(&path, first, 0, "branch", None, &[], AT, || true).is_err());
+        assert!(
+            super::super::claim_team(
+                &path,
+                vec![
+                    (b.get(1).unwrap().clone(), b.get(1).unwrap().spec.clone()),
+                    (item.clone(), item.spec.clone())
+                ]
+            )
+            .is_err()
+        );
+        assert_eq!(load(&path)?.get(1).unwrap().attempts, 0);
+        let released = owner_op(&path, &b.schedules[0])?;
+        let stopped = &released.schedules[0];
+        assert!(stopped.paused && stopped.owner.released());
+        computer(Some(1));
+        assert!(launch().is_err());
+        assert!(owner_op(&path, stopped).is_err());
+        for step in &b.items[2..] {
+            change(&path, Change::Edit(step.clone(), Action::Cancel))?;
+        }
+        computer(Some(2));
+        let new = owner_op(&path, stopped)?;
+        let mut moved = load(&path)?;
+        assert!(moved.schedules[0].paused);
+        assert!(owner_op(&path, stopped).is_err());
+        moved.schedule_op(&path, Operation::Toggle(new.schedules[0].clone()), AT - 1)?;
+        assert_eq!(moved.schedules[0].next, Some(AT + 60));
+        persist(&path, &moved)?;
+        computer(Some(1));
+        assert!(!tick(&path, AT + 60, || true)?);
+        assert!(
+            change(
+                &path,
+                Change::Edit(moved.get(3).unwrap().clone(), Action::Retry)
+            )
+            .is_err()
+        );
+        computer(Some(2));
+        assert!(tick(&path, AT + 60, || true)?);
+        assert!(!tick(&path, AT + 60, || true)?);
+        let b = load(&path)?;
+        assert_eq!(b.items.len(), 6);
+        assert!(b.ready(b.get(5).unwrap()));
+        assert!(!b.host_allows(b.get(3).unwrap()));
+        let deleted = change(
+            &path,
+            Change::Schedule(Box::new(Operation::Remove(b.schedules[0].clone()))),
+        )?;
+        assert!(!deleted.ready(deleted.get(5).unwrap()));
+        Ok(())
+    }
+    #[test]
+    fn agent_schedule_offline_owner_and_catch_up() -> Result<()> {
+        let _reset = SimulatedHost;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        computer(Some(1));
+        owner_op(&path, &seed(&path)?.schedules[0])?;
+        computer(Some(2));
+        assert!(!tick(&path, AT + 120, || true)?);
+        computer(Some(1));
+        assert!(tick(&path, AT + 120, || true)?);
+        let s = load(&path)?.schedules.remove(0);
+        assert_eq!(s.missed, Some(AT));
+        let catch = || {
+            change(
+                &path,
+                Change::Schedule(Box::new(Operation::CatchUp(s.clone()))),
+            )
+        };
+        computer(Some(2));
+        assert!(catch().is_err());
+        computer(Some(1));
+        let b = catch()?;
+        assert!(catch().is_err());
+        assert!(b.ready(b.get(3).unwrap()));
+        let released = owner_op(&path, &b.schedules[0])?;
+        assert!(!released.ready(b.get(3).unwrap()));
+        Ok(())
     }
 }
