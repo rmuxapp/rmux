@@ -46,8 +46,9 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 
 Local queueing is implemented under **Agents → Tasks → Schedules**.
 Dependency gates determine which tasks are ready. A schedule determines
-when to create a new run. Launch remains manual. Unattended execution,
-enforceable limits and designated-host operation remain open.
+when to create a new run. Launch defaults to manual. On Unix a window can
+approve the first ready step of one upcoming run. Ongoing workflow execution,
+full provider policy validation and designated-host operation remain open.
 
 - [ ] **Agents → Schedules**. Schedule a saved task or an entire workflow.
   Review the prompt, provider, model, target repository, starting revision,
@@ -287,3 +288,13 @@ other tasks accessible. Virtual GPUI covered keyboard creation, pause, resume
 and deletion. Offscreen dark and light renders at 1280×880 and 720×740 used
 sample tasks and a simulated due time. Live sleep/wake, unattended provider
 execution and remote ownership have not been validated.
+
+The follow-up suite passed 18 focused tests. A virtual GPUI window covered
+confirmation, cancellation, revocation and privacy changes. A temporary Git
+repository, real PTY and stand-in CLI exercised isolated checkout, model
+and prompt arguments, changed prompt, binary fingerprint and commit checks,
+duplicate attempts, slot contention and preserving the active workspace.
+A simulated clock drove one window timer through a single dispatch.
+An accelerated timer stopped the PTY and marked an unreported attempt
+failed. This does not establish live provider behavior, coverage of external
+plugins or managed policy, or a full wall-clock scheduling cycle.

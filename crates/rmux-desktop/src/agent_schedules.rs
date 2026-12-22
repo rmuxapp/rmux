@@ -298,6 +298,95 @@ impl Board {
     }
 }
 
+/// A window may authorize one imminent occurrence. No authority is stored
+/// on disk. Compare the *entire* reviewed copy, fresh task and revision while
+/// holding the board lock, including when another instance queued it first.
+#[cfg(unix)]
+pub fn claim_next(
+    path: &Path,
+    expected: &Schedule,
+    step: usize,
+    branch: &str,
+    now: i64,
+    allowed: impl Fn() -> bool,
+) -> Result<(super::Run, Schedule)> {
+    let at = expected.next.context("Schedule finished")?;
+    ensure!(
+        !expected.needs_review && !expected.paused && (at..at + 60).contains(&now) && allowed(),
+        "Approval expired."
+    );
+    let _guard = Lease::acquire(path.to_owned()).context("Board busy. Launch manually.")?;
+    let mut board = load(path)?;
+    let current = board
+        .schedules
+        .iter()
+        .find(|s| s.id == expected.id)
+        .context("Schedule removed.")?;
+    let Some(Event {
+        at: actual,
+        outcome: Outcome::Queued(first),
+    }) = current.history.first()
+    else {
+        anyhow::bail!("Run did not queue. Check schedule history.")
+    };
+    let mut reviewed = expected.clone();
+    reviewed.next = Timing::parse(&reviewed.expression, &reviewed.zone)?.next(now)?;
+    reviewed.record(at, Outcome::Queued(*first))?;
+    ensure!(
+        *actual == at && &reviewed == current,
+        "Schedule changed. Launch manually."
+    );
+    let mut items = reviewed.flow.expand(*first, "")?;
+    for item in &mut items {
+        item.schedule = Some(expected.id);
+        ensure!(
+            board.get(item.id) == Some(item),
+            "A queued task changed. Launch manually."
+        );
+    }
+    let item = items.get(step).context("Missing step")?.clone();
+    ensure!(item.requires.is_empty(), "Waiting for prerequisites.");
+    let mut spec = item.spec.clone();
+    if !spec.isolated {
+        spec.base = "HEAD".into();
+    }
+    spec.isolated = true;
+    spec.branch = branch.to_owned();
+    spec.split = false;
+    let (run, _) = super::mutate(path, &mut board, super::Change::Start(item, spec))?;
+    ensure!(allowed(), "Approval revoked.");
+    persist(path, &board)?;
+    Ok((run.context("Could not claim scheduled task")?, reviewed))
+}
+
+#[cfg(unix)]
+pub fn ensure_queued(path: &Path, now: i64, allowed: impl Fn() -> bool) -> Result<()> {
+    // The ordinary scheduler can be committing this very occurrence.
+    for _ in 0..3 {
+        if !allowed() {
+            anyhow::bail!("Approval expired.");
+        }
+        if tick(path, now, &allowed).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    tick(path, now, allowed)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn changed(cx: &mut gpui::App) {
+    if let Some(path) = super::path(cx) {
+        cx.set_global(Status {
+            path,
+            failed: false,
+            generation: generation(cx).wrapping_add(1),
+        });
+        cx.refresh_windows();
+    }
+}
+
 fn tick(path: &Path, now: i64, allowed: impl Fn() -> bool) -> Result<bool> {
     if !allowed() || !load(path)?.due(now) {
         return Ok(false);

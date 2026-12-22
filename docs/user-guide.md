@@ -658,7 +658,7 @@ template after confirmation. Previously queued tasks remain on the board.
 
 Open **Agents → Tasks** and press **L** for Schedules, then **N**.
 Use **↑↓** to choose a task with its prerequisites or a saved workflow.
-Each occurrence queues fresh copies for **manual launch**. Keep rmux open
+Each occurrence queues fresh copies for **manual launch by default**. Keep rmux open
 with Agents enabled and privacy mode off for the local scheduler to run.
 
 1. Choose **1** for weekdays at 09:00, **2** for daily at 09:00 or **3**
@@ -687,6 +687,33 @@ remaining task. Each of up to 32 schedules keeps the last 24 events.
 If rmux misses the scheduled minute, **C** offers to queue one copy
 without replaying the backlog. Runs skipped because the board was full
 or a previous run was still open are listed separately.
+
+#### Approve one scheduled launch
+
+On macOS and Linux, select a future schedule and press **A**. Review the
+first ready step, its prompt, provider, source commit and new worktree.
+Auto-start always uses a separate Git worktree, even for a task that would
+normally use an existing checkout. Uncommitted changes stay behind.
+The scheduled terminal opens in a background workspace without a shell split.
+
+Use **Tab** to enter a model ID or leave it blank for the provider default.
+Choose **1**, **2** or **3** for a 15, 30 or 60 minute limit. Press **Enter**
+outside the field and confirm **Approve once**. The timer stops the terminal
+even if the agent is waiting for input. CLI permissions, hooks and charges
+apply. rmux cannot enforce a spending limit. Only approve trusted repositories
+and provider installations.
+
+**A** revokes pending approval. Keep the approving window open and settings
+unchanged. Closing that window, restarting rmux or changing preferences
+discards approval. Revocation leaves running terminals alone. Each profile
+has one automatic terminal slot. Other steps, catch-up runs and later
+occurrences still require manual launch or fresh approval.
+
+If the time passes, the window is busy, or the reviewed task, Git target
+or checked provider files change, check **R** for task status. Inspect
+any worktree that was created before retrying. rmux checks the launcher,
+provider executable and selected local configuration files. An external
+shim, plugin or remotely managed policy can change independently.
 
 ### Launch a team in parallel
 

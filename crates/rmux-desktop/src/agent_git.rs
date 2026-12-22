@@ -144,6 +144,25 @@ impl WorktreePlan {
         Ok(())
     }
 
+    #[cfg(unix)]
+    pub fn verify_checkout(&self) -> Result<()> {
+        let root = git(&self.path, &["rev-parse", "--show-toplevel"])?;
+        let common = git(
+            &self.path,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        ensure!(
+            self.path.canonicalize()? == self.path
+                && Path::new(root.trim_end_matches(['\r', '\n'])).canonicalize()? == self.path
+                && Path::new(common.trim_end_matches(['\r', '\n'])).canonicalize()? == self.common
+                && git(&self.path, &["rev-parse", "HEAD"])?.trim() == self.commit
+                && git(&self.path, &["symbolic-ref", "HEAD"])?.trim()
+                    == format!("refs/heads/{}", self.branch),
+            "Created worktree does not match the reviewed target."
+        );
+        Ok(())
+    }
+
     pub fn create(&self) -> Result<PathBuf> {
         ensure!(!self.path.try_exists()?, "Worktree folder already exists");
         git(

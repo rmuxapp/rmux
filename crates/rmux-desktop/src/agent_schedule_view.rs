@@ -1,4 +1,7 @@
 //! Keyboard-first scheduling for the local Tasks board.
+#[cfg(unix)]
+#[path = "agent_schedule_launch.rs"]
+mod launch;
 use super::*;
 use tasks::schedules::{Operation as Op, Outcome, Source, time};
 use tasks::workflows::Workflow;
@@ -8,6 +11,8 @@ pub(super) struct Panel {
     pub index: usize,
     scroll: ScrollHandle,
     draft: Option<Draft>,
+    #[cfg(unix)]
+    launch: Option<launch::Review>,
 }
 struct Draft {
     source: usize,
@@ -28,6 +33,15 @@ impl Panel {
         panel
     }
     pub fn guide(&self) -> &'static [(&'static str, &'static str)] {
+        #[cfg(unix)]
+        if self.launch.is_some() {
+            return &[
+                ("Tab", "Model"),
+                ("1–3", "Limit"),
+                ("Enter", "Approve"),
+                ("Esc", "Back"),
+            ];
+        }
         match &self.draft {
             None => &[
                 ("↑↓", "Schedule"),
@@ -162,6 +176,10 @@ impl Root {
             }
             return true;
         }
+        #[cfg(unix)]
+        if s.launch.is_some() || key == "a" {
+            return self.scheduled_launch_key(key, w, cx);
+        }
         let current = board.schedules.get(s.index);
         match key {
             "escape" => {
@@ -274,6 +292,10 @@ impl Root {
                         }
                     };
                     if same {
+                        #[cfg(unix)]
+                        if let Op::Toggle(v) | Op::Remove(v) = &op {
+                            launch::revoke(cx, v.id);
+                        }
                         r.task_request(Some(Change::Schedule(Box::new(op))), w, cx);
                     }
                 })
@@ -318,11 +340,13 @@ fn times(zone: &str, runs: &[i64]) -> Div {
     }
     d
 }
-fn steps(flow: &Workflow) -> Div {
+fn steps(flow: &Workflow, approved: Option<usize>) -> Div {
     let mut d = div().flex().flex_col().gap_2();
-    for step in &flow.steps {
+    for (index, step) in flow.steps.iter().enumerate() {
         let spec = &step.spec;
-        let checkout = if spec.isolated {
+        let checkout = if approved == Some(index) {
+            "Auto-start once in a new worktree".into()
+        } else if spec.isolated {
             format!("New worktree from {}", spec.base)
         } else {
             "Existing checkout".into()
@@ -344,7 +368,11 @@ fn steps(flow: &Workflow) -> Div {
                 .child(muted(format!(
                     "Step #{} · {checkout}{}",
                     step.id,
-                    if spec.split { " · Shell split" } else { "" }
+                    if spec.split && approved != Some(index) {
+                        " · Shell split"
+                    } else {
+                        ""
+                    }
                 )))
                 .child(muted(spec.directory.display().to_string()).font_family(FONT_FAMILY))
                 .when(!step.requires.is_empty(), |d| {
@@ -371,6 +399,10 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         .flex()
         .flex_col()
         .gap_3();
+    #[cfg(unix)]
+    if let Some(review) = &s.launch {
+        return body.child(launch::editor(t, review, cx));
+    }
     let bar = row().child(
         action(
             "escape",
@@ -410,7 +442,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                     t.value(0, cx)
                 )))
                 .child(times(&t.value(1, cx), &d.preview))
-                .child(steps(&flow));
+                .child(steps(&flow, None));
         }
         let expr = t.value(0, cx);
         let mut presets = row();
@@ -533,7 +565,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         .child(
             row()
                 .child(title(current.flow.name.clone()))
-                .child(muted("Manual launch").ml_2()),
+                .child(muted("Local schedule").ml_2()),
         )
         .child(
             row()
@@ -556,6 +588,10 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                 )
                 .child(action("delete", "Delete", cx)),
         );
+    #[cfg(unix)]
+    {
+        detail = launch::controls(detail, current, cx);
+    }
     if current.needs_review {
         detail = detail.child(muted("The saved time no longer matches the time zone. Delete and recreate this schedule to review new dates.").text_color(color::warning()));
     } else if !current.paused
@@ -573,10 +609,36 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             1 => format!("Task #{id}"),
             n => format!("Tasks #{id}–#{}", id + n as u64 - 1),
         };
+        let progress = |id: u64| {
+            let phases = (id..id + current.flow.steps.len() as u64)
+                .filter_map(|n| board.get(n))
+                .filter(|item| item.schedule == Some(current.id))
+                .map(|item| item.phase)
+                .collect::<Vec<_>>();
+            if phases.is_empty() {
+                return "Removed";
+            }
+            for (phase, label) in [
+                (Phase::Failed, "Failed"),
+                (Phase::Running, "Dispatched"),
+                (Phase::Review, "Review"),
+                (Phase::Cancelled, "Cancelled"),
+                (Phase::Queued, "Queued"),
+            ] {
+                if phases.contains(&phase) {
+                    return label;
+                }
+            }
+            if phases.len() == current.flow.steps.len() {
+                "Done"
+            } else {
+                "Partially removed"
+            }
+        };
         for event in &current.history {
             let note = match event.outcome {
-                Outcome::Queued(id) => format!("Queued · {}", tasks(id)),
-                Outcome::CaughtUp(id) => format!("Caught up · {}", tasks(id)),
+                Outcome::Queued(id) => format!("{} · {}", progress(id), tasks(id)),
+                Outcome::CaughtUp(id) => format!("Caught up · {} · {}", progress(id), tasks(id)),
                 Outcome::Overlap => "Skipped · Previous run still open".into(),
                 Outcome::Full => "Skipped · Board full".into(),
                 Outcome::Missed => "Missed · Outside run minute".into(),
@@ -589,7 +651,11 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         }
         detail = detail.child(history);
     }
-    detail = detail.child(steps(&current.flow));
+    #[cfg(unix)]
+    let approved = launch::approved_step(current, cx);
+    #[cfg(not(unix))]
+    let approved = None;
+    detail = detail.child(steps(&current.flow, approved));
     body.child(
         div()
             .flex()
