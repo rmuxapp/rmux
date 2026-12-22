@@ -406,7 +406,7 @@ fn update(path: &Path, op: Op) -> Response {
         .truncate(false)
         .write(true)
         .open(path.with_extension("lock"))?;
-    lock.try_lock()
+    let _guard = crate::recovery::FileLock::acquire(lock, std::time::Duration::ZERO)
         .context("This history is being updated by another rmux process")?;
     // Compare under the same process lock as the write. A prompt may have
     // been open while a live session reported again or another window edited.

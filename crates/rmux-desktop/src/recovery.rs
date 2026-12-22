@@ -2,9 +2,32 @@
 use super::*;
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
+// A concurrent fork can inherit the descriptor until exec. Release the
+// lock when its logical owner finishes, even if another descriptor remains.
+pub(super) struct FileLock(std::fs::File);
+impl FileLock {
+    pub fn acquire(lock: std::fs::File, wait: Duration) -> std::result::Result<Self, std::fs::TryLockError> {
+        let started = std::time::Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Self(lock)),
+                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct Lease {
     pub path: PathBuf,
-    _lock: std::fs::File,
+    _lock: FileLock,
 }
 impl Lease {
     pub fn acquire(path: PathBuf) -> anyhow::Result<Arc<Self>> {
@@ -31,16 +54,9 @@ impl Lease {
             options.mode(0o600);
         }
         let lock = options.open(PathBuf::from(lock_path))?;
-        let started = std::time::Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => anyhow::bail!("recovery file is in use or cannot be locked: {error}"),
-            }
-        }
+        let lock = FileLock::acquire(lock, wait).map_err(|error| {
+            anyhow::anyhow!("recovery file is in use or cannot be locked: {error}")
+        })?;
         // A separate file survives atomic replacement of the checkpoint. Keep
         // the lock file in place: unlinking it could allow two inode owners.
         Ok(Arc::new(Self { path, _lock: lock }))
@@ -192,12 +208,19 @@ mod tests {
         let path = directory.path().join("session.json");
         std::fs::write(&path, b"untouched")?;
         let owner = Lease::acquire(path.clone())?;
+        // A concurrent terminal fork can retain the open file description
+        // until exec, even when the descriptor is close-on-exec.
+        #[cfg(unix)]
+        let inherited = owner._lock.0.try_clone()?;
         let background = owner.clone();
         assert!(Lease::acquire(path.clone()).is_err());
         drop(owner);
         assert!(Lease::acquire(path.clone()).is_err());
         drop(background);
         let _next = Lease::acquire(path.clone())?;
+        #[cfg(unix)]
+        drop(inherited);
+        assert!(Lease::acquire(path.clone()).is_err());
         assert_eq!(std::fs::read(path)?, b"untouched");
         Ok(())
     }
