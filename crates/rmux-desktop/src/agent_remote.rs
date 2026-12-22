@@ -177,7 +177,8 @@ impl State {
         let json = serde_json::json!({
             "key": key, "code": code, "host": self.host,
             "hostMs": self.until.saturating_sub(now).as_millis()
-        }).to_string();
+        })
+        .to_string();
         self.invite = None;
         self.pending = Some(Grant {
             dispatch: Default::default(),
@@ -214,7 +215,8 @@ impl State {
                 "dispatch": peer.dispatch.status(now),
                 "view": peer.view.as_ref().map(|v|v.status(now)),
                 "alerts": peer.alerts.as_ref().map(push::Alerts::status)
-            }).to_string(),
+            })
+            .to_string(),
         )
     }
 }
@@ -803,7 +805,7 @@ mod tests {
                     short_session = true;
                     host.invite();
                 }
-                host.update(vec![Report {
+                let mut reports = vec![Report {
                     terminal: 123,
                     workspace: index + 1,
                     tab: 1,
@@ -811,7 +813,40 @@ mod tests {
                     provider: ["Codex", "Claude"][index],
                     state: ["Working", "Blocked"][index],
                     progress: (index == 0).then_some(51),
-                }]);
+                }];
+                if index == 1
+                    && let Ok(mode) = std::fs::read_to_string(dir.path().join("swarm"))
+                {
+                    let resolved = mode == "resolved";
+                    if resolved {
+                        reports[0].state = "Done";
+                    }
+                    for (i, (provider, state, progress)) in [
+                        ("Codex", "Working", Some(68)),
+                        ("Claude", "Quiet", None),
+                        ("Codex", "Error", None),
+                        ("Claude", "Done", None),
+                        ("Codex", "Idle", None),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        reports.push(Report {
+                            terminal: 124 + i as u64,
+                            workspace: 3 + i,
+                            tab: 1,
+                            pane: 1,
+                            provider,
+                            state: if resolved && matches!(state, "Quiet" | "Error") {
+                                "Done"
+                            } else {
+                                state
+                            },
+                            progress,
+                        });
+                    }
+                }
+                host.update(reports);
             }
             std::thread::sleep(Duration::from_millis(75));
         }

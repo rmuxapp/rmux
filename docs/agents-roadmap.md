@@ -1381,3 +1381,19 @@ The test covers manual launch preparation. Live authentication, actual
 provider responses and automatic launch policy are outside its scope.
 
 All 63 focused tests and the macOS desktop development build passed.
+
+### Phase 4 follow-up — mobile attention filter
+
+The phone dashboard filters blocked, quiet and failed agents using the
+same categories as desktop push alerts. The filter stays selected when
+the last issue clears, across tab switches and when reconnecting under
+the same grant. A disconnect clears the counts and all cards. A fresh
+session starts with All. Unchanged cards stay in place as reports arrive.
+
+All 18 remote tests and the macOS desktop development build passed.
+Headless Chrome paired with two loopback listeners. Six synthetic reports
+covered all states, clearing the last issue, preserving keyboard focus
+and an unchanged card, offline scrubbing, reconnecting with new alerts
+and removing stale rows. Screenshots covered 320 × 740 light and 390 ×
+740 dark. These were simulated mobile viewports on one computer. Physical
+phones, separate machines, a real tailnet and live push remain unverified.

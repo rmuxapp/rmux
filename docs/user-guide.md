@@ -404,6 +404,14 @@ Pairing alone gives no terminal access. A device can propose a reply only
 when invited. Launch and resume requests require a separate offer and desktop
 approval. A device cannot supply a command or send keystrokes.
 
+On the phone, tap **Needs attention** to see only blocked, quiet and
+failed agents in the shared window. The counts update as reports arrive.
+If the last issue clears, the filter stays selected so new issues appear
+automatically. Tap **All** to restore the full list. The choice belongs
+to this tab and survives reconnecting with the same grant. A fresh pairing
+starts on **All**. Filtering leaves alerts, shared terminals and pending
+requests unchanged.
+
 A host session lasts up to eight hours from the start of sharing. After
 approval, **Host access** shows the time remaining for that host. The
 last five minutes show a countdown in minutes and seconds. Terminal

@@ -95,3 +95,20 @@ button:disabled {opacity:.65}
 @media (prefers-color-scheme:light) {
   #access.soon {color:#885600}
 }
+
+#filters:not([hidden]) {display:flex; gap:.3rem; background:#1b1e26; border:1px solid #383944; padding:.25rem; border-radius:.85rem}
+#filters button {display:flex; align-items:center; justify-content:center; flex:1 1 auto; gap:.45rem; font-size:.9rem; padding:.55rem .4rem; width:auto; color:#b6b6c4; background:transparent; border-color:transparent}
+#filters button[aria-pressed=true] {background:#302c46; color:#d3c8ff; border-color:#9681dc}
+#filters b {font-size:.8rem; font-variant-numeric:tabular-nums; min-width:1.45rem; padding:.1rem .32rem; border-radius:1rem; background:#ffffff16}
+#caughtUp {padding:1.25rem .25rem; text-align:center; color:#b6b6c4}
+#agents article {padding:.85rem 1rem; margin:.75rem 0}
+#agents .row {margin-bottom:.25rem}
+#agents .row span {font-size:.9rem; display:flex; gap:.4rem; align-items:center}
+#agents .row span::before {content:""; width:.5rem; height:.5rem; border-radius:50%; background:currentColor}
+#agents [data-state=Idle] span {color:#b6b6c4}
+@media (prefers-color-scheme:light) {
+  #filters:not([hidden]) {background:#f0f3f8; border-color:#ccd4df}
+  #filters button,#caughtUp,#agents [data-state=Idle] span {color:#515e70}
+  #filters button[aria-pressed=true] {background:white; color:#0757a7; border-color:#4781bc}
+  #filters b {background:#0757a712}
+}

@@ -56,6 +56,11 @@
 <button id="withdraw" type="button" hidden>Withdraw draft</button>
 </div>
 </section>
+<div id="filters" role="group" aria-label="Filter agents" hidden>
+<button id="allAgents" type="button" aria-pressed="true" aria-controls="agents">All <b id="total"></b></button>
+<button id="attention" type="button" aria-pressed="false" aria-controls="agents">Needs attention <b id="attentionCount"></b></button>
+</div>
+<p id="caughtUp" role="status" hidden>No agents need attention.</p>
 <div id="agents"></div>
 <section id="alerts" hidden>
 <strong>Attention alerts</strong>

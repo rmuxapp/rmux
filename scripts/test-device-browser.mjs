@@ -2,7 +2,7 @@
 // and a private debugging pipe. Only fixture listeners receive requests.
 import { spawn } from "node:child_process";
 import { testDeviceAlerts } from "./test-device-alerts.mjs";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
@@ -59,7 +59,7 @@ async function capture(name) {
 }
 const online = "document.querySelectorAll('article').length === 1 && el('connection').textContent === 'Connected'";
 const hiddenText = "el('output').hidden && !el('output').textContent";
-const empty = "!document.querySelector('article') && el('offer').hidden && " + hiddenText;
+const empty = "!document.querySelector('article') && el('offer').hidden && el('filters').hidden && !el('attentionCount').textContent && !el('total').textContent && el('caughtUp').hidden && " + hiddenText;
 async function openScreen() {
     await until("!el('screen').hidden && " + hiddenText);
     await evaluate("el('read').click()");
@@ -318,6 +318,40 @@ try {
     await until(online);
     assert.equal(await evaluate("el('host').textContent"), hosts[1]);
     assert.equal(await evaluate("document.querySelector('article strong').textContent"), "Claude");
+    // The filter belongs to this tab and grant. Unchanged cards and keyboard
+    // focus survive polling, while a disconnect clears even hidden counts.
+    const swarm = join(dir, "swarm");
+    writeFileSync(swarm, "active");
+    await until("el('total').textContent === '6' && el('attentionCount').textContent === '3'");
+    await capture("mobile-all-light");
+    await evaluate("el('attention').focus(); el('attention').click()");
+    const visibleStates = "Array.from(document.querySelectorAll('article:not([hidden])'), a => a.dataset.state)";
+    assert.deepEqual(await evaluate(visibleStates), ["Blocked", "Quiet", "Error"]);
+    assert(await evaluate("el('attention').getAttribute('aria-pressed') === 'true' && el('allAgents').getAttribute('aria-pressed') === 'false'"));
+    await capture("mobile-attention-light");
+    await evaluate("const stableCard = el('agents').children[1]");
+    writeFileSync(swarm, "resolved");
+    await until("!el('caughtUp').hidden && el('attentionCount').textContent === '0'");
+    assert.deepEqual(await evaluate(visibleStates), []);
+    assert(await evaluate("stableCard === el('agents').children[1] && document.activeElement === el('attention')"));
+    await capture("mobile-caught-up");
+    writeFileSync(swarm, "active");
+    await evaluate("window.dispatchEvent(new Event('offline'))");
+    assert(await evaluate(empty));
+    await evaluate("window.dispatchEvent(new Event('online'))");
+    await until("el('attentionCount').textContent === '3'");
+    assert.deepEqual(await evaluate(visibleStates), ["Blocked", "Quiet", "Error"]);
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 740, deviceScaleFactor: 2, mobile: true });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    await capture("mobile-attention-dark");
+    await evaluate("el('allAgents').click()");
+    assert.deepEqual(await evaluate(visibleStates), ["Blocked", "Working", "Quiet", "Error", "Done", "Idle"]);
+    await capture("mobile-all-dark");
+    unlinkSync(swarm);
+    await until(online);
+    assert.deepEqual(await evaluate(visibleStates), ["Blocked"]);
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, deviceScaleFactor: 2, mobile: true });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
     // Use the second host for an actual single-use task offer. A delayed
     // pre-confirmation status must not reactivate an already used control.
     writeFileSync(join(dir, "offer"), "");

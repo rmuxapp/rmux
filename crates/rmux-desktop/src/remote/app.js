@@ -383,17 +383,16 @@ function connection(label, state = "waiting") {
     if (session) badge.dataset.state = state;
     else delete badge.dataset.state;
 }
-function clearView(message, keepScreen = false) {
-    if (!keepScreen) {
-        clearInterval(freshnessTimer);
-        freshnessTimer = snapshot = undefined;
-        clearScreen();
-        showOffer(null);
-        showAlerts(null);
-    }
-    el("alerts").hidden = true;
-    if (el("status").textContent !== message) el("status").textContent = message;
+function clearView(message) {
+    clearInterval(freshnessTimer);
+    freshnessTimer = snapshot = undefined;
+    clearScreen();
+    showOffer(null);
+    showAlerts(null);
+    el("status").textContent = message;
     el("agents").replaceChildren();
+    el("filters").hidden = el("caughtUp").hidden = true;
+    el("total").textContent = el("attentionCount").textContent = "";
     el("code").hidden = true;
     el("code").textContent = "";
 }
@@ -418,27 +417,72 @@ function item(tag, text) {
     node.textContent = text;
     return node;
 }
+// Match the desktop's push categories. Keep only the filter preference
+// on the grant. All report data lives in the list cleared by clearView.
+function needsAttention(state) {
+    return state === "Blocked" || state === "Error" || state === "Quiet";
+}
+function applyFilter() {
+    const only = !!session?.attentionOnly;
+    el("allAgents").setAttribute("aria-pressed", String(!only));
+    el("attention").setAttribute("aria-pressed", String(only));
+    let count = 0;
+    const list = el("agents");
+    for (const card of list.children) {
+        const attention = needsAttention(card.dataset.state);
+        if (attention) count++;
+        card.hidden = only && !attention;
+    }
+    const total = list.childElementCount;
+    el("filters").hidden = !total && !only;
+    el("total").textContent = total;
+    el("attentionCount").textContent = count;
+    el("caughtUp").hidden = !only || count !== 0;
+    const message = (total || "No") + (total === 1 ? " live agent" : " live agents") +
+        " · " + (only ? count + " shown" : "This window");
+    if (el("status").textContent !== message) el("status").textContent = message;
+}
+function filterAgents(only) {
+    if (!session || document.hidden || !snapshot || !checkStatus()) return;
+    session.attentionOnly = only;
+    applyFilter();
+}
+el("allAgents").onclick = () => filterAgents(false);
+el("attention").onclick = () => filterAgents(true);
+
 function render(reports) {
     connection("Connected", "online");
-    clearView((reports.length || "No") + (reports.length === 1 ? " live agent" : " live agents") +
-        " · This window", true);
-    for (const r of reports) {
+    el("code").hidden = true;
+    el("code").textContent = "";
+    const list = el("agents");
+    for (const [index, r] of reports.entries()) {
+        const label = "Workspace " + r.workspace + " · Tab " + r.tab + " · Pane " + r.pane;
+        const progress = Number.isInteger(r.progress) ? r.progress : null;
+        const previous = list.children[index];
+        const percent = progress === null ? "" : " · " + progress + "%";
+        const status = r.state + percent;
+        if (previous && previous.dataset.state === r.state &&
+            previous.querySelector("strong").textContent === r.provider &&
+            previous.querySelector("span").textContent === status &&
+            previous.querySelector("small").textContent === label) continue;
         const card = document.createElement("article");
         card.dataset.state = r.state;
         const row = document.createElement("div");
         row.className = "row";
-        const percent = Number.isInteger(r.progress) ? " · " + r.progress + "%" : "";
-        row.append(item("strong", r.provider), item("span", r.state + percent));
-        card.append(row, item("small", "Workspace " + r.workspace + " · Tab " + r.tab + " · Pane " + r.pane));
-        if (percent) {
+        row.append(item("strong", r.provider), item("span", status));
+        card.append(row, item("small", label));
+        if (progress !== null) {
             const bar = document.createElement("progress");
             bar.max = 100;
-            bar.value = r.progress;
+            bar.value = progress;
             bar.setAttribute("aria-label", r.provider + " progress");
             card.append(bar);
         }
-        el("agents").append(card);
+        if (previous) previous.replaceWith(card);
+        else list.append(card);
     }
+    while (list.childElementCount > reports.length) list.lastElementChild.remove();
+    applyFilter();
 }
 async function poll(peer) {
     if (peer !== session || document.hidden || !checkStatus()) return;
