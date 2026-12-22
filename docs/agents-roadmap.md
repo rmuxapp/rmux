@@ -1252,3 +1252,18 @@ attempt and verified that the next step waited for terminal exit before
 starting with its reviewed model. Offscreen light and dark renders
 covered the warning and Scheduled Inbox navigation. The test used local
 terminals, a simulated clock and a fixture provider.
+
+### Phase 4 follow-up — mobile controls after a short sleep
+
+Terminal text, replies and device requests use the earlier of browser
+elapsed time and wall time to check expiry. Their countdowns use minutes
+and seconds. A reply expiring clears the draft and leaves a still-valid
+terminal visible. A delayed frame cannot reopen an expired view.
+
+18 remote tests passed on macOS. Headless Chrome advanced only the wall
+clock by 1.5 seconds with one second left and a fresh host status. The
+browser sent no late reply or launch request. A delayed terminal response
+arrived after local expiry and the text stayed hidden. Renders covered
+390 × 740 dark and 320 × 740 light. Both listeners ran on loopback.
+Physical sleep, a live tailnet, push delivery and remote provider launches
+remain outside this fixture.

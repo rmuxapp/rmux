@@ -132,7 +132,8 @@ try {
     // Spend the short reply lifetime in transit without expiring the view.
     await evaluate(`clearTimeout(timer);
         el("answer").blur();
-        showScreen(screenGrant, grantUntil, performance.now() - screenGrant.reply.seconds * 1000 + 250);
+        const earlier = ms => ({mono: performance.now() - ms, wall: Date.now() - ms});
+        showScreen({...screenGrant, reply: {...screenGrant.reply, seconds: 1}}, earlier(750));
         readScreen()`);
     await until("el('compose').hidden && !el('answer').value && !el('output').hidden");
     assert(await evaluate("!el('reply').hidden && el('replyState').textContent.includes('closed')"));
@@ -140,11 +141,44 @@ try {
     // Simulate a grant almost spent in transit. A subsequent screen response
     // must not reset the short deadline to the full advertised duration.
     await evaluate(`clearTimeout(timer);
-        showScreen(screenGrant, performance.now() + 350);
+        showScreen({...screenGrant, seconds: 1}, earlier(650));
         readScreen()`);
     await sleep(600);
     assert(await evaluate("el('screen').hidden && " + hiddenText));
     await evaluate("resume()");
+    await until(online);
+    await openScreen();
+    // A short suspension can expire only the reply. The screen and status
+    // stay valid. An immediate tap must not submit before the timer runs.
+    await until("!el('compose').hidden");
+    assert(await evaluate(`clearTimeout(timer);
+        const wallNow = Date.now, normalFetch = window.fetch;
+        let lateReplies = 0;
+        window.fetch = (...args) => {
+            if (args[0] === "/draft") { lateReplies++; throw Error(); }
+            return normalFetch(...args);
+        };
+        showScreen({...screenGrant, reply: {...screenGrant.reply, seconds: 1}}, clocks());
+        el("answer").value = "expired"; validateDraft();
+        Date.now = () => wallNow() + 1500;
+        el("sendDraft").click();
+        Date.now = wallNow; window.fetch = normalFetch;
+        !lateReplies && el("compose").hidden && !el("answer").value &&
+        !el("output").hidden && el("connection").textContent === "Connected"`));
+    // Hold a new frame until after the terminal deadline, with the
+    // connection still fresh. The response cannot restore private text.
+    await evaluate(`window.fetch = async (...args) => {
+            const response = await normalFetch(...args);
+            if (args[0] === "/screen") await new Promise(resolve => window.finishFrame = resolve);
+            return response;
+        };
+        showScreen({...screenGrant, seconds: 1}, clocks());
+        readScreen()`);
+    await until("!!window.finishFrame");
+    await evaluate("Date.now = () => wallNow() + 1500; window.finishFrame()");
+    await until("el('screen').hidden && " + hiddenText);
+    assert(await evaluate("el('connection').textContent === 'Connected' && !el('answer').value"));
+    await evaluate("Date.now = wallNow; window.fetch = normalFetch; resume()");
     await until(online);
     await openScreen();
     // Suspend while a status response is in flight. Advance only the wall
@@ -301,10 +335,24 @@ try {
     assert(await evaluate("el('offerConfirm').hidden && !el('offerAction').hidden"));
     await evaluate("el('offerConfirm').click()");
     assert(await evaluate("!el('offerAction').hidden && el('offerWithdraw').hidden"));
+    // An expired confirmation cannot be sent immediately after waking.
+    assert(await evaluate(`clearTimeout(timer);
+        const hostNow = Date.now, hostFetch = window.fetch;
+        let lateOffers = 0;
+        window.fetch = () => { lateOffers++; throw Error(); };
+        showOffer({...offer, seconds: 1}, clocks());
+        el("offerAction").click();
+        Date.now = () => hostNow() + 1500;
+        el("offerConfirm").click();
+        Date.now = hostNow; window.fetch = hostFetch;
+        !lateOffers && el("offerConfirm").hidden && !el("offerLabel").textContent &&
+        el("connection").textContent === "Connected"`));
+    await evaluate("resume()");
+    await until("!el('offerAction').hidden");
     // Spend the remaining offer lifetime in transit. Even a direct click
     // must not send an expired ticket while the timer is pending.
     assert(await evaluate(`clearTimeout(timer);
-        showOffer(offer, performance.now() - offer.seconds * 1000);
+        showOffer({...offer, seconds: 1}, {mono:performance.now()-1000, wall:Date.now()-1000});
         el("offerAction").click();
         el("offerAction").hidden && !el("offerLabel").textContent`));
     await evaluate("resume()");

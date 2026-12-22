@@ -21,25 +21,41 @@ let screenGrant, reading = false, screenEpoch = 0, expiryTimer, fetchingScreen =
 let draftId, replyTimer, replyVersion = 0;
 // Never extend a grant by the time spent waiting for status or screen bytes.
 // The deadline can only move earlier until a different grant is issued.
-let grantUntil = 0, grantTimer;
+let grantUntil, frameUntil, grantTimer;
 const frameLifetime = 6000;
 // Browser timers and performance.now() may stop during suspension. Use
 // both elapsed clocks and retire any status that outlives its request.
 let snapshot, freshnessTimer, accessTimer;
+function clocks() {
+    return {mono: performance.now(), wall: Date.now()};
+}
+function deadline(start, ms, prior) {
+    return {
+        mono: Math.min(prior?.mono ?? Infinity, start.mono + ms),
+        wall: Math.min(prior?.wall ?? Infinity, start.wall + ms)
+    };
+}
+function timeLeft(end) {
+    return end ? Math.min(end.mono - performance.now(), end.wall - Date.now()) : 0;
+}
+function countdown(id, ms) {
+    const seconds = Math.ceil(ms / 1000);
+    const text = seconds > 0
+        ? Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + " left"
+        : "";
+    if (el(id).textContent !== text) el(id).textContent = text;
+}
 // The host owns this deadline. Charge the full round trip and never
 // extend it on refresh, reconnect or a wall-clock adjustment.
 function trackAccess(peer, start, ms) {
     if (!Number.isSafeInteger(ms) || ms < 0 || ms > 8 * 3600 * 1000) throw Error();
-    peer.access = {
-        mono: Math.min(peer.access?.mono ?? Infinity, start.mono + ms),
-        wall: Math.min(peer.access?.wall ?? Infinity, start.wall + ms)
-    };
+    peer.access = deadline(start, ms, peer.access);
     return checkAccess();
 }
 function checkAccess() {
     const end = session?.access;
     if (!end) return true;
-    const left = Math.min(end.mono - performance.now(), end.wall - Date.now());
+    const left = timeLeft(end);
     if (left <= 0) {
         reset("Access expired. This tab has cleared its session.");
         el("pairing").hidden = el("invite").hidden = true;
@@ -68,7 +84,29 @@ function statusExpired(start) {
 }
 function checkStatus() {
     if (!checkAccess()) return false;
-    if (!snapshot || !statusExpired(snapshot)) return true;
+    if (!snapshot || !statusExpired(snapshot)) {
+        // A short sleep can expire an individual action while the status
+        // snapshot is still fresh. Check before every action and on each tick.
+        if (offer?.id) {
+            const left = timeLeft(offer.until);
+            if (left <= 0) showOffer({state: "checking"});
+            else countdown("offerTime", left);
+        }
+        if (screenGrant) {
+            const left = timeLeft(grantUntil);
+            if (left <= 0 || (frameUntil && timeLeft(frameUntil) <= 0)) clearScreen();
+            else {
+                countdown("remaining", left);
+                if (draftId) {
+                    const reply = screenGrant.reply;
+                    const replyLeft = timeLeft(reply?.until);
+                    if (replyLeft <= 0) replyPanel(reply);
+                    else countdown("replyTime", replyLeft);
+                }
+            }
+        }
+        return true;
+    }
     clearTimeout(timer);
     const peer = session = {...session};
     connection("Reconnecting", "offline");
@@ -100,7 +138,7 @@ function validateDraft() {
 function replyPanel(info) {
     clearTimeout(replyTimer);
     const visible = reading && info && !el("output").hidden;
-    const remaining = info?.until - performance.now();
+    const remaining = timeLeft(info?.until);
     const active = visible && info.id && Number.isFinite(remaining) && remaining > 0;
     const state = visible && info.id && !active ? "elapsed" : info?.state;
     if (!active || info.id !== draftId || state !== "open") el("answer").value = "";
@@ -108,7 +146,7 @@ function replyPanel(info) {
     el("reply").hidden = !visible;
     el("compose").hidden = !active || state !== "open";
     el("withdraw").hidden = !active || state !== "pending";
-    el("replyTime").textContent = active ? Math.ceil(remaining / 1000) + "s left" : "";
+    countdown("replyTime", active ? remaining : 0);
     validateDraft();
     const messages = {
         open: "Someone at the desktop must approve your reply. Never send secrets.",
@@ -130,7 +168,7 @@ async function propose(withdraw) {
     const peer = session, id = draftId, info = screenGrant?.reply;
     if (!checkStatus() || !peer || !id || id !== info?.id || document.hidden || !reading ||
         info.state !== (withdraw ? "pending" : "open")) return;
-    if (performance.now() >= info.until) return replyPanel(info);
+    if (timeLeft(info.until) <= 0) return replyPanel(info);
     if (!withdraw && !validateDraft()) return;
     const text = withdraw ? "" : el("answer").value;
     // Invalidate older status polls and cached frames before sending.
@@ -155,6 +193,7 @@ el("withdraw").onclick = () => propose(true);
 
 function hideScreen() {
     clearTimeout(expiryTimer);
+    frameUntil = undefined;
     screenEpoch++;
     reading = false;
     replyPanel(null);
@@ -170,18 +209,18 @@ function clearScreen() {
     clearTimeout(grantTimer);
     replyVersion++;
     screenGrant = undefined;
-    grantUntil = 0;
+    grantUntil = undefined;
     el("remaining").textContent = "";
     el("screen").hidden = true;
     el("screenTarget").textContent = "";
     el("screenHint").textContent = "";
 }
-function showScreen(info, deadline, requested = performance.now(), version = replyVersion) {
+function showScreen(info, start, version = replyVersion) {
     if (!info) return clearScreen();
     const replaced = screenGrant?.id !== info.id;
     if (replaced) clearScreen();
-    grantUntil = Math.min(grantUntil || Infinity, deadline);
-    const remaining = grantUntil - performance.now();
+    grantUntil = deadline(start, info.seconds * 1000, grantUntil);
+    const remaining = timeLeft(grantUntil);
     if (!Number.isFinite(remaining) || remaining <= 0) return clearScreen();
     clearTimeout(grantTimer);
     grantTimer = setTimeout(clearScreen, remaining);
@@ -190,8 +229,8 @@ function showScreen(info, deadline, requested = performance.now(), version = rep
     if (!replaced && (version !== replyVersion || previous?.state === "sending")) {
         reply = previous;
     } else if (reply?.id) {
-        const prior = reply.id === previous?.id ? previous.until : Infinity;
-        const until = Math.min(grantUntil, prior, reply.until ?? Infinity, requested + reply.seconds * 1000);
+        const prior = reply.id === previous?.id ? previous.until : undefined;
+        const until = deadline(start, reply.seconds * 1000, prior ?? grantUntil);
         reply = {...reply, until};
     }
     // Clear a replaced ticket immediately. A new question needs a fresh frame.
@@ -200,14 +239,13 @@ function showScreen(info, deadline, requested = performance.now(), version = rep
     screenGrant = {...info, reply};
     el("screen").hidden = false;
     el("screenTarget").textContent = info.label;
-    el("remaining").textContent = remaining < 60000 ? Math.ceil(remaining / 1000) + "s left" : Math.ceil(remaining / 60000) + " min left";
+    countdown("remaining", remaining);
     if (!reading) el("screenHint").textContent = "Visible text only. Check your surroundings before opening.";
 }
 async function readScreen() {
     const peer = session, id = screenGrant?.id;
     if (!checkStatus() || !reading || !peer || !id || document.hidden || fetchingScreen) return;
-    const requested = performance.now();
-    if (requested >= grantUntil) return clearScreen();
+    const start = clocks();
     fetchingScreen = true;
     const epoch = ++screenEpoch;
     const reply = screenGrant.reply;
@@ -217,8 +255,9 @@ async function readScreen() {
         if (!current()) return;
         if (!result.ok) return clearScreen();
         const text = await result.text();
-        if (!current() || !checkStatus()) return;
-        const remaining = Math.min(grantUntil, requested + frameLifetime) - performance.now();
+        if (!checkStatus() || !current()) return;
+        frameUntil = deadline(start, frameLifetime, grantUntil);
+        const remaining = timeLeft(frameUntil);
         if (remaining <= 0) return clearScreen();
         clearTimeout(expiryTimer);
         expiryTimer = setTimeout(clearScreen, remaining);
@@ -250,7 +289,7 @@ el("read").onclick = () => {
 // A delayed status response must never restore a consumed confirmation.
 // The desktop is authoritative. After a mutation, wait for a fresh poll.
 let offer, confirming = false, submitting, offerVersion = 0, offerTimer;
-function showOffer(next, requested = performance.now()) {
+function showOffer(next, start) {
     clearTimeout(offerTimer);
     if (!next) {
         submitting = undefined;
@@ -258,10 +297,10 @@ function showOffer(next, requested = performance.now()) {
     }
     if (next?.id !== offer?.id || next?.state !== "open") confirming = false;
     if (next?.id) {
-        const previous = offer?.id === next.id ? offer.until : Infinity;
-        const until = Math.min(previous, requested + next.seconds * 1000);
+        const previous = offer?.id === next.id ? offer.until : undefined;
+        const until = deadline(start, next.seconds * 1000, previous);
         next = { ...next, until };
-        const remaining = until - performance.now();
+        const remaining = timeLeft(until);
         if (Number.isFinite(remaining) && remaining > 0) {
             offerTimer = setTimeout(() => showOffer({state: "checking"}), remaining);
         } else {
@@ -274,13 +313,10 @@ function showOffer(next, requested = performance.now()) {
 }
 function renderOffer() {
     const next = offer;
-    const seconds = next?.id ? Math.max(0, Math.ceil((next.until - performance.now()) / 1000)) : 0;
     el("offer").hidden = !next;
     el("offerLabel").textContent = next?.label || "";
     el("offerLabel").hidden = !next?.label;
-    el("offerTime").textContent = seconds
-        ? Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + " left"
-        : "";
+    countdown("offerTime", timeLeft(next?.until));
     const open = next?.state === "open", pending = next?.state === "pending";
     el("offerAction").hidden = !open || confirming || !!submitting;
     el("offerWithdraw").hidden = !pending || !!submitting;
@@ -306,7 +342,7 @@ function renderOffer() {
 }
 el("offerAction").onclick = () => {
     if (!checkStatus() || !offer?.id || offer.state !== "open" || !session || document.hidden || submitting || confirming) return;
-    if (performance.now() >= offer.until) return showOffer({state: "checking"});
+    if (timeLeft(offer.until) <= 0) return showOffer({state: "checking"});
     confirming = true;
     renderOffer();
     el("offerBack").focus({preventScroll: true});
@@ -319,7 +355,7 @@ el("offerBack").onclick = () => {
 async function sendOffer(withdraw) {
     if (!checkStatus() || !offer?.id || !session || document.hidden || submitting ||
         offer.state !== (withdraw ? "pending" : "open")) return;
-    if (performance.now() >= offer.until) return showOffer({state: "checking"});
+    if (timeLeft(offer.until) <= 0) return showOffer({state: "checking"});
     if (!withdraw && !confirming) return;
     const peer = session, id = offer.id;
     const version = ++offerVersion;
@@ -407,8 +443,7 @@ function render(reports) {
 async function poll(peer) {
     if (peer !== session || document.hidden || !checkStatus()) return;
     try {
-        const requested = performance.now();
-        const start = {mono: requested, wall: Date.now()};
+        const start = clocks();
         const version = offerVersion, replyAtRequest = replyVersion;
         const result = await request("/status", peer.key);
         if (peer !== session || document.hidden) return;
@@ -432,9 +467,9 @@ async function poll(peer) {
             if (!trackAccess(peer, start, data.accessMs)) return;
             trackStatus(start);
             render(data.reports);
-            if (!submitting && version === offerVersion) showOffer(data.dispatch, requested);
+            if (!submitting && version === offerVersion) showOffer(data.dispatch, start);
             showAlerts(data.alerts);
-            showScreen(data.view, requested + (data.view?.seconds ?? 0) * 1000, requested, replyAtRequest);
+            showScreen(data.view, start, replyAtRequest);
             if (reading) readScreen();
         }
         peer.failures = 0;
@@ -456,7 +491,7 @@ async function pair(secret) {
     el("invite").hidden = true;
     el("pair").disabled = true;
     try {
-        const start = {mono: performance.now(), wall: Date.now()};
+        const start = clocks();
         const response = await request(tail ? "/claim" : "/pair", secret);
         if (!response.ok) throw Error();
         session = await response.json();

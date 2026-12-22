@@ -494,6 +494,12 @@ reconnecting. If the grant expired, request fresh desktop approval.
 **Hide terminal** also clears unsent text. To cancel a reply already sent
 for review, use **Withdraw draft** before desktop approval.
 
+The phone shows separate minutes-and-seconds countdowns for a shared
+terminal, a reply and a launch or resume request. A reply can expire
+while the terminal stays visible. If your phone sleeps, rmux checks
+the time again before submitting. The desktop makes the final decision
+about whether a request is still valid.
+
 #### Review a reply from a device
 
 1. Share a screen as above. When a directly launched local Codex or Claude
