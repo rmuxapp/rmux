@@ -22,6 +22,7 @@ import uuid
 
 CLIENT = Path(__file__).resolve().parents[1] / "target/debug/rmuxctl"
 ANSWER = "Local fixture completed."
+REJECT = "Reject this test request."
 PROMPTS = {"claude": "resume", "codex": "review"}
 
 
@@ -81,6 +82,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if messages and messages[-1] == ("user", "Continue."):
             if ("assistant", ANSWER) in messages[:-1]:
                 self.server.continued.set()
+        if messages and messages[-1] == ("user", REJECT):
+            self.server.rejected.set()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"type":"error","error":{"message":"Sample failure",'
+                             b'"type":"invalid_request_error"}}')
+            return
         model = request["model"]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -89,7 +98,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
 
 
-def run(provider, root, server, env, profile, args, session=None):
+def run(provider, root, server, env, profile, args, session=None, *, reject=False):
     repo = root / "sample"
     with (socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as usage,
           socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as resume):
@@ -105,6 +114,7 @@ def run(provider, root, server, env, profile, args, session=None):
             finally:
                 os._exit(127)
         server.prompt = PROMPTS[provider]
+        server.rejected = threading.Event()
         server.literal = threading.Event()
         server.continued = threading.Event()
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
@@ -147,6 +157,15 @@ def run(provider, root, server, env, profile, args, session=None):
                     transcript = Path(path).resolve()
                     assert transcript.is_relative_to(root / ("." + provider)) and sid in transcript.name
                     captured = sid
+                if reject:
+                    # Codex emits only a native error. Its launch hooks may lag.
+                    failed = (b"\x1b]7501;state=error:app=codex\x1b\\" in out
+                              if provider == "codex" else b"error" in states)
+                    if (server.rejected.is_set() and captured == session and failed
+                            and b"working" in states):
+                        assert b"done" not in states
+                        return captured
+                    continue
                 if captured and restored and transcript.is_file() and b"idle" in states:
                     if not session and not server.literal.is_set():
                         continue
@@ -154,7 +173,7 @@ def run(provider, root, server, env, profile, args, session=None):
                         continue
                     if metered and b"idle working done" in b" ".join(states):
                         return captured
-            raise RuntimeError(f"{provider} resume={bool(session)} states={states} "
+            raise RuntimeError(f"{provider} reject={reject} resume={bool(session)} states={states} "
                                f"literal={server.literal.is_set()} continued={server.continued.is_set()} "
                                f"metered={metered} captured={bool(captured)} restored={restored}")
         finally:
@@ -228,6 +247,8 @@ trust_level="trusted"
         print(provider, "literal prompt, lifecycle, usage and session capture passed", flush=True)
         run(*context, [*args, flag, sid, "Continue."], sid)
         print(provider, "continued the same session with prior context", flush=True)
+        run(*context, [*args, flag, sid, REJECT], sid, reject=True)
+        print(provider, "reported a rejected request in the resumed session", flush=True)
 
 
 if __name__ == "__main__":

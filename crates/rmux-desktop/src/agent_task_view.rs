@@ -126,7 +126,7 @@ impl Tasks {
         self.board.items.iter().find(|x| x.requires.contains(&id))
     }
 
-    pub(super) fn board_guide(&self) -> &'static [(&'static str, &'static str)] {
+    pub(super) fn board_guide(&self, cx: &App) -> &'static [(&'static str, &'static str)] {
         let Some(item) = self.board.items.get(self.selected) else {
             return &[("N", "New task"), ("R", "Refresh"), ("Esc", "Back")];
         };
@@ -151,6 +151,14 @@ impl Tasks {
                 ("↑↓", "Select"),
                 ("Enter", "Action"),
                 ("D", "Dependencies"),
+                ("R", "Refresh"),
+                ("Esc", "Back"),
+            ];
+        }
+        if held_by_terminal(item, cx) {
+            return &[
+                ("↑↓", "Select"),
+                ("J", "Terminal"),
                 ("R", "Refresh"),
                 ("Esc", "Back"),
             ];
@@ -613,6 +621,9 @@ impl Root {
                 state.scroll.scroll_to_item(index);
                 t.message.clear();
             }
+            "enter" | "delete" | "backspace" if held_by_terminal(&item, cx) => {
+                return true;
+            }
             "j" | "g" | "v" => self.open_task_link(&item, key, w, cx),
             "y" if state.board.ready(&item) => {
                 self.choose_device(DeviceJob::Task(path, item), w, cx);
@@ -668,6 +679,11 @@ impl Root {
         }
         true
     }
+}
+
+fn held_by_terminal(item: &Item, cx: &App) -> bool {
+    matches!(item.phase, Phase::Failed | Phase::Cancelled | Phase::Done)
+        && tasks::live_terminal(item, cx).is_some()
 }
 
 fn primary_action(board: &Board, item: &Item) -> Option<&'static str> {
@@ -987,8 +1003,17 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         if item.phase == Review && schedules::awaiting_review(&s.board, item, cx) {
             detail = detail.child(scheduled_notice("Auto-start is waiting", AUTO_REVIEW));
         }
+        let held = held_by_terminal(item, cx);
+        if held {
+            let hint = if item.phase != Done && s.board.host_allows(item) {
+                "Check the last attempt, then close its terminal before requeuing or deleting the task."
+            } else {
+                "Close the terminal before deleting this task."
+            };
+            detail = detail.child(scheduled_notice("Terminal still open", hint));
+        }
         let mut buttons = row();
-        if let Some(text) = primary_action(&s.board, item) {
+        if !held && let Some(text) = primary_action(&s.board, item) {
             buttons = buttons.child(primary(action("task-act", text, "enter")).py_1());
         }
         if s.board.ready(item) {
@@ -1016,7 +1041,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 "Required by #{} · {}. Remove dependent tasks or their links before deleting this task.",
                 child.id, child.spec.workspace
             )).debug_selector(|| "task-required".into()));
-        } else {
+        } else if !held {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
         if spec.isolated
@@ -1028,7 +1053,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             detail = detail.child(muted("Requeue suggests a new branch and keeps existing files. Nothing starts until you launch."));
         }
         detail = links::actions(
-            detail.child(buttons),
+            detail.when(!held, |d| d.child(buttons)),
             item,
             spec.isolated.then_some(spec.branch.as_str()),
             cx,
@@ -1053,6 +1078,13 @@ mod tests {
     };
     #[gpui::test]
     fn agent_tasks_save_review_and_launch(cx: &mut gpui::TestAppContext) {
+        launch_outcome(cx, Phase::Review);
+    }
+    #[gpui::test]
+    fn agent_tasks_codex_native_error(cx: &mut gpui::TestAppContext) {
+        launch_outcome(cx, Phase::Failed);
+    }
+    fn launch_outcome(cx: &mut gpui::TestAppContext, expected_phase: Phase) {
         use std::{fs, os::unix::fs::PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
         setup(cx);
@@ -1139,22 +1171,40 @@ mod tests {
             terminal
                 .read(cx)
                 .session
-                .input(b"\x1b]7501;state=done:id=rmux-codex:app=Codex\x07\n")
+                .input(if expected_phase == Phase::Failed {
+                    concat!(
+                        "\x1b]7501;state=working:app=codex\x1b\\",
+                        "\x1b]7501;state=error:app=codex\x1b\\",
+                        "\x1b]7501;state=idle:id=rmux-codex:app=Codex\x07",
+                        "\x1b]7501;state=working:id=rmux-codex:app=Codex\x07\n"
+                    )
+                    .as_bytes()
+                } else {
+                    b"\x1b]7501;state=done:id=rmux-codex:app=Codex\x07\n"
+                })
                 .unwrap();
         })
         .unwrap();
         for _ in 0..200 {
             cx.run_until_parked();
-            if tasks::load(&path).unwrap().items[0].phase == Phase::Review {
+            if tasks::load(&path).unwrap().items[0].phase == expected_phase {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         let reviewed = tasks::load(&path).unwrap().items[0].clone();
-        assert_eq!(reviewed.phase, Phase::Review);
+        assert_eq!(reviewed.phase, expected_phase);
         let terminal = cx.update(|cx| tasks::live_terminal(&reviewed, cx).unwrap());
         cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
         cx.run_until_parked();
+        if expected_phase == Phase::Failed {
+            h.update(cx, |r, _, cx| {
+                assert!(r.tool().tasks.board_guide(cx).contains(&("J", "Terminal")));
+            }).unwrap();
+            cx.simulate_keystrokes(h.into(), "enter backspace");
+            cx.run_until_parked();
+            assert_eq!(tasks::load(&path).unwrap().items[0], reviewed);
+        }
         cx.simulate_keystrokes(h.into(), "j");
         cx.run_until_parked();
         h.update(cx, |r, _, cx| {
@@ -1166,6 +1216,25 @@ mod tests {
             );
         })
         .unwrap();
+        if expected_phase == Phase::Failed {
+            h.update(cx, |r, _, cx| {
+                crate::window_view::agent_ui_tests::pane(r, r.workspace_state.active, cx)
+                    .read(cx).request_process_close();
+            }).unwrap();
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if cx.update(|cx| tasks::live_terminal(&reviewed, cx).is_none()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
+            cx.run_until_parked();
+            cx.simulate_keystrokes(h.into(), "enter");
+            cx.run_until_parked();
+            assert_eq!(tasks::load(&path).unwrap().items[0].phase, Phase::Queued);
+            return;
+        }
         cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
         cx.run_until_parked();
         cx.simulate_keystrokes(h.into(), "enter");

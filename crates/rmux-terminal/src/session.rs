@@ -1229,7 +1229,7 @@ impl Session {
         let mut snapshot: Vec<_> = records
             .distinct_reports()
             .map(|record| {
-                let mut record = record.clone();
+                let mut record = record.into_owned();
                 record.app = records.effective_app(&record.id).unwrap_or("").to_owned();
                 record
             })

@@ -1761,3 +1761,25 @@ test filled the 4 MiB storage budget with templates, verified that making
 space alone queued nothing and recovered both steps. GPUI rendered
 1160 × 800 dark and 740 × 850 light offscreen. The rmuxctl PTY test
 used fixture providers. No live provider or second physical host was used.
+
+### Phases 1 and 2 · Rejected requests and task recovery
+
+The installed Codex CLI reported an immediate HTTP 400 through native OSC
+7501, followed by delayed idle and working hooks. The task board required
+one identified result and could leave this attempt dispatched. A bare native
+Codex error and its bare idle, working or error hook now appear as one
+launcher error in either order. Approval requests, other jobs and distinct
+progress remain separate. Raw reports still govern input and close checks.
+
+When a local terminal holds a failed, cancelled or completed attempt, Tasks
+shows J to inspect it and withholds requeue and deletion. The board lock
+and attempt lease still enforce availability across processes.
+
+Nine terminal and 37 desktop tests passed along with the macOS development
+build. The GPUI test replayed the observed sequence through a PTY, verified
+the saved failure, checked blocked edits, jumped to the terminal and
+requeued after shutdown. Offscreen renders covered 1020 × 720 dark and
+720 × 760 light. Separately, scripts/test-offline-providers.py verified a
+successful turn, resume with context and a rejected request using installed
+Claude Code and Codex clients in disposable profiles against a local server.
+This does not test live account policy or network failures.

@@ -1,5 +1,6 @@
 //! Owned OSC 7501 records. Protocol parsing remains Ghostty's responsibility.
 use crate::ffi::*;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 
@@ -162,7 +163,7 @@ impl Records {
                 State::Idle => 1,
             });
         let summary = selected.map(|selected| {
-            let mut record = selected.clone();
+            let mut record = selected.into_owned();
             record.app = self.effective_app(&record.id).unwrap_or("").to_owned();
             Summary { record, count }
         });
@@ -175,12 +176,40 @@ impl Records {
         self.records.iter()
     }
 
-    // Codex 0.179 emits an unkeyed OSC 7501 alongside rmux's launch
-    // hooks. Keep the raw root for inheritance, clears and input checks.
-    // Only collapse a bare, matching lifecycle echo, never a request.
-    pub(crate) fn distinct_reports(&self) -> impl Iterator<Item = &Record> {
-        self.iter().filter(|root| {
-            !(root.id.is_empty()
+    // Codex 0.179 sends errors natively without a corresponding Stop hook.
+    // The launcher can deliver its startup and prompt reports even AFTER
+    // the error. Keep raw records for input checks and close warnings.
+    fn codex_failure_pair(&self) -> bool {
+        let bare = |r: &Record| {
+            r.kind == Kind::None
+                && r.progress.is_none()
+                && r.title.is_empty()
+                && r.message.is_empty()
+        };
+        self.iter()
+            .any(|r| r.id.is_empty() && r.app == "codex" && r.state == State::Error && bare(r))
+            && self.iter().any(|r| {
+                r.id == "rmux-codex"
+                    && r.app == "Codex"
+                    && matches!(r.state, State::Working | State::Idle | State::Error)
+                    && bare(r)
+            })
+    }
+
+    pub(crate) fn distinct_reports(&self) -> impl Iterator<Item = Cow<'_, Record>> {
+        let failure = self.codex_failure_pair();
+        self.iter().filter_map(move |root| {
+            if failure {
+                if root.id.is_empty() {
+                    return None;
+                }
+                if root.id == "rmux-codex" {
+                    let mut error = root.clone();
+                    error.state = State::Error;
+                    return Some(Cow::Owned(error));
+                }
+            }
+            let echo = root.id.is_empty()
                 && root.app == "codex"
                 && root.kind == Kind::None
                 && matches!(root.state, State::Idle | State::Working | State::Done)
@@ -192,7 +221,8 @@ impl Records {
                         && hook.app == "Codex"
                         && hook.kind == Kind::None
                         && hook.state == root.state
-                }))
+                });
+            (!echo).then_some(Cow::Borrowed(root))
         })
     }
 
@@ -222,7 +252,11 @@ impl Records {
         self.retain(|record| matches!(record.state, State::Done | State::Error));
     }
     pub fn acknowledge(&mut self) {
-        self.retain(|record| !matches!(record.state, State::Done | State::Error));
+        let failure = self.codex_failure_pair();
+        self.retain(|record| {
+            !matches!(record.state, State::Done | State::Error)
+                && !(failure && record.id == "rmux-codex")
+        });
     }
     fn retain(&mut self, keep: impl FnMut(&Record) -> bool) {
         let previous = self.records.len();
@@ -330,6 +364,53 @@ mod tests {
         records.put(record("", State::Blocked, "codex"));
         records.put(record("rmux-codex", State::Blocked, "Codex"));
         assert_eq!(records.distinct_reports().count(), 2);
+    }
+    #[test]
+    fn codex_native_failure_precedes_or_follows_launch_hooks() {
+        for late in [true, false] {
+            let mut records = Records::default();
+            let error = record("", State::Error, "codex");
+            if late {
+                records.put(error.clone());
+            }
+            records.put(record("rmux-codex", State::Idle, "Codex"));
+            records.put(record("rmux-codex", State::Working, "Codex"));
+            if !late {
+                records.put(error);
+            }
+            let summary = records.summary_since(0).unwrap().1.unwrap();
+            assert_eq!(summary.count, 1);
+            assert_eq!(summary.record, record("rmux-codex", State::Error, "Codex"));
+            assert!(records.has_active_work());
+            records.put(record("worker", State::Working, ""));
+            assert_eq!(records.distinct_reports().count(), 2);
+            records.acknowledge();
+            assert_eq!(records.iter().next().unwrap().id, "worker");
+            assert_eq!(records.iter().count(), 1);
+        }
+    }
+    #[test]
+    fn codex_error_preserves_requests_and_distinct_reports() {
+        let mut records = Records::default();
+        records.put(record("", State::Error, "codex"));
+        for hook in [
+            record("rmux-codex", State::Blocked, "Codex"),
+            record("rmux-codex", State::Done, "Codex"),
+            Record {
+                progress: Some(1),
+                ..record("rmux-codex", State::Working, "Codex")
+            },
+            record("other", State::Working, "Codex"),
+        ] {
+            records.put(hook.clone());
+            assert_eq!(records.distinct_reports().count(), 2);
+            records.clear(&hook.id);
+        }
+        records.put(record("rmux-codex", State::Working, "Codex"));
+        records.put(record("", State::Working, "codex"));
+        let summary = records.summary_since(0).unwrap().1.unwrap();
+        assert_eq!(summary.count, 1);
+        assert_eq!(summary.record.state, State::Working);
     }
     #[test]
     fn replacement_inheritance_and_subtree_clear() {

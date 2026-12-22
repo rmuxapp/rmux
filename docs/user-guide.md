@@ -894,7 +894,7 @@ remove the dependency or delete the dependent task.
 | Dispatched | Check the terminal. A completion report sends work to Review. If no report arrives, use **Send to review** or **Mark failed** manually. |
 | Check result | rmux has no confirmed result and no longer tracks an active terminal for this attempt. Check the agent and files before using **Send to review** or **Mark failed**. |
 | Review | Check the work and confirm **Approve** to mark it Done. Use **M** to mark it failed if it needs another attempt. |
-| Failed or Cancelled | Close the old terminal before using **Requeue**. For isolated retries, check the new branch suggestion in **Review launch**. The previous worktree stays on disk. |
+| Failed or Cancelled | Press **J** to inspect the last attempt. Close its terminal to make **Requeue** available. For isolated retries, check the new branch suggestion in **Review launch**. The previous worktree stays on disk. |
 | Done | Dependent tasks can proceed once their other prerequisites are satisfied. |
 
 Open Tasks or press **R** after an interruption. For manual tasks, team
