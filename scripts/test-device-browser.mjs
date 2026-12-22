@@ -74,7 +74,7 @@ async function network(offline) {
     await send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 }
 
-const watchdog = setTimeout(() => { browser.kill(); process.exit(1); }, 55000);
+const watchdog = setTimeout(() => { browser.kill(); process.exit(1); }, 60000);
 try {
     for (const [i, port] of ports.entries()) {
         sessionId = undefined;
@@ -104,10 +104,36 @@ try {
     await until(online);
     const code = await evaluate("el('device').textContent");
     await openScreen();
+    await until("!el('reply').hidden && !el('compose').hidden");
+    assert(await evaluate("el('read').getBoundingClientRect().bottom <= el('output').getBoundingClientRect().top"));
+    await capture("mobile-terminal-reply");
+    // Simulate a grant almost spent in transit. A subsequent screen response
+    // must not reset the short deadline to the full advertised duration.
+    await evaluate(`clearTimeout(timer);
+        showScreen(screenGrant, performance.now() + 350);
+        readScreen()`);
+    await sleep(600);
+    assert(await evaluate("el('screen').hidden && " + hiddenText));
+    await evaluate("resume()");
+    await until(online);
+    await openScreen();
+    // An offline event must scrub text synchronously, even between polls.
+    assert(await evaluate(`el("answer").value = "private draft";
+        window.dispatchEvent(new Event("offline"));
+        !el("answer").value && el("reply").hidden && ` + empty));
     await network(true);
     await until("el('connection').textContent === 'Reconnecting' && " + empty);
     await network(false);
     await until(online);
+    await openScreen();
+    await evaluate("el('answer').value = 'Review the tests'; el('sendDraft').click()");
+    await until("!el('withdraw').hidden && !el('withdraw').disabled");
+    await capture("mobile-terminal-pending");
+    await evaluate("el('withdraw').click()");
+    await until("el('replyState').textContent.includes('cancelled')");
+    assert(await evaluate("!el('answer').value"));
+    await evaluate("el('read').click()");
+    assert(await evaluate("!el('screen').hidden && el('reply').hidden && " + hiddenText));
     await openScreen();
     await network(true);
     await until("!el('retry').hidden && " + empty);
@@ -120,14 +146,26 @@ try {
     assert(await evaluate("el('screen').hidden && " + hiddenText));
     assert.equal(await evaluate("el('device').textContent"), code);
     assert.equal(await evaluate("el('host').textContent"), hosts[0]);
+    writeFileSync(join(dir, "renew"), "");
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, deviceScaleFactor: 2, mobile: true });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    await openScreen();
+    await until("!el('reply').hidden && !el('compose').hidden");
+    await capture("mobile-terminal-light");
+    await evaluate("el('answer').value = 'private draft'");
     await activate(1);
     await until(online);
     sessionId = tabs[0];
-    await until("document.hidden && " + empty);
-    writeFileSync(join(dir, "revoke"), "");
+    await until("document.hidden && !el('answer').value && " + empty);
     await activate(0);
+    await until(online);
+    await openScreen();
+    await evaluate("el('answer').value = 'unsubmitted'");
+    writeFileSync(join(dir, "revoke"), "");
     await until("el('identity').hidden && el('status').textContent.includes('Access ended') && " + empty);
     assert.equal(await evaluate("document.title"), "rmux · Agents");
+    assert(await evaluate("!el('answer').value && el('reply').hidden && !el('host').textContent"));
+    await capture("mobile-access-ended");
     await activate(1);
     await until(online);
     assert.equal(await evaluate("el('host').textContent"), hosts[1]);

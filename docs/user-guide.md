@@ -465,8 +465,11 @@ before making decisions.
 A changed agent, numbered location or observed foreground process group
 ends screen sharing. Turning off previews ends all screen grants. Losing
 contact for ten seconds or an expired host snapshot also ends the grant.
-A hidden browser tab clears the text. Returning to it requires a new tap,
-and a lost grant requires new desktop approval.
+Hiding the browser tab or losing the connection clears the terminal text
+and any unsent draft. Tap **View terminal** again after returning or
+reconnecting. If the grant expired, request fresh desktop approval.
+**Hide terminal** also clears unsent text. To cancel a reply already sent
+for review, use **Withdraw draft** before desktop approval.
 
 #### Review a reply from a device
 

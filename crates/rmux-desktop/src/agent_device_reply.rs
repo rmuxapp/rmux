@@ -175,11 +175,11 @@ impl Host {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rmux_terminal::session::Session;
     use std::{fs, thread};
-    fn fixture(kind: &str, bracketed: bool, dir: &std::path::Path) -> (Session, u64) {
+    pub(crate) fn fixture(kind: &str, bracketed: bool, dir: &std::path::Path) -> (Session, u64) {
         let mode = if bracketed { "\\033[?2004h" } else { "" };
         let script = format!(
             r"stty raw -echo; printf '{mode}\033]7501;state=blocked:id=rmux-codex:app=Codex:kind={kind}\007Question?'; exec /bin/cat > received"

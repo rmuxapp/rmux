@@ -3,6 +3,8 @@ use super::*;
 #[path = "agent_device_reply.rs"]
 mod reply;
 use reply::Exchange;
+#[cfg(all(test, unix))]
+pub(super) use reply::tests::fixture as question_fixture;
 
 const VIEW: Duration = Duration::from_secs(600);
 const OFFLINE: Duration = Duration::from_secs(10);

@@ -19,6 +19,10 @@ async function request(path, key, endpoint, view, ticket, body) {
 // reconnect always needs a fresh tap, even for the same numbered pane.
 let screenGrant, reading = false, screenEpoch = 0, expiryTimer, fetchingScreen = false;
 let draftId, sending = false;
+// Never extend a grant by the time spent waiting for status or screen bytes.
+// The deadline can only move earlier until a different grant is issued.
+let grantUntil = 0, grantTimer;
+const frameLifetime = 6000;
 function replyPanel(info) {
     const visible = reading && info && !el("output").hidden;
     if (!visible || info.id !== draftId) {
@@ -79,11 +83,14 @@ el("withdraw").onclick = () => propose(true);
 
 function clearScreen() {
     clearTimeout(expiryTimer);
+    clearTimeout(grantTimer);
     screenEpoch++;
     reading = false;
     replyPanel(null);
     fetchingScreen = false;
     screenGrant = undefined;
+    grantUntil = 0;
+    el("remaining").textContent = "";
     el("screen").hidden = true;
     el("output").hidden = true;
     el("output").textContent = "";
@@ -92,18 +99,25 @@ function clearScreen() {
     el("read").textContent = "View terminal";
     el("read").setAttribute("aria-expanded", "false");
 }
-function showScreen(info) {
+function showScreen(info, deadline) {
     if (!info) return clearScreen();
     if (screenGrant?.id !== info.id) clearScreen();
+    grantUntil = Math.min(grantUntil || Infinity, deadline);
+    const remaining = grantUntil - performance.now();
+    if (!Number.isFinite(remaining) || remaining <= 0) return clearScreen();
+    clearTimeout(grantTimer);
+    grantTimer = setTimeout(clearScreen, remaining);
     screenGrant = info;
     el("screen").hidden = false;
     el("screenTarget").textContent = info.label;
-    el("remaining").textContent = Math.ceil(info.seconds / 60) + " min left";
+    el("remaining").textContent = remaining < 60000 ? Math.ceil(remaining / 1000) + "s left" : Math.ceil(remaining / 60000) + " min left";
     if (!reading) el("screenHint").textContent = "Visible text only. Check your surroundings before opening.";
 }
 async function readScreen() {
     const peer = session, id = screenGrant?.id;
     if (!reading || !peer || !id || document.hidden || fetchingScreen) return;
+    const requested = performance.now();
+    if (requested >= grantUntil) return clearScreen();
     fetchingScreen = true;
     const epoch = ++screenEpoch;
     const current = () => epoch === screenEpoch && session === peer && !document.hidden;
@@ -113,8 +127,10 @@ async function readScreen() {
         if (!result.ok) return clearScreen();
         const text = await result.text();
         if (!current()) return;
+        const remaining = Math.min(grantUntil, requested + frameLifetime) - performance.now();
+        if (remaining <= 0) return clearScreen();
         clearTimeout(expiryTimer);
-        expiryTimer = setTimeout(clearScreen, Math.min(6000, screenGrant.seconds * 1000));
+        expiryTimer = setTimeout(clearScreen, remaining);
         const output = el("output");
         output.hidden = result.status === 204;
         if (output.textContent !== text) output.textContent = text;
@@ -138,9 +154,9 @@ el("read").onclick = () => {
     readScreen();
 };
 function showScreenAfterHide() {
-    const info = screenGrant;
+    const info = screenGrant, deadline = grantUntil;
     clearScreen();
-    showScreen(info);
+    showScreen(info, deadline);
 }
 
 
@@ -262,6 +278,7 @@ function render(reports) {
 async function poll(peer) {
     if (peer !== session || document.hidden) return;
     try {
+        const requested = performance.now();
         const result = await request("/status", peer.key);
         if (peer !== session || document.hidden) return;
         if (result.status === 401) return reset("Access ended. Pair again on your computer.");
@@ -278,7 +295,7 @@ async function poll(peer) {
             render(data.reports);
             showOffer(data.dispatch);
             showAlerts(data.alerts);
-            showScreen(data.view);
+            showScreen(data.view, requested + (data.view?.seconds ?? 0) * 1000);
             if (reading) readScreen();
         }
         peer.failures = 0;
@@ -368,6 +385,20 @@ function resume() {
     clearView("Checking access…");
     poll(session);
 }
+// A disconnect can precede a failed poll. Invalidate in-flight responses
+// right away, but keep the same device and the bounded retry policy.
+window.addEventListener("offline", () => {
+    if (!session || document.hidden || !el("retry").hidden) return;
+    clearTimeout(timer);
+    session = {...session};
+    connection("Reconnecting", "offline");
+    clearView("Connection lost. Retrying this host…");
+    const peer = session;
+    timer = setTimeout(() => poll(peer), 2000);
+});
+window.addEventListener("online", () => {
+    if (el("connection").dataset.state === "offline") resume();
+});
 document.addEventListener("visibilitychange", () => document.hidden ? pause() : resume());
 window.addEventListener("pagehide", pause);
 window.addEventListener("pageshow", event => { if (event.persisted) resume(); });

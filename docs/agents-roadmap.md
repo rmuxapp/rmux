@@ -679,3 +679,20 @@ changed origin prevented a subsequent open. Offscreen renders used sample
 data at 1280 × 880 dark and 720 × 740 light. Live GitHub authorization,
 server-side repository transfers and native browser behavior remain
 unverified.
+
+### Phase 4 follow-up — mobile screen expiry and draft privacy
+
+The browser counts request time against the screen grant and the six-second
+frame lifetime. An offline event invalidates pending reads and clears the
+screen and unsent drafts immediately. Hide terminal sits above the output
+and reply controls. Closing the view leaves an already submitted reply
+pending until withdrawal, cancellation, approval or expiry.
+
+17 focused remote checks passed. The expanded two-host Chrome check also
+passed separately, as did the desktop development build. At 390 × 740 dark
+and 320 × 740 light the browser exercised a shortened deadline, an offline
+event between polls, reconnect, draft submission and withdrawal, hiding a
+tab and revocation during an open terminal with an unsent draft. The local
+PTY fixture recorded no input. Both loopback hosts ran on one Mac with
+synthetic reports. Mobile OS suspension and physical network changes remain
+unverified.

@@ -25,6 +25,7 @@ progress {display:block; width:100%; height:.55rem; margin-top:.8rem; accent-col
 #remaining {color:#c7bbff}
 #screenTarget,#screenHint {font-size:.875rem; color:#b6b6c4; margin:.45rem 0 .8rem}
 #output {font: .85rem/1.5 ui-monospace,Menlo,monospace; padding:.85rem; margin:.8rem 0; background:#0d0f14; color:#e5e5eb; max-height:45vh; overflow:auto; border-radius:.5rem; white-space:pre; unicode-bidi:isolate}
+#screenHint {margin:.75rem 0 0}
 #output:focus-visible {outline:2px solid #b7a6fa}
 #read[aria-expanded=false] {background:#b7a6fa; color:#14131b}
 @media (max-width:400px) {main {padding:1rem} header {gap:.4rem}}

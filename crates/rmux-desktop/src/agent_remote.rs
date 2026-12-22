@@ -647,6 +647,15 @@ mod tests {
     fn agent_remote_two_host_browser() -> Result<()> {
         let chrome = std::env::var_os("RMUX_TEST_CHROME").context("Set RMUX_TEST_CHROME")?;
         let dir = tempfile::tempdir()?;
+        let (terminal, revision) = screen::question_fixture("question", true, dir.path());
+        let stamp = terminal.question_stamp("rmux-codex", revision).unwrap();
+        let target = screen::Target {
+            terminal: 123,
+            started: Instant::now(),
+            foreground: None,
+            provider: "Codex",
+            location: [1, 1, 2],
+        };
         let hosts = [Host::start(PathBuf::new())?, Host::start(PathBuf::new())?];
         let mut browser = std::process::Command::new("node")
             .arg(concat!(
@@ -675,17 +684,23 @@ mod tests {
                 {
                     std::fs::remove_file(code_path)?;
                     if index == 0 {
-                        host.allow_view(
-                            &code,
-                            screen::Target {
-                                terminal: 123,
-                                started: Instant::now(),
-                                foreground: None,
-                                provider: "Codex",
-                                location: [1, 1, 2],
-                            },
-                        )?;
+                        host.allow_view(&code, target)?;
+                        host.refresh_views(|_| Some(Some("Synthetic terminal text".into())));
+                        host.invite_reply(&code, target, stamp)?;
                     }
+                }
+                let renew = dir.path().join("renew");
+                if index == 0 && renew.exists() {
+                    std::fs::remove_file(renew)?;
+                    let (code, _, _) = host
+                        .info()
+                        .devices
+                        .into_iter()
+                        .next()
+                        .context("No device")?;
+                    host.allow_view(&code, target)?;
+                    host.refresh_views(|_| Some(Some("Synthetic terminal text".into())));
+                    host.invite_reply(&code, target, stamp)?;
                 }
                 host.refresh_views(|_| Some(Some("Synthetic terminal text".into())));
                 if index == 0 && dir.path().join("revoke").exists() {
@@ -705,6 +720,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(75));
         }
+        ensure!(
+            std::fs::read(dir.path().join("received"))?.is_empty(),
+            "Unapproved terminal input"
+        );
         for host in hosts {
             ensure!(host.info().devices.is_empty(), "Device still paired");
         }
