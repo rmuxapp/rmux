@@ -430,11 +430,18 @@ an entire terminal, so review the actual session before acting.
 
 ### Compare worktrees
 
-Press **G** in Agents. Use **↑** and **↓** to move through the filtered list.
+Use the arrow keys to select a local agent and press **G** to open its checkout.
+Press **G** before choosing a card to see the source picker. Choose an agent, the
+current local terminal when its directory is known, or **Browse folder**.
+**All repositories** groups the available sources by repository. Each group
+uses its own primary worktree for comparisons. **New worktree** uses the selected
+checkout’s repository in this view.
+
+Press **O** to switch sources or **R** to refresh. Use **↑** and **↓** to
+move through the filtered list.
 The list and details scroll independently. **Page Up** and **Page Down** scroll
 the details, which return to the top when you select another worktree.
-Press **Esc** to return to Agents. Browse to the repository and choose **Refresh**
-after changing branches or files. **New worktree** creates a branch and
+Press **Esc** to return to Agents. **New worktree** creates a branch and
 opens a shell workspace without starting a provider. The first worktree
 is the comparison base. Git registrations marked prunable are hidden. Live
 detached checkouts show their commit ID. Each row includes tracked changes since the

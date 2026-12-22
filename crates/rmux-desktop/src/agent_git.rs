@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Default, Debug)]
 pub(super) struct Tree {
+    pub base_index: usize,
     pub path: PathBuf,
     pub branch: String,
     pub changes: Option<Changes>,

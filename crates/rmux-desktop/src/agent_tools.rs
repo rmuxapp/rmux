@@ -7,6 +7,8 @@ mod github;
 mod history;
 #[path = "agent_memory.rs"]
 mod memory;
+#[path = "agent_sources.rs"]
+mod sources;
 #[path = "agent_task_view.rs"]
 mod task_view;
 use crate::agent_tasks;
@@ -119,6 +121,7 @@ pub(super) struct Tools {
     presets: Vec<Preset>,
     busy: bool,
     message: String,
+    sources: sources::Sources,
     tree_source: Option<PathBuf>,
     tree_aliases: HashMap<PathBuf, PathBuf>,
     trees: Vec<git::Tree>,
@@ -221,7 +224,7 @@ impl Tools {
         self.select_tree(index);
     }
     fn tree_visible(&self, i: usize, t: &git::Tree) -> bool {
-        !self.clean_only || (i > 0 && t.clean && t.merged && !t.locked)
+        !self.clean_only || (i != t.base_index && t.clean && t.merged && !t.locked)
     }
 }
 pub(super) fn button(
@@ -446,6 +449,7 @@ impl Root {
         b.tools.message.clear();
         b.tools.patch = None;
         b.tools.trees.clear();
+        b.tools.sources = Default::default();
         b.tools._scan = None;
         b.focus.focus(w);
         cx.notify();
@@ -460,8 +464,15 @@ impl Root {
         if self.dashboard.as_ref().is_none_or(|b| b.tools.busy) {
             return;
         }
-        let path = path
-            .or_else(|| {
+        let (sources, path) = if key == "g" {
+            self.tree_sources(path, cx)
+        } else {
+            (Default::default(), path)
+        };
+        let path = if key == "g" {
+            path
+        } else {
+            path.or_else(|| {
                 self.workspace_state
                     .entries
                     .get(self.workspace_state.active)?
@@ -472,7 +483,8 @@ impl Root {
                     .cached_directory(cx)
             })
             .or_else(|| cx.global::<InitialDirectory>().0.clone())
-            .unwrap_or_default();
+        }
+        .unwrap_or_default();
         let repo = path.to_string_lossy().to_string();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("Agent");
         let b = self.dashboard.as_mut().unwrap();
@@ -501,6 +513,9 @@ impl Root {
         t.bucket = 0;
         t.request = None;
         t.list_scroll = ScrollHandle::new();
+        t.sources = sources;
+        t.trees.clear();
+        t.tree_source = None;
         t.index = 0;
         t.clean_only = false;
         t.patch = None;
@@ -749,7 +764,19 @@ impl Root {
             if !self.review_key(key, w, cx) {
                 return;
             }
-        } else if key == "tab" && !t.fields.is_empty() {
+        } else if t.page == Page::Trees
+            && b.focus.is_focused(w)
+            && key != "tab"
+            && t.sources.picking
+        {
+            if !self.source_key(key, w, cx) {
+                return;
+            }
+        } else if t.page == Page::Trees && b.focus.is_focused(w) && key == "o" {
+            self.switch_source(w, cx);
+        } else if t.page == Page::Trees && b.focus.is_focused(w) && key == "r" {
+            self.scan_trees(w, cx);
+        } else if key == "tab" && !t.fields.is_empty() && !t.sources.grouped {
             let ids: Vec<usize> = match t.page {
                 Page::Trees | Page::History | Page::Tasks => vec![0],
                 Page::Create => vec![0, 1, 2],
@@ -894,7 +921,23 @@ impl Root {
         b.focus.focus(w);
         let t = &mut b.tools;
         let path = t.repo(cx);
-        t.tree_source = Some(path.clone());
+        let grouped = t.sources.grouped;
+        if !grouped && path.as_os_str().is_empty() {
+            t.message = "Choose a source or enter a local repository.".into();
+            cx.notify();
+            return;
+        }
+        if t.sources.picking || t.tree_source.as_ref().is_some_and(|p| p != &path) {
+            t.sources.origin = None;
+        }
+        t.sources.picking = false;
+        let paths = if grouped {
+            t.sources.paths()
+        } else {
+            vec![path.clone()]
+        };
+        let previous = t.trees.get(t.index).map(|tree| tree.path.clone());
+        t.tree_source = Some(path);
         t.tree_scroll = ScrollHandle::new();
         t.detail_scroll = ScrollHandle::new();
         t.message = "Reading local worktrees…".into();
@@ -903,23 +946,31 @@ impl Root {
         t.clean_only = false;
         t.patch = None;
         t.tree_aliases.clear();
-        let job = cx.background_executor().spawn(async move {
-            let trees = git::inspect(&path)?;
-            let index = git::selected_worktree(&path, &trees)?;
-            let mut aliases = HashMap::new();
-            aliases.insert(path, trees[index].path.clone());
-            Ok::<_, anyhow::Error>((trees, index, aliases))
-        });
+        let job = cx
+            .background_executor()
+            .spawn(async move { sources::scan(paths, grouped) });
         t._scan = Some(cx.spawn(async move |r, cx| {
             let result = job.await;
             let _ = r.update(cx, |r, cx| {
                 let Some(b) = &mut r.dashboard else { return };
                 let t = &mut b.tools;
                 match result {
-                    Ok((trees, index, aliases)) => {
-                        t.message.clear();
-                        t.index = index;
-                        t.tree_scroll.scroll_to_item(index);
+                    Ok(sources::Scan {
+                        trees,
+                        index,
+                        aliases,
+                        skipped,
+                    }) => {
+                        t.message = if skipped > 0 {
+                            format!("Skipped {skipped} unavailable or non-Git folders.")
+                        } else {
+                            String::new()
+                        };
+                        t.index = previous
+                            .as_ref()
+                            .and_then(|path| trees.iter().position(|tree| &tree.path == path))
+                            .unwrap_or(index);
+                        t.tree_scroll.scroll_to_item(t.index);
                         t.tree_aliases = aliases;
                         for c in &b.cards {
                             if let Some(dir) = &c.directory
@@ -949,7 +1000,7 @@ impl Root {
             return;
         };
         let path = tree.path.clone();
-        let main = t.trees[0].path.clone();
+        let main = t.trees[tree.base_index].path.clone();
         t.message = "Comparing tracked files…".into();
         let dir = path.clone();
         let job = cx
@@ -1591,11 +1642,18 @@ impl Root {
                             ("R", "Load / refresh"),
                             ("Esc", "Worktrees"),
                         ]
+                    } else if t.page == Page::Trees && t.sources.picking {
+                        &[
+                            ("↑↓", "Source"),
+                            ("Enter", "Open"),
+                            ("Tab", "Folder"),
+                            ("Esc", "Agents"),
+                        ]
                     } else if t.page == Page::Trees && agent_tasks::path(cx).is_none() {
                         &[
                             ("↑↓", "Worktree"),
                             ("Enter", "Review"),
-                            ("Tab", "Folder"),
+                            ("O", "Switch source"),
                             ("Esc", "Back"),
                         ]
                     } else if t.page == Page::Trees {
@@ -1603,7 +1661,7 @@ impl Root {
                             ("↑↓", "Worktree"),
                             ("Enter", "Review"),
                             ("G", "GitHub"),
-                            ("Tab", "Folder"),
+                            ("O", "Switch source"),
                             ("Esc", "Back"),
                         ]
                     } else {
@@ -2088,6 +2146,9 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         .when(t.request.is_some(), |d| d.child(body))
 }
 fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
+    if t.sources.picking {
+        return sources::picker(t, cx);
+    }
     let control = |d: Stateful<Div>, name: &'static str| {
         d.h(px(34.))
             .py_1()
@@ -2098,33 +2159,68 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
         row()
             .items_end()
             .flex_shrink_0()
-            .when(width < 560., |d| d.flex_col().items_start())
-            .child(field(t, 0, "Local repository").when(width < 560., |d| d.w_full().flex_none()))
+            .when(width < 750., |d| d.flex_col().items_start())
+            .when(!t.sources.grouped, |d| {
+                d.child(
+                    field(t, 0, "Local repository").when(width < 750., |d| d.w_full().flex_none()),
+                )
+            })
+            .when(t.sources.grouped, |d| {
+                d.child(title("All repositories").mr_auto())
+            })
             .child(
                 row()
                     .child(control(
-                        button("choose-folder", "Browse…", false, cx, Root::choose_repo),
-                        "tree-browse",
+                        button(
+                            "switch-source",
+                            "Switch source",
+                            false,
+                            cx,
+                            Root::switch_source,
+                        )
+                        .child(crate::keycap::cap("O")),
+                        "switch-source",
                     ))
+                    .when(!t.sources.grouped, |d| {
+                        d.child(control(
+                            button("choose-folder", "Browse…", false, cx, Root::choose_repo),
+                            "tree-browse",
+                        ))
+                    })
                     .child(control(
-                        button("refresh-trees", "Refresh", false, cx, Root::scan_trees),
+                        button("refresh-trees", "Refresh", false, cx, Root::scan_trees)
+                            .child(crate::keycap::cap("R")),
                         "tree-refresh",
                     ))
-                    .child(control(
-                        primary(button(
-                            "new-tree",
-                            "+ New worktree",
-                            true,
-                            cx,
-                            |r, w, cx| {
-                                let path = r.tool().repo(cx);
-                                r.show_agent_tools("create", Some(path), w, cx);
-                            },
-                        )),
-                        "tree-new",
-                    )),
+                    .when(!t.sources.grouped || t.index < t.trees.len(), |d| {
+                        d.child(control(
+                            primary(button(
+                                "new-tree",
+                                "+ New worktree",
+                                true,
+                                cx,
+                                |r, w, cx| {
+                                    let t = r.tool();
+                                    let path = if t.sources.grouped {
+                                        t.trees[t.index].path.clone()
+                                    } else {
+                                        t.repo(cx)
+                                    };
+                                    r.show_agent_tools("create", Some(path), w, cx);
+                                },
+                            )),
+                            "tree-new",
+                        ))
+                    }),
             ),
     );
+    if let Some(label) = &t.sources.origin {
+        view = view.child(
+            muted(format!("Opened from {label}"))
+                .truncate()
+                .flex_shrink_0(),
+        );
+    }
     if t.trees.is_empty() {
         return view;
     }
@@ -2147,7 +2243,9 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
     view = view.child(
         filters
             .flex_shrink_0()
-            .child(muted(format!("Base · {}", t.trees[0].branch)).ml_auto()),
+            .when_some(t.trees.get(t.index), |d, tree| {
+                d.child(muted(format!("Base · {}", t.trees[tree.base_index].branch)).ml_auto())
+            }),
     );
     let mut list = div()
         .id("worktree-list")
@@ -2163,37 +2261,64 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
     let mut detail = panel().child(muted(
         "Select a worktree. Clean & merged excludes the primary and locked trees.",
     ));
+    let mut group = None;
     for (i, tree) in t
         .trees
         .iter()
         .enumerate()
         .filter(|(i, tree)| t.tree_visible(*i, tree))
     {
+        let base = &t.trees[tree.base_index];
+        let heading = t.sources.grouped && group != Some(tree.base_index);
+        group = Some(tree.base_index);
         list = list.child(
-            button(("tree", i), "", i == t.index, cx, move |r, w, _| {
-                r.dashboard.as_ref().unwrap().focus.focus(w);
-                r.tool().select_tree(i);
-            })
-            .when(i == t.index, |d| {
-                d.debug_selector(|| "selected-tree".into())
-            })
-            .flex_shrink_0()
-            .flex_col()
-            .items_start()
-            .p_3()
-            .overflow_hidden()
-            .child(
-                row().child(icons::icon("branch")).child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .flex_shrink_0()
+                .when(heading, |d| {
+                    d.child(
+                        title(
+                            base.path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
                         .text_base()
-                        .child(tree.branch.clone()),
+                        .truncate(),
+                    )
+                })
+                .child(
+                    button(("tree", i), "", i == t.index, cx, move |r, w, _| {
+                        r.dashboard.as_ref().unwrap().focus.focus(w);
+                        r.tool().select_tree(i);
+                    })
+                    .when(i == t.index, |d| {
+                        d.debug_selector(|| "selected-tree".into())
+                    })
+                    .flex_shrink_0()
+                    .flex_col()
+                    .items_start()
+                    .p_3()
+                    .overflow_hidden()
+                    .child(
+                        row().child(icons::icon("branch")).child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_base()
+                                .child(tree.branch.clone()),
+                        ),
+                    )
+                    .when_some(tree.changes, |d, c| d.child(counts(c)))
+                    .when(tree.changes.is_none(), |d| {
+                        d.child(muted("Unavailable · refresh to retry"))
+                    })
+                    .when_some(t.sources.agents(t, tree), |d, label| {
+                        d.child(muted(label).w_full().truncate().text_xs())
+                    }),
                 ),
-            )
-            .when_some(tree.changes, |d, c| d.child(counts(c)))
-            .when(tree.changes.is_none(), |d| {
-                d.child(muted("Unavailable · refresh to retry"))
-            }),
         );
         if i != t.index {
             continue;
@@ -2222,10 +2347,14 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     .border_b_1()
                     .border_color(color::border())
                     .child(muted(tree.comparison.clone()))
-                    .child(muted(format!("vs {}", t.trees[0].branch)).ml_auto()),
+                    .child(muted(format!("vs {}", base.branch)).ml_auto()),
             );
         let mut shared = false;
-        for other in t.trees.iter().filter(|other| other.path != tree.path) {
+        for other in t
+            .trees
+            .iter()
+            .filter(|other| other.base_index == tree.base_index && other.path != tree.path)
+        {
             let files: Vec<_> = tree.files.intersection(&other.files).collect();
             if files.is_empty() {
                 continue;
@@ -2606,6 +2735,7 @@ mod review_tests {
             root.update(cx, |r, cx| {
                 r.dashboard.as_ref().unwrap().focus.focus(w);
                 let t = r.tool();
+                t.sources.picking = false;
                 t.trees = (0..30)
                     .map(|i| super::git::Tree {
                         path: format!("/demo/tree-{i}").into(),

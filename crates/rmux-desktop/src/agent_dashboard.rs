@@ -121,6 +121,7 @@ pub(super) struct Dashboard {
     pane_focused: bool,
     cards: Vec<Card>,
     selected: Option<EntityId>,
+    explicit_selection: bool,
     stale: bool,
     filter: Filter,
     local: bool,
@@ -169,6 +170,7 @@ impl Dashboard {
     fn choose_first(&mut self) {
         let id = self.visible().next().map(|c| c.id);
         self.selected = id;
+        self.explicit_selection = false;
         self.stale = false;
         self.expanded = false;
         self.scroll = ScrollHandle::new();
@@ -245,6 +247,7 @@ impl WorkspaceWindow {
             pane_focused: false,
             cards: Vec::new(),
             selected: None,
+            explicit_selection: false,
             stale: false,
             filter: Filter::All,
             local: false,
@@ -489,6 +492,7 @@ impl WorkspaceWindow {
                     && cx.global::<Preferences>().agents_previews
                     && !cx.global::<Preferences>().agents_privacy =>
             {
+                board.explicit_selection = true;
                 board.expanded = !board.expanded;
                 board.scroll.scroll_to_item(if board.expanded {
                     0
@@ -507,6 +511,7 @@ impl WorkspaceWindow {
                 }
                 .min(ids.len() - 1);
                 board.selected = Some(ids[next]);
+                board.explicit_selection = true;
                 board.stale = false;
                 if !board.expanded {
                     board.scroll.scroll_to_item(next / board.columns);
@@ -1047,7 +1052,7 @@ impl WorkspaceWindow {
                     })
                     .child(
                         div()
-                            .flex_1()
+                            .debug_selector(|| "agents-heading".into())
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::BOLD)
@@ -1057,10 +1062,11 @@ impl WorkspaceWindow {
                             })
                             .child("Agents"),
                     )
-                    .when(width >= 950., |d| d.child(tools::actions(board, width, cx)))
                     .child(
                         div()
                             .id("agent-scope")
+                            .debug_selector(|| "agent-scope".into())
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_1()
@@ -1087,6 +1093,12 @@ impl WorkspaceWindow {
                                 }
                             })),
                     )
+                    .child(
+                        div().flex_1().h(px(30.)).on_mouse_down(MouseButton::Left, |_, w, _| {
+                            window_geometry::drag_titlebar(w)
+                        }),
+                    )
+                    .when(width >= 950., |d| d.child(tools::actions(board, width, cx)))
                     .child(
                         pane_view::pane_control("close-dashboard", "Back to terminal")
                             .on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
