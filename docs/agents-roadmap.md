@@ -95,7 +95,7 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   and privacy mode. Storage tests covered cycle rejection, approval gates,
   duplicate claims, retries, stale writes, permissions and a corrupt file.
   Further checks include concurrent app instances, interrupted launches,
-  layout and accessibility. Workflow templates remain open.
+  layout and accessibility.
 
 - Team dispatch has a review screen, explicit confirmation, atomic task
   claims, per-task process leases and separate Git worktrees. The combined
@@ -107,3 +107,11 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   worktrees and a new retry destination. Additional tests checked collisions,
   stale plans, atomic claims and duplicate dispatch. Real-provider behavior,
   abrupt app termination during launch, and native layout remain unverified.
+
+- Workflow templates preserve independent task settings and prerequisite
+  graphs. The 93-test headless run covered legacy board loading, saving
+  and removing a workflow, cancellation, a per-run brief, deleted source
+  tasks, dependency remapping, duplicate queue prevention, cycles, oversize
+  prompts and full boards. The virtual keyboard fixture verified that
+  queueing creates no workspaces. Native layout and accessibility checks
+  remain open.

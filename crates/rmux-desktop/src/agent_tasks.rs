@@ -10,6 +10,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "agent_workflows.rs"]
+pub mod workflows;
+
 const LIMIT: usize = 128;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -104,6 +107,8 @@ pub struct Board {
     version: u8,
     next: u64,
     pub items: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<workflows::Workflow>,
 }
 impl Default for Board {
     fn default() -> Self {
@@ -111,6 +116,7 @@ impl Default for Board {
             version: 1,
             next: 1,
             items: vec![],
+            workflows: vec![],
         }
     }
 }
@@ -130,34 +136,54 @@ impl Board {
             self.version == 1 && self.next > 0 && self.items.len() <= LIMIT,
             "Unsupported or oversized task board"
         );
-        let mut ids = std::collections::HashSet::new();
-        let mut done = std::collections::HashSet::new();
-        for x in &self.items {
-            x.spec.check()?;
-            ensure!(
-                x.id > 0 && x.id < self.next && ids.insert(x.id),
-                "Invalid task ID"
-            );
-            ensure!(
-                x.requires.windows(2).all(|w| w[0] < w[1]),
-                "Invalid dependencies"
-            );
+        for item in &self.items {
+            item.spec.check()?;
         }
-        // A dependency must precede its consumer in some topological order.
-        while done.len() < ids.len() {
-            let before = done.len();
-            for x in &self.items {
-                if x.requires.iter().all(|id| done.contains(id)) {
-                    done.insert(x.id);
-                }
-            }
-            ensure!(
-                done.len() > before,
-                "Dependencies form a cycle or reference a missing task."
-            );
-        }
-        Ok(())
+        validate_graph(
+            self.items.iter().map(|x| (x.id, x.requires.as_slice())),
+            self.next,
+        )?;
+        self.validate_library()
     }
+}
+
+fn validate_graph<'a>(nodes: impl Iterator<Item = (u64, &'a [u64])>, next: u64) -> Result<()> {
+    use std::collections::{HashMap, VecDeque};
+    let mut incoming = HashMap::new();
+    let mut dependents: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut ready = VecDeque::new();
+    for (id, requires) in nodes {
+        ensure!(
+            id > 0 && id < next && incoming.insert(id, requires.len()).is_none(),
+            "Invalid task ID"
+        );
+        ensure!(
+            requires.len() < LIMIT && requires.windows(2).all(|w| w[0] < w[1]),
+            "Invalid dependencies"
+        );
+        if requires.is_empty() {
+            ready.push_back(id);
+        }
+        for parent in requires {
+            dependents.entry(*parent).or_default().push(id);
+        }
+    }
+    let mut count = 0;
+    while let Some(id) = ready.pop_front() {
+        count += 1;
+        for child in dependents.remove(&id).unwrap_or_default() {
+            let remaining = incoming.get_mut(&child).context("Invalid dependency")?;
+            *remaining -= 1;
+            if *remaining == 0 {
+                ready.push_back(child);
+            }
+        }
+    }
+    ensure!(
+        count == incoming.len(),
+        "Dependencies form a cycle or reference a missing task."
+    );
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +198,7 @@ pub enum Action {
 }
 #[derive(Clone, Debug)]
 pub enum Change {
+    Workflow(workflows::Operation),
     Add(Spec),
     Edit(Item, Action),
     Start(Item, Spec),
@@ -222,6 +249,7 @@ fn mutate(
     let mut run = None;
     let mut guard = None;
     match change {
+        Change::Workflow(op) => board.apply_workflow(op)?,
         Change::Add(spec) => {
             ensure!(
                 board.items.len() < LIMIT,

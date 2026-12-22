@@ -425,6 +425,30 @@ your control. After a restart, check any task still marked Dispatched before
 changing its status. **Delete** removes a finished, failed or cancelled task
 after confirmation once its terminal has closed and no tasks depend on it.
 
+### Save and reuse a workflow
+
+Open **Agents → Tasks** and press **W** for Workflows. Press **N** to
+start with the currently selected task. Use **↑↓** and **Space** to
+include or remove tasks. A **Required** label marks a prerequisite that
+will be included automatically. Press **Enter** to review the complete
+set of prompts, folders, provider settings and dependencies.
+
+Use **Tab** to edit the workflow name. Press **Enter** to finish editing,
+then **Enter** to open the save confirmation. Workflows keep independent
+plain-text copies in the same local file as the task board. Deleting a
+source task leaves the saved copy in place.
+
+To reuse a workflow, select its name and press **Enter**. Use **Tab** to
+add an optional brief to every new prompt. Check the expanded prompts and
+folders, then confirm **Queue tasks**. Each copy starts with fresh IDs, no
+approvals and no previous attempts. Isolated tasks keep their original
+base and get a new branch. Dependencies refer only to the new copies.
+Queueing does not start any processes. Review and launch the ready tasks
+individually or as a team.
+
+Press **Esc** to go back. **Delete** in the workflow list removes a
+template after confirmation. Previously queued tasks remain on the board.
+
 ### Launch a team in parallel
 
 In **Agents → Tasks**, select a ready task and press **T** to add it to

@@ -625,6 +625,13 @@ impl Root {
             return;
         }
         let key = k.key.as_str();
+        if t.page == Page::Tasks
+            && t.tasks.workflow_guide().is_some()
+            && !b.focus.is_focused(w)
+            && key != "tab"
+        {
+            return;
+        }
         if t.page == Page::Tasks && self.task_key(key, w, cx) {
             cx.notify();
             cx.stop_propagation();
@@ -646,7 +653,7 @@ impl Root {
             }
         } else if key == "tab" && !t.fields.is_empty() {
             let ids: Vec<usize> = match t.page {
-                Page::Trees | Page::History => vec![0],
+                Page::Trees | Page::History | Page::Tasks => vec![0],
                 Page::Create => vec![0, 1, 2],
                 _ if t.isolated => vec![0, 3, 1, 2, 4, 5],
                 _ => vec![0, 3, 4, 5],
@@ -1367,6 +1374,8 @@ impl Root {
                             ("R", "Refresh"),
                             ("Esc", "Worktrees"),
                         ]
+                    } else if let Some(guide) = t.tasks.workflow_guide() {
+                        guide
                     } else if t.tasks.reviewing_team() {
                         &[("Enter", "Confirm team"), ("Esc", "Back")]
                     } else if t.page == Page::Tasks {

@@ -1,8 +1,11 @@
 //! Manually dispatched tasks. Editing a saved assignment never starts a process.
 #[path = "agent_team.rs"]
 mod team;
+#[path = "agent_workflow_view.rs"]
+mod workflows;
 use super::*;
 use crate::agent_tasks::{self as tasks, Action, Board, Change, Item, Phase, Spec};
+use tasks::workflows::Operation;
 
 #[derive(Default)]
 pub(super) struct Tasks {
@@ -11,12 +14,16 @@ pub(super) struct Tasks {
     pub drafting: bool,
     board: Board,
     team: team::Team,
+    library: Option<workflows::Library>,
     selected: usize,
     dependency: Option<usize>,
     scroll: ScrollHandle,
 }
 
 impl Tasks {
+    pub(super) fn workflow_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        self.library.as_ref().map(|lib| lib.guide())
+    }
     pub(super) fn reviewing_team(&self) -> bool {
         !self.team.review.is_empty()
     }
@@ -47,7 +54,14 @@ impl Root {
             return;
         }
         let adding = matches!(change, Some(Change::Add(_)));
-        let selected = t.tasks.board.items.get(t.tasks.selected).map(|x| x.id);
+        let workflow = matches!(change, Some(Change::Workflow(_)));
+        let saved = matches!(change, Some(Change::Workflow(Operation::Save(_))));
+        let queued = matches!(change, Some(Change::Workflow(Operation::Queue { .. })));
+        let selected = if let Some(Change::Workflow(Operation::Queue { first, .. })) = &change {
+            Some(*first)
+        } else {
+            t.tasks.board.items.get(t.tasks.selected).map(|x| x.id)
+        };
         t.busy = true;
         t.message.clear();
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
@@ -75,7 +89,7 @@ impl Root {
                     }
                     match result {
                         Ok(board) => {
-                            if adding {
+                            if adding || workflow {
                                 t.page = Page::Tasks;
                                 t.fields.clear();
                                 t._scan = None;
@@ -90,7 +104,17 @@ impl Root {
                                     .position(|x| Some(x.id) == selected)
                                     .unwrap_or_default()
                             };
+                            let library = if workflow && !queued {
+                                Some(workflows::Library::at(if saved {
+                                    board.workflows.len().saturating_sub(1)
+                                } else {
+                                    0
+                                }))
+                            } else {
+                                None
+                            };
                             t.tasks = Tasks {
+                                library,
                                 source: Some(path),
                                 board,
                                 selected: pos,
@@ -215,6 +239,15 @@ impl Root {
             }
             return true;
         }
+        if t.tasks.library.is_some() && t.tasks.source.as_ref() == Some(&path) {
+            return self.workflow_key(key, w, cx);
+        }
+        if key == "w" && t.tasks.source.as_ref() == Some(&path) {
+            t.tasks.library = Some(workflows::Library::default());
+            t.tasks.dependency = None;
+            t.message.clear();
+            return true;
+        }
         if key == "r" {
             self.task_request(None, w, cx);
             return true;
@@ -321,12 +354,20 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             r.task_key(key, w, cx);
         })
     };
+    if s.source.as_ref() == Some(&path)
+        && let Some(lib) = &s.library
+    {
+        return workflows::view(t, lib, cx);
+    }
     if s.source.as_ref() == Some(&path) && !s.team.review.is_empty() {
         return team::review(&s.team, cx);
     }
     body = body.child(
         row()
             .child(primary(action("task-new", "+ New task", "n")))
+            .when(s.source.as_ref() == Some(&path), |d| {
+                d.child(action("task-workflows", "Workflows", "w").child(crate::keycap::cap("W")))
+            })
             .child(action("task-refresh", "Refresh", "r"))
             .when(s.team.selected.len() >= 2, |d| {
                 d.child(action("task-team", "Review team", "p").child(crate::keycap::cap("P")))
