@@ -27,6 +27,10 @@ impl Root {
             return false;
         };
         let t = self.tool();
+        if key == "r" {
+            self.history_request(Op::List, cx);
+            return true;
+        }
         if t.history.pending || t.history.source.as_ref() != Some(&path) {
             return false;
         }
@@ -39,7 +43,6 @@ impl Root {
             .collect::<Vec<_>>();
         let index = h.page * PAGE_SIZE + h.selected;
         match key {
-            "r" => self.history_request(Op::List, cx),
             "up" | "down" if !entries.is_empty() => {
                 let next = if key == "up" {
                     index.saturating_sub(1)
@@ -86,15 +89,56 @@ impl Root {
         if t.page != Page::History || t.history.pending {
             return;
         }
+        let removing = matches!(op, Op::Delete(_) | Op::Clear(_));
         let receiver = match crate::agent_history::request(path.clone(), op) {
             Err(e) => {
+                if !removing {
+                    t.history = History::default();
+                }
                 t.message = e.to_string();
                 return;
             }
             Ok(receiver) => receiver,
         };
         t.history.pending = true;
+        t.history.source = Some(path.clone());
         t.message.clear();
+        if removing {
+            // The worker commits independently of this page's lifetime.
+            // Notify peers even if the initiating window has closed.
+            cx.spawn(async move |root, cx| {
+                let result = receiver
+                    .recv()
+                    .await
+                    .context("History worker stopped")
+                    .and_then(|r| r);
+                let _ = cx.update(|cx| {
+                    for handle in cx.windows() {
+                        let Some(handle) = handle.downcast::<Root>() else {
+                            continue;
+                        };
+                        let _ = handle.update(cx, |r, _, cx| {
+                            let error = result
+                                .as_ref()
+                                .err()
+                                .filter(|_| root.entity_id() == cx.entity_id());
+                            r.reload_history(&path, error, cx);
+                        });
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let query = t.value(0, cx);
+        let h = &t.history;
+        let selected = h
+            .entries
+            .iter()
+            .filter(|e| e.matches(&query))
+            .nth(h.page * PAGE_SIZE + h.selected)
+            .map(|e| e.id.clone());
+        t.history.entries.clear();
         t._scan = Some(cx.spawn(async move |root, cx| {
             let result = receiver
                 .recv()
@@ -111,6 +155,17 @@ impl Root {
                 if crate::agent_history::active_path(cx) == Some(path.clone()) {
                     match result {
                         Ok(entries) => {
+                            if query == t.value(0, cx)
+                                && let Some(id) = selected
+                                && let Some(index) = entries
+                                    .iter()
+                                    .filter(|e| e.matches(&query))
+                                    .position(|e| e.id == id)
+                            {
+                                t.history.go_to(index / PAGE_SIZE);
+                                t.history.selected = index % PAGE_SIZE;
+                                t.history.scroll.scroll_to_item(t.history.selected);
+                            }
                             t.history.entries = entries;
                             t.history.source = Some(path);
                         }
@@ -122,6 +177,27 @@ impl Root {
         }));
         cx.notify();
     }
+    fn reload_history(&mut self, path: &Path, error: Option<&anyhow::Error>, cx: &mut Cx) {
+        let Some(b) = &mut self.dashboard else { return };
+        let t = &mut b.tools;
+        if t.page != Page::History || t.history.source.as_deref() != Some(path) {
+            return;
+        }
+        // Drop reads queued before the deletion. Read the latest archive
+        // in worker order and keep each window's own search and selection.
+        t._scan = None;
+        t.history.pending = false;
+        if crate::agent_history::active_path(cx).as_deref() != Some(path) {
+            t.history = History::default();
+        } else {
+            self.history_request(Op::List, cx);
+            if let Some(error) = error {
+                self.tool().message = error.to_string();
+            }
+        }
+        cx.notify();
+    }
+
     fn completed_terminal(
         &self,
         entry: &Entry,
@@ -363,12 +439,39 @@ impl Root {
         if t.history.pending || t.history.source.as_ref() != Some(&path) {
             return;
         }
-        let (title, action) = if id.is_some() {
-            ("Delete this session summary?", "Delete")
+        let (title, action, op) = if let Some(id) = id {
+            let Some(entry) = t.history.entries.iter().find(|e| e.id == id) else {
+                return;
+            };
+            (
+                "Delete this session summary?".to_owned(),
+                "Delete",
+                Op::Delete(entry.clone()),
+            )
         } else {
-            ("Clear all agent history?", "Clear all")
+            let count = t.history.entries.len();
+            if count == 0 {
+                return;
+            }
+            let title = if count == 1 {
+                "Clear the saved session summary?".into()
+            } else {
+                format!("Clear all {count} session summaries?")
+            };
+            (title, "Clear all", Op::Clear(t.history.entries.clone()))
         };
-        let answer=w.prompt(PromptLevel::Warning,title,Some("This permanently removes local summaries. Running terminals and provider sessions stay open. New reports from active sessions can appear again."),&["Cancel",action],cx);
+        let detail = if matches!(op, Op::Clear(_)) {
+            "This removes all local summaries, including those outside your search. Active sessions can report again. Terminals and provider sessions stay open."
+        } else {
+            "This permanently removes the local summary. Active sessions can report again. Terminals and provider sessions stay open."
+        };
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(detail),
+            &["Cancel", action],
+            cx,
+        );
         cx.spawn(async move |root, cx| {
             let confirmed = matches!(answer.await, Ok(1));
             drop(permit);
@@ -379,7 +482,7 @@ impl Root {
                             && b.tools.history.source.as_ref() == Some(&path)
                     }) && crate::agent_history::active_path(cx) == Some(path)
                     {
-                        r.history_request(id.map_or(Op::Clear, Op::Delete), cx);
+                        r.history_request(op, cx);
                     }
                 });
             }
@@ -403,6 +506,8 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
         .dashboard
         .as_ref()
         .is_some_and(|b| b.focus.is_focused(w));
+    let query = t.value(0, cx);
+    let filtered = !query.trim().is_empty();
     content = content.child(
         row()
             .items_end()
@@ -413,15 +518,22 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
                 })
                 .when(focused, |d| d.child(crate::keycap::cap("R"))),
             )
-            .when(!h.entries.is_empty(), |d| {
-                d.child(button(
-                    "history-clear",
-                    "Clear all",
-                    false,
-                    cx,
-                    |r, w, cx| r.remove_history(None, w, cx),
-                ))
-            }),
+            .when(
+                !h.pending && h.source.as_ref() == Some(&path) && !h.entries.is_empty(),
+                |d| {
+                    d.child(button(
+                        "history-clear",
+                        if filtered {
+                            format!("Clear all {}", h.entries.len())
+                        } else {
+                            "Clear all".into()
+                        },
+                        false,
+                        cx,
+                        |r, w, cx| r.remove_history(None, w, cx),
+                    ))
+                },
+            ),
     );
     if h.pending {
         return content.child(muted("Loading local history…"));
@@ -429,7 +541,6 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
     if h.source.as_ref() != Some(&path) {
         return content;
     }
-    let query = t.value(0, cx);
     let results = h
         .entries
         .iter()
@@ -442,14 +553,18 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
             "No sessions match this search."
         }));
     }
+    let count = if filtered {
+        format!("{} of {}", results.len(), h.entries.len())
+    } else {
+        results.len().to_string()
+    };
+    let unit = if h.entries.len() == 1 {
+        "session"
+    } else {
+        "sessions"
+    };
     let mut nav = row().child(muted(format!(
-        "{} {} · Last reported status · Stored on this device",
-        results.len(),
-        if results.len() == 1 {
-            "session"
-        } else {
-            "sessions"
-        }
+        "{count} {unit} · Last reported status · Stored on this device"
     )));
     if h.page > 0 {
         nav = nav.child(button("history-prev", "Previous", false, cx, |r, _, _| {
@@ -579,7 +694,8 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> D
         let status = row()
             .child(badge(e.status.clone(), tint).mr_2())
             .child(muted(detail));
-        let (header, footer) = if width < 820. {
+        let needs_footer = width < 480. || (width < 820. && e.resume.is_some());
+        let (header, footer) = if needs_footer {
             (status, Some(actions.mt_1()))
         } else {
             (status.child(actions.ml_auto()), None)
@@ -847,6 +963,152 @@ mod tests {
         h.update(cx, |r, _, _| assert_eq!(r.workspace_state.entries.len(), 3))
             .unwrap();
         assert!(updated.checked_target(&path).unwrap().live());
+    }
+
+    #[gpui::test]
+    fn agent_history_restart_search_and_cross_window_delete(cx: &mut gpui::TestAppContext) {
+        use std::{process::Command, time::Duration};
+        const PROFILE: &str = "RMUX_TEST_HISTORY_REOPEN_PROFILE";
+        let dir = tempfile::tempdir().unwrap();
+        let child = std::env::var_os(PROFILE);
+        let config = child
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| dir.path().join("config.json"));
+        let mut prefs = Preferences::agent_test_profile(config.clone());
+        prefs.agents_enabled = true;
+        prefs.agents_history = true;
+        let file = prefs.agent_history_path().unwrap();
+        let archive = |op| {
+            request(file.clone(), op)
+                .unwrap()
+                .recv_blocking()
+                .unwrap()
+                .unwrap()
+        };
+        if child.is_none() {
+            for i in 0..15 {
+                archive(Op::Save(super::Entry {
+                    id: format!("id-{i}"),
+                    updated: 100 + i,
+                    elapsed: 25,
+                    provider: "Codex".into(),
+                    task: format!("Review cart {i}"),
+                    directory: "/tmp/shop".into(),
+                    branch: "feat/orders".into(),
+                    status: "Done".into(),
+                    resume: None,
+                }));
+            }
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "agent_history_restart_search_and_cross_window_delete",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(PROFILE, &config)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(!file.exists());
+            return;
+        }
+        setup(cx);
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let first = cx.add_window(workspace);
+        let peer = cx.add_window(workspace);
+        let settle = |cx: &mut gpui::TestAppContext| {
+            // The ordered worker may enqueue another list after a mutation.
+            for _ in 0..100 {
+                cx.run_until_parked();
+                if [first, peer].iter().all(|h| {
+                    h.update(cx, |r, _, _| {
+                        r.dashboard
+                            .as_ref()
+                            .is_none_or(|b| !b.tools.history.pending)
+                    })
+                    .unwrap()
+                }) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("History did not finish loading");
+        };
+        for h in [first, peer] {
+            cx.simulate_keystrokes(h.into(), "ctrl-alt-a h");
+            settle(cx);
+            h.update(cx, |r, _, cx| {
+                let t = r.tool();
+                assert_eq!(t.history.entries.len(), 15);
+                t.fields[0].update(cx, |f, cx| f.replace_draft("cart codex orders", cx));
+            })
+            .unwrap();
+        }
+        peer.update(cx, |r, w, cx| {
+            for _ in 0..13 {
+                assert!(r.history_key("down", w, cx));
+            }
+            assert_eq!(r.tool().history.page, 1);
+        })
+        .unwrap();
+        first
+            .update(cx, |r, w, cx| {
+                assert!(r.history_key("delete", w, cx));
+            })
+            .unwrap();
+        cx.simulate_prompt_answer("Delete");
+        settle(cx);
+        peer.update(cx, |r, _, cx| {
+            let t = r.tool();
+            assert_eq!(t.value(0, cx), "cart codex orders");
+            let h = &t.history;
+            assert_eq!(h.entries.len(), 14);
+            assert_eq!(h.entries[h.page * super::PAGE_SIZE + h.selected].id, "id-1");
+            assert!(!h.entries.iter().any(|e| e.id == "id-14"));
+        })
+        .unwrap();
+
+        // An active session can report again while the confirmation is open.
+        first
+            .update(cx, |r, w, cx| r.remove_history(Some("id-13".into()), w, cx))
+            .unwrap();
+        let mut changed = archive(Op::List)[0].clone();
+        changed.status = "Working".into();
+        archive(Op::Save(changed.clone()));
+        cx.simulate_prompt_answer("Delete");
+        settle(cx);
+        first
+            .update(cx, |r, _, _| {
+                assert!(r.tool().message.contains("Session changed"));
+                assert_eq!(r.tool().history.entries[0], changed);
+            })
+            .unwrap();
+        first
+            .update(cx, |r, w, cx| r.remove_history(None, w, cx))
+            .unwrap();
+        let mut other = changed.clone();
+        other.id = "new".into();
+        other.task = "Another task".into();
+        archive(Op::Save(other));
+        cx.simulate_prompt_answer("Clear all");
+        settle(cx);
+        assert_eq!(archive(Op::List).len(), 15);
+        first
+            .update(cx, |r, w, cx| {
+                assert!(r.tool().message.contains("History changed"));
+                r.remove_history(None, w, cx);
+            })
+            .unwrap();
+        cx.simulate_prompt_answer("Clear all");
+        settle(cx);
+        for h in [first, peer] {
+            h.update(cx, |r, _, _| assert!(r.tool().history.entries.is_empty()))
+                .unwrap();
+        }
     }
 
     #[gpui::test]

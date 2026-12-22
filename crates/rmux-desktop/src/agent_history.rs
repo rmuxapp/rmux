@@ -283,8 +283,8 @@ pub enum Op {
     Save(Entry),
     Hibernated(Entry),
     List,
-    Delete(String),
-    Clear,
+    Delete(Entry),
+    Clear(Vec<Entry>),
     Barrier,
 }
 pub type Response = Result<Vec<Entry>>;
@@ -384,7 +384,14 @@ fn update(path: &Path, op: Op) -> Response {
         .open(path.with_extension("lock"))?;
     lock.try_lock()
         .context("This history is being updated by another rmux process")?;
-    if matches!(op, Op::Clear) {
+    // Compare under the same process lock as the write. A prompt may have
+    // been open while a live session reported again or another window edited.
+    let mut sessions = load(path)?;
+    if let Op::Clear(expected) = &op {
+        ensure!(
+            sessions == *expected,
+            "History changed. Review the updated list before clearing it."
+        );
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -393,7 +400,6 @@ fn update(path: &Path, op: Op) -> Response {
         return Ok(vec![]);
     }
     let writing = matches!(op, Op::Save(_));
-    let mut sessions = load(path)?;
     match op {
         Op::Save(mut entry) => {
             if let Some(target) = &mut entry.resume {
@@ -425,7 +431,13 @@ fn update(path: &Path, op: Op) -> Response {
             saved.status = "Hibernated".into();
             saved.updated = now();
         }
-        Op::Delete(id) => sessions.retain(|e| e.id != id),
+        Op::Delete(expected) => {
+            let index = sessions
+                .iter()
+                .position(|e| e == &expected)
+                .context("Session changed. Review the updated list before deleting it.")?;
+            sessions.remove(index);
+        }
         _ => unreachable!(),
     }
     let archive = Archive {
@@ -532,7 +544,7 @@ mod tests {
         fs::write(&head, "ref: refs/heads/feat/pay\n")?;
         update(&path, Op::Save(report))?;
         saved.checked_target(&path)?;
-        update(&path, Op::Delete(saved.id.clone()))?;
+        update(&path, Op::Delete(saved.clone()))?;
         assert!(saved.checked_target(&path).is_err());
         assert!(update(&path, Op::Hibernated(saved)).is_err());
         assert!(load(&path)?.is_empty());
@@ -567,8 +579,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o077, 0);
         }
-        assert_eq!(update(&path, Op::Delete(latest.id))?.len(), LIMIT - 1);
-        update(&path, Op::Clear)?;
+        assert_eq!(update(&path, Op::Delete(latest))?.len(), LIMIT - 1);
+        update(&path, Op::Clear(load(&path)?))?;
         assert!(!path.exists());
         fs::write(&path, b"broken")?;
         assert!(update(&path, Op::Save(sample(1))).is_err());

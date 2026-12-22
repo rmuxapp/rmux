@@ -189,7 +189,7 @@ after changing directories and launching directly in interactive zsh and bash.
   cover closing the original window, opening History in a second window,
   deletion, file permissions, preserving an unreadable archive and retry.
   Two separate native fixture launches showed four then eight records.
-  The last path-label layout change still needs visual verification.
+  The History follow-up below covers the updated path labels.
 - The combined Agents, Mission Control and settings filters passed 68 tests
   with runtime shaders and virtual GPUI windows.
 - Activity Feed records up to 128 status transitions in memory. Three virtual
@@ -790,3 +790,20 @@ refinement, including a real local fixture PTY with a virtual timeout.
 The desktop development build passed. Offscreen GPUI showed the sleep
 rule in both approval editors at 1280 × 880 dark and 760 × 820 light.
 Physical suspend, live providers and Linux runtime remain unverified.
+
+### Phase 1 follow-up — History after restart and deletion
+
+A fresh test process opened 15 synthetic summaries saved by its parent.
+Two GPUI windows searched the archive. Deleting a record in one window
+updated the other and preserved its search and second-page selection.
+Both a new report during Delete and an additional session during Clear all
+invalidated confirmation. A fresh confirmation cleared both views and the
+parent verified removal on disk. Separate running processes still need
+manual refresh. Deletion compares the reviewed data under the file lock.
+
+12 focused History, Resume and Hibernate tests passed, including opt-in,
+privacy, the 200-entry cap, file permissions, corrupt archive recovery
+and resume checks. The development build passed. Offscreen GPUI showed
+folder and branch labels, keyboard selection and filtered counts at
+1280 × 880 dark and 760 × 820 light. These used fixture data. Native
+assistive technology and live provider behavior remain unverified.

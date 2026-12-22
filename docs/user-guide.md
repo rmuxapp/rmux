@@ -1198,8 +1198,16 @@ stored in plain text. History excludes terminal output, provider transcripts
 and report message bodies. A saved status describes the last report and
 does not imply that an agent is still running.
 
-**Delete** removes one summary and **Clear all** removes the archive after
-confirmation. Active sessions can report again. Privacy mode immediately
+**Delete** removes one summary. **Clear all** removes the entire archive,
+including sessions outside your search. The button shows the total when
+you filter. Both actions require confirmation. If a newer report changes
+the selected summary or the archive you chose to clear, rmux keeps the
+new data and asks you to review the refreshed list.
+
+History refreshes in other windows of the same app after deletion.
+Each window keeps its search and the selected session if it still matches.
+In a separate rmux process, use **R** to refresh. Active sessions can
+report again. Privacy mode immediately
 hides history and pauses recording. Disabling history leaves existing data
 on disk. Clear it before disabling if you want to remove it.
 

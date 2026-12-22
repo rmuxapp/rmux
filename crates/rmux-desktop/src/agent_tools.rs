@@ -1843,13 +1843,18 @@ impl Root {
                             ("Esc", "Back"),
                         ]
                     } else if t.page == Page::History {
-                        &[
-                            ("↑↓", "Session"),
-                            ("Enter", "Review action"),
-                            ("R", "Refresh"),
-                            ("Tab", "Search"),
-                            ("Esc", "Back"),
-                        ]
+                        if crate::agent_history::active_path(cx).is_none() {
+                            &[("Esc", "Back")]
+                        } else if b.focus.is_focused(w) {
+                            &[
+                                ("↑↓", "Session"),
+                                ("R", "Refresh"),
+                                ("Tab", "Search"),
+                                ("Esc", "Back"),
+                            ]
+                        } else {
+                            &[("Enter", "Focus results"), ("Esc", "Back")]
+                        }
                     } else if let Some(panel) = &t.github {
                         panel.guide()
                     } else if t.page == Page::Trees && t.sources.picking {
