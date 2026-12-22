@@ -8,6 +8,8 @@ use std::{fs, io::Read};
 
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 const MAX_PROJECTS: usize = 128;
+const PROMPT_LIMIT: usize = 8192;
+const NOTE_PREFIX: &str = "\n\nProject notes supplied by the user:\n";
 
 pub(super) fn profile(cx: &App) -> Option<PathBuf> {
     let get = |p: &Preferences| {
@@ -238,23 +240,33 @@ impl Attachment {
         self.check_permission(permission)?;
         Ok(guard)
     }
+    fn prompt_size(&self, task: &str) -> usize {
+        task.len() + NOTE_PREFIX.len() + self.note.text.len()
+    }
+    pub(super) fn check_size(&self, task: &str) -> Result<()> {
+        let size = self.prompt_size(task);
+        if size > PROMPT_LIMIT {
+            anyhow::bail!(
+                "Prompt uses {} bytes and exceeds the 8192-byte limit. Shorten the task or detach the note.",
+                size
+            );
+        }
+        Ok(())
+    }
+    fn combined(&self, task: &str) -> String {
+        format!("{task}{NOTE_PREFIX}{}", self.note.text)
+    }
     pub(super) fn prompt(&self, dir: &Path, provider: usize, task: &str) -> Result<String> {
         self.recheck(dir, provider)?;
-        let prompt = format!(
-            "{task}\n\nProject notes supplied by the user:\n{}",
-            self.note.text
-        );
-        ensure!(
-            prompt.len() <= 8192,
-            "Task plus project memory exceeds 8192 bytes."
-        );
-        Ok(prompt)
+        self.check_size(task)?;
+        Ok(self.combined(task))
     }
 }
 
 #[derive(Default)]
 pub(super) struct Memory {
     pub(super) editor: Option<Editor>,
+    pub(super) preview: Option<ScrollHandle>,
     pub(super) attached: Option<Attachment>,
     // The launcher is the sole owner. Closing it or entering privacy mode
     // invalidates work already queued on the background executor.
@@ -263,6 +275,7 @@ pub(super) struct Memory {
 impl Memory {
     pub(super) fn begin(&mut self, file: PathBuf) -> Weak<PathBuf> {
         self.attached = None;
+        self.preview = None;
         Arc::downgrade(self.pending.insert(Arc::new(file)))
     }
     pub(super) fn begin_share(&mut self, note: &Attachment) -> Weak<PathBuf> {
@@ -462,10 +475,27 @@ impl Root {
             return false;
         }
         t.forget_memory(cx);
+        if key == "x" && t.memory.attached.is_some() && t.memory.editor.is_none() {
+            t.memory = Memory::default();
+            t.message.clear();
+            return true;
+        }
+        if let Some(scroll) = &t.memory.preview {
+            match key {
+                "escape" | "p" => t.memory.preview = None,
+                _ => {
+                    scroll_page(scroll, key);
+                }
+            }
+            return true;
+        }
         let Some(e) = t.memory.editor.as_mut() else {
             match key {
+                "p" if t.memory.attached.is_some() => {
+                    board.focus.focus(w);
+                    t.memory.preview = Some(ScrollHandle::new());
+                }
                 "m" if profile(cx).is_some() => self.memory_request(Change::Read, w, cx),
-                "x" if t.memory.attached.is_some() => t.memory.attached = None,
                 _ => return false,
             }
             return true;
@@ -610,23 +640,111 @@ fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
     }))
 }
 
-pub(super) fn control(t: &Tools, cx: &Cx) -> Div {
-    let mut line = row().child(action("m", "Project memory", cx));
-    if let Some(attachment) = &t.memory.attached {
-        line = line
-            .child(badge(
-                if attachment.provider == 0 {
-                    "Attached to Codex"
-                } else {
-                    "Attached to Claude Code"
-                },
-                color::accent(),
-            ))
-            .child(action("x", "Remove", cx));
+fn provider_name(provider: usize) -> &'static str {
+    if provider == 0 {
+        "Codex"
     } else {
-        line = line.child(muted("Nothing attached").text_xs());
+        "Claude Code"
     }
-    line
+}
+fn size_label(note: &Attachment, task: &str) -> Div {
+    let size = note.prompt_size(task);
+    let over = size.saturating_sub(PROMPT_LIMIT);
+    let text = if over > 0 {
+        format!("{size} / {PROMPT_LIMIT} bytes · {over} over limit")
+    } else {
+        format!("{size} / {PROMPT_LIMIT} bytes")
+    };
+    muted(text)
+        .text_xs()
+        .when(over > 0, |d| d.text_color(color::warning()))
+}
+
+pub(super) fn control(t: &Tools, cx: &Cx) -> Div {
+    let line = row().child(action("m", "Project memory", cx));
+    let Some(note) = &t.memory.attached else {
+        return line.child(muted("Nothing attached").text_xs());
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            line.child(action("p", "Preview prompt", cx))
+                .child(action("x", "Detach", cx)),
+        )
+        .child(
+            row()
+                .justify_between()
+                .child(badge(
+                    format!("Attached once · {}", provider_name(note.provider)),
+                    color::accent(),
+                ))
+                .child(size_label(note, &t.value(3, cx))),
+        )
+}
+
+pub(super) fn preview(t: &Tools, cx: &Cx) -> Option<Div> {
+    let scroll = t.memory.preview.as_ref()?;
+    let note = t.memory.attached.as_ref()?;
+    if profile(cx).as_ref() != Some(&note.file) {
+        return None;
+    }
+    let task = t.value(3, cx);
+    let mut body = panel()
+        .p_4()
+        .gap_3()
+        .debug_selector(|| "memory-prompt-preview".into())
+        .child(
+            row()
+                .child(action("escape", "‹ Back", cx).mr_2())
+                .child(title("Prompt preview")),
+        )
+        .child(
+            row()
+                .justify_between()
+                .child(badge(
+                    format!("{} · One launch", provider_name(note.provider)),
+                    color::accent(),
+                ))
+                .child(size_label(note, &task)),
+        )
+        .child(muted(note.directory.display().to_string()).font_family(FONT_FAMILY));
+    if task.is_empty() || task.starts_with('-') {
+        body = body.child(
+            muted("Enter a task without a leading dash before launching.")
+                .text_color(color::warning()),
+        );
+    } else if note.check_size(&task).is_err() {
+        body = body.child(
+            muted("Shorten the task or detach the note before launching.")
+                .text_color(color::warning()),
+        );
+    }
+    Some(
+        body.child(
+            div()
+                .id("memory-prompt-text")
+                .track_scroll(scroll)
+                .max_h(px(275.))
+                .overflow_y_scroll()
+                .rounded_md()
+                .bg(color::background())
+                .p_3()
+                .text_sm()
+                .font_family(FONT_FAMILY)
+                .child(note.combined(&task)),
+        )
+        .child(muted(
+            "Launch sends this prompt as a command argument. Saved tasks exclude the note.",
+        ))
+        .child(
+            row()
+                .justify_between()
+                .child(crate::keycap::pair("PgUp/PgDn", "Scroll"))
+                .child(action("x", "Detach", cx)),
+        ),
+    )
 }
 
 pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
@@ -661,7 +779,7 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
         .child(
             row()
                 .gap_3()
-                .child(action("escape", "‹ Launch", cx))
+                .child(action("escape", "‹ Back", cx))
                 .child(title("Project memory")),
         )
         .child(
@@ -719,11 +837,7 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
             actions = actions.child(action("d", "Delete", cx).text_color(color::danger()));
         }
         if !other && current.is_some() {
-            let provider = if t.provider == 0 {
-                "Codex"
-            } else {
-                "Claude Code"
-            };
+            let provider = provider_name(t.provider);
             #[cfg(unix)]
             let verified = e.repository.is_some();
             #[cfg(not(unix))]
@@ -836,7 +950,14 @@ mod tests {
         assert!(attach.prompt(&a, 0, "task")?.ends_with("first"));
         assert!(attach.prompt(&a, 1, "task").is_err());
         assert!(attach.prompt(&b, 0, "task").is_err());
-        assert!(attach.prompt(&a, 0, &"x".repeat(8192)).is_err());
+        let task = format!(
+            "é{}",
+            "x".repeat(super::PROMPT_LIMIT - attach.prompt_size("é"))
+        );
+        let combined = attach.prompt(&a, 0, &task)?;
+        assert_eq!(combined.len(), 8192);
+        assert_eq!(combined, attach.combined(&task));
+        assert!(attach.prompt(&a, 0, &format!("{task}x")).is_err());
         assert!(change(&file, &a, save()).is_err());
         change(
             &file,
@@ -926,7 +1047,47 @@ mod tests {
             assert_eq!(r.tool().spec(cx).task, "");
         })
         .unwrap();
-        cx.simulate_keystrokes(h.into(), "x");
+        h.update(cx, |r, w, cx| {
+            let original = r.tool().memory.attached.clone();
+            r.tool().memory.attached.as_mut().unwrap().note.text = "n".repeat(4096);
+            r.tool().fields[3].update(cx, |f, cx| f.replace_draft(&"x".repeat(4096), cx));
+            r.tool().fields[4].update(cx, |f, cx| f.replace_draft("Fixture", cx));
+            r.launch_with(w, cx, None, |_, _| panic!("Oversized prompt launched"));
+            assert!(!r.tool().busy);
+            assert!(
+                r.tool().message.contains("8192-byte limit"),
+                "{}",
+                r.tool().message
+            );
+            assert!(r.tool().attachment(cx).unwrap().is_some());
+            r.tool().memory.attached = original;
+            r.tool().fields[3].update(cx, |f, cx| {
+                f.replace_draft(&"Check integration tests.\n".repeat(50), cx)
+            });
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "p");
+        cx.run_until_parked();
+        assert!(
+            gpui::VisualTestContext::from_window(h.into(), cx)
+                .debug_bounds("memory-prompt-preview")
+                .is_some()
+        );
+        cx.simulate_keystrokes(h.into(), "pagedown");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            assert!(r.tool().memory.preview.as_ref().unwrap().offset().y < gpui::px(0.))
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "enter u escape");
+        h.update(cx, |r, _, cx| {
+            assert!(!r.tool().usage);
+            assert!(!r.tool().busy);
+            assert!(r.tool().memory.preview.is_none());
+            assert!(r.tool().attachment(cx).unwrap().is_some());
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "p x");
         h.update(cx, |r, _, cx| {
             assert!(r.tool().attachment(cx).unwrap().is_none())
         })

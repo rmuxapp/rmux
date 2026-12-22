@@ -1138,3 +1138,17 @@ cleared the session, host and device IDs, and reconnect controls. The
 other tab continued to submit and withdraw a fixture request. Captures
 used 390 × 740 dark and 320 × 740 light viewports. A physical phone,
 live Tailscale network and real push delivery remain unverified.
+
+### Phase 3 follow-up — review one-time memory sharing
+
+The launcher shows the selected provider and combined prompt size after
+Attach once. Preview prompt (P) uses the same formatter as launch. An
+oversized prompt leaves the attachment available for correction. Launch
+still verifies the saved revision, repository and sharing permission.
+
+Seven focused macOS tests and the desktop development build passed.
+Coverage includes the exact 8,192-byte boundary with UTF-8 text, rejecting
+an oversized combination, keyboard scrolling, detaching, and revoking
+sharing during launch preparation. Offscreen GPUI captures used sample
+data at 1080 × 810 in dark mode and 740 × 750 in light mode. This pass
+did not send project notes to a live provider.

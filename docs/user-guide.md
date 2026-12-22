@@ -553,10 +553,15 @@ press **Enter** to leave a text field, then **M**.
 - Press **E** to edit the note. **Shift+Enter** adds a line. Press
   **Enter** to finish editing, then **S** to save on this device.
 - Choose **Attach once** (**A**) to append the displayed saved note to
-  the task for the selected provider. Check the attachment in the
-  launcher and use **Remove** (**X**) to take it off. Opening the editor
-  again clears the attachment. Review and attach again after changing
-  providers or folders, or after a failed launch attempt.
+  the task for the selected provider. The launcher counts the task,
+  separator and note together against the 8,192-byte prompt limit.
+- Press **P** to preview the exact prompt locally. **Page Up**, **Page Down**,
+  **Home** and **End** scroll through it. **Esc** or **P** returns to the
+  launcher with the note attached. If the prompt is too long, shorten
+  the task or press **X** to detach the note without deleting it.
+- Opening the memory editor again clears the attachment. Review and
+  attach again after changing providers or folders, or if launch
+  preparation fails after the size check.
 - **D** asks before deleting the note. If other projects have notes,
   the left and right arrows let you find them by path for deletion,
   including folders you moved or removed. Only the launch folder’s note

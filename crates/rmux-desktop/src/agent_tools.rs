@@ -407,6 +407,24 @@ fn scheduled_notice(label: impl Into<SharedString>, detail: impl Into<SharedStri
         .child(title(label).text_sm().text_color(color::warning()))
         .child(muted(detail))
 }
+fn scroll_page(scroll: &ScrollHandle, key: &str) -> bool {
+    if !matches!(key, "pageup" | "pagedown" | "home" | "end") {
+        return false;
+    }
+    let mut offset = scroll.offset();
+    let page = scroll.bounds().size.height * 0.85;
+    let bottom = -scroll.max_offset().height;
+    offset.y = match key {
+        "home" => px(0.),
+        "end" => bottom,
+        "pageup" => offset.y + page,
+        _ => offset.y - page,
+    }
+    .clamp(bottom, px(0.));
+    scroll.set_offset(offset);
+    true
+}
+
 fn panel() -> Div {
     div()
         .flex()
@@ -785,6 +803,7 @@ impl Root {
         if t.page == Page::Launch
             && !t.tasks.drafting
             && t.memory.editor.is_none()
+            && t.memory.preview.is_none()
             && b.focus.is_focused(w)
             && key == "u"
             && crate::agent_usage::allowed(cx)
@@ -1219,7 +1238,7 @@ impl Root {
         });
         let Some(b) = &self.dashboard else { return };
         let t = &b.tools;
-        if t.busy || t.tasks.drafting || t.memory.editor.is_some() {
+        if t.busy || t.tasks.drafting || t.memory.editor.is_some() || t.memory.preview.is_some() {
             return;
         }
         if self.command_launching
@@ -1325,6 +1344,12 @@ impl Root {
                 return;
             }
         };
+        if let Some(note) = &attachment
+            && let Err(e) = note.check_size(&task)
+        {
+            self.tool().message = e.to_string();
+            return;
+        }
         let usage = (t.page == Page::Launch && t.usage && crate::agent_usage::allowed(cx))
             .then(|| cx.background_executor().clone());
         let focus = b.focus.clone();
@@ -1920,6 +1945,9 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
         return panel()
             .child(muted("Tasks are hidden by privacy or profile settings."))
             .child(button("close-task", "Back", false, cx, Root::back_to_cards));
+    }
+    if agent && let Some(preview) = memory::preview(t, cx) {
+        return preview;
     }
     if agent && t.memory.editor.is_some() {
         return memory::view(t, cx);
