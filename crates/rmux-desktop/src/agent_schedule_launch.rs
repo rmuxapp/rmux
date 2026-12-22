@@ -20,6 +20,8 @@ use tasks::schedules::{self as scheduler, Schedule};
 struct Runtime {
     client: PathBuf,
     program: PathBuf,
+    identity: String,
+    resolved: PathBuf,
     search: OsString,
     fingerprint: [u8; 32],
     local: Vec<PathBuf>,
@@ -83,6 +85,8 @@ fn runtime(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
         .context("Missing provider")?;
+    let resolved = program.canonicalize()?;
+    let identity = rmux_protocol::scheduled_identity(&program.metadata()?);
     let home = PathBuf::from(std::env::var_os("HOME").context("Missing home directory")?);
     let mut files = vec![
         client.clone(),
@@ -119,6 +123,8 @@ fn runtime(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
     Ok(Runtime {
         client,
         program,
+        identity,
+        resolved,
         search,
         fingerprint,
         local,
@@ -239,27 +245,39 @@ impl Review {
     }
     fn check_model(model: &str) -> Result<()> {
         ensure!(
-            model.len() <= 128
-                && !model.starts_with('-')
-                && model
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b)),
+            model.is_empty() || rmux_protocol::valid_scheduled_model(model),
             "Use a model ID or leave it blank."
         );
         Ok(())
     }
     fn command(&self, model: &str) -> Result<Vec<OsString>> {
-        Self::check_model(model)?;
-        let mut args = client_command(
-            self.runtime.client.clone(),
+        scheduled_command(
+            &self.runtime.client,
             self.spec().provider,
             &self.spec().task,
-        )?;
-        if !model.is_empty() {
-            args.splice(2..2, ["--model".into(), model.into()]);
-        }
-        Ok(args)
+            &self.runtime.program,
+            &self.runtime.identity,
+            model,
+        )
     }
+}
+
+fn scheduled_command(
+    client: &Path,
+    provider: usize,
+    task: &str,
+    program: &Path,
+    identity: &str,
+    model: &str,
+) -> Result<Vec<OsString>> {
+    Review::check_model(model)?;
+    let mut args = client_command(client.to_owned(), provider, task)?;
+    args.insert(1, rmux_protocol::SCHEDULED_LAUNCH.into());
+    args.splice(3..3, [program.as_os_str().to_owned(), identity.into()]);
+    if !model.is_empty() {
+        args.splice(5..5, ["--model".into(), model.into()]);
+    }
+    Ok(args)
 }
 
 struct Approval {
@@ -420,14 +438,17 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
         .child(
             row()
                 .child(title(spec.workspace.clone()))
-                .child(muted(provider).ml_2()),
-        )
-        .child(div().text_sm().child(spec.task.clone()))
-        .child(
-            row()
-                .child(muted(format!("Provider · {}", r.runtime.program.display())).mr_2())
+                .child(muted(provider).mx_2())
                 .child(action("i", "Checked files", cx).ml_auto()),
         )
+        .child(div().text_sm().child(spec.task.clone()))
+        .child(muted(format!("Provider · {}", r.runtime.program.display())))
+        .when(r.runtime.resolved != r.runtime.program, |d| {
+            d.child(muted(format!(
+                "Resolves to · {}",
+                r.runtime.resolved.display()
+            )))
+        })
         .child(field(t, 0, "Model ID · Leave blank for provider default"));
     let mut tree = panel()
         .child(
@@ -1081,6 +1102,8 @@ mod tests {
             project: policy::Project::read(tree, spec.provider)?,
             client,
             program: "/bin/cat".into(),
+            resolved: "/bin/cat".into(),
+            identity: rmux_protocol::scheduled_identity(&fs::metadata("/bin/cat")?),
             search: "/bin:/usr/bin".into(),
         })
     }
@@ -1098,7 +1121,13 @@ mod tests {
         let file = dir.path().join("client");
         fs::write(
             &file,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > received\nexec /bin/cat\n",
+            r#"#!/bin/sh
+[ "$1" = "__scheduled-v1" ] && [ "$3" = "/bin/cat" ] && [ -n "$4" ] || exit 2
+provider=$2
+shift 4
+printf '%s\n' "$provider" "$@" > received
+exec /bin/cat
+"#,
         )?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700))?;
         let b = tasks::change(
@@ -1694,5 +1723,80 @@ mod tests {
         cx.background_executor.advance_clock(Duration::from_secs(3));
         cx.run_until_parked();
         assert_eq!(tasks::load(&path).unwrap().items[1].phase, Phase::Failed);
+    }
+    #[test]
+    #[ignore = "requires a built rmuxctl and RMUX_TEST_SCHEDULE_CLIENT"]
+    fn agent_schedule_real_launcher_pty() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let client =
+            PathBuf::from(std::env::var_os("RMUX_TEST_SCHEDULE_CLIENT").unwrap()).canonicalize()?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let bin = root.join("reviewed folder");
+        fs::create_dir(&bin)?;
+        for (provider, name) in ["codex", "claude"].into_iter().enumerate() {
+            let alias = bin.join(name);
+            let target = bin.join(format!("{name}-fixture"));
+            let other = root.join(name);
+            fs::write(&other, "#!/bin/sh\necho wrong > fallback\n")?;
+            fs::write(
+                &target,
+                r#"#!/bin/sh
+if [ "$1" = "--settings" ]; then
+    [ -d "$RMUX_CLAUDE_EVENTS" ] || exit 3
+    shift 2
+else
+    [ -d "$RMUX_CODEX_EVENTS" ] || exit 4
+fi
+printf '%s\n' "$0" "$@" > received
+"#,
+            )?;
+            for p in [&target, &other] {
+                fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
+            }
+            symlink(&target, &alias)?;
+            let args = scheduled_command(
+                &client,
+                provider,
+                "Review $(false)",
+                &alias,
+                &rmux_protocol::scheduled_identity(&alias.metadata()?),
+                "test-1",
+            )?;
+            let run = || -> Result<String> {
+                let s = Session::command_in_with_environment(
+                    &args,
+                    120,
+                    24,
+                    Some(root),
+                    4096,
+                    &[
+                        ("PATH".into(), root.as_os_str().to_owned()),
+                        ("RMUX_CLAUDE_INTEGRATION".into(), "1".into()),
+                        ("RMUX_CODEX_INTEGRATION".into(), "1".into()),
+                    ],
+                )?;
+                for _ in 0..500 {
+                    if s.process_exited() && s.shutdown_handle().is_output_drained() {
+                        return Ok(s.frame()?.text());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                anyhow::bail!("Provider fixture timed out")
+            };
+            let log = run()?;
+            assert_eq!(
+                fs::read_to_string(root.join("received")).unwrap_or_default(),
+                format!("{}\n--model\ntest-1\nReview $(false)\n", alias.display()),
+                "{log}"
+            );
+            fs::remove_file(root.join("received"))?;
+            fs::remove_file(&alias)?;
+            symlink(&other, &alias)?;
+            let msg = run()?;
+            assert!(msg.contains("Scheduled provider changed"), "{msg}");
+            assert!(!root.join("fallback").exists());
+        }
+        Ok(())
     }
 }

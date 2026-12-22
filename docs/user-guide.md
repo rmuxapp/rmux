@@ -879,6 +879,13 @@ the approved set still require manual launch or fresh approval.
 
 #### Inspect files before approving
 
+**Provider** shows the exact executable path rmux will use. If it points
+through a symbolic link, **Resolves to** shows the target. The launcher
+checks the file identity again just before starting. If the file has
+changed or disappeared, review the launch again. rmux won't search
+`PATH` for a replacement. If the target is a version manager such as
+mise, its choice of downstream executable can still vary by directory.
+
 In either launch review, press **I** outside a model field for **Checked
 files**. Use **←** and **→** to page through paths. **Esc** returns to
 review. **Enter** cannot approve anything while the file list is open.

@@ -116,6 +116,12 @@ impl Review {
             body = body.child(
                 card.child(div().text_sm().child(spec.task.clone()))
                     .child(muted(format!("Provider · {}", runtime.program.display())))
+                    .when(runtime.resolved != runtime.program, |d| {
+                        d.child(muted(format!(
+                            "Resolves to · {}",
+                            runtime.resolved.display()
+                        )))
+                    })
                     .child(
                         field(t, i, "Model ID · Leave blank for provider default")
                             .relative()

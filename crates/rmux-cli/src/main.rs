@@ -149,6 +149,10 @@ fn local_help(args: &[OsString]) -> Result<Option<String>, String> {
 
 fn run() -> Result<i32, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(unix)]
+    if args.first().is_some_and(|arg| arg == rmux_protocol::SCHEDULED_LAUNCH) {
+        return agent_hooks::scheduled(&args[1..]);
+    }
     if args.len()==1 && args[0]=="codex-usage" { return usage::run(false); }
     if args.len()==1 && args[0]=="claude-usage" { return usage::run(true); }
     if args.first().is_some_and(|arg| arg == "codex-hook") { return agent_hooks::hook(Provider::Codex); }

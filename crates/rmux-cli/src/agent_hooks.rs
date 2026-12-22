@@ -501,10 +501,76 @@ impl Drop for InterruptGuard {
 }
 
 pub fn launch(provider: Provider, args: &[OsString]) -> Result<i32, String> {
+    launch_at(provider, args, Path::new(provider.names().0), None)
+}
+
+#[cfg(unix)]
+pub fn scheduled(args: &[OsString]) -> Result<i32, String> {
+    let [name, path, expected, rest @ ..] = args else {
+        return Err("Missing scheduled provider details.".into());
+    };
+    let provider = match name.to_str() {
+        Some("codex") => Provider::Codex,
+        Some("claude") => Provider::Claude,
+        _ => return Err("Unknown scheduled provider.".into()),
+    };
+    let path = Path::new(path);
+    if !path.is_absolute() || path.file_name() != Some(name.as_os_str()) {
+        return Err("Invalid scheduled provider path.".into());
+    }
+    let prompt = match rest {
+        [prompt] => prompt,
+        [flag, model, prompt]
+            if flag == "--model"
+                && model
+                    .to_str()
+                    .is_some_and(rmux_protocol::valid_scheduled_model) =>
+        {
+            prompt
+        }
+        _ => return Err("Invalid scheduled provider arguments.".into()),
+    };
+    if !prompt.to_str().is_some_and(|s| {
+        !s.trim().is_empty() && !s.trim_start().starts_with('-') && s.len() <= 8192
+    }) {
+        return Err("Invalid scheduled prompt.".into());
+    }
+    launch_at(provider, rest, path, Some(expected))
+}
+
+fn launch_at(
+    provider: Provider,
+    args: &[OsString],
+    program: &Path,
+    expected: Option<&OsString>,
+) -> Result<i32, String> {
     let (id, _, channel) = provider.names();
-    let mut command = std::process::Command::new(id);
+    let verify = || -> Result<(), String> {
+        #[cfg(unix)]
+        if let Some(expected) = expected {
+            use std::os::unix::fs::PermissionsExt;
+            if !program.metadata().is_ok_and(|file| {
+                file.is_file()
+                    && file.permissions().mode() & 0o111 != 0
+                    && expected
+                        .to_str()
+                        .is_some_and(|s| s == rmux_protocol::scheduled_identity(&file))
+            }) {
+                return Err(
+                    "Scheduled provider changed or disappeared. Review the launch again.".into(),
+                );
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = expected;
+        Ok(())
+    };
+    // Keep the reviewed alias for providers installed through named shims.
+    // Absolute scheduled paths never fall back to another PATH entry.
+    let mut command = std::process::Command::new(program);
     command.env_remove(channel);
     if !provider.enabled(args) {
+        verify()?;
         command.args(args);
         #[cfg(unix)]
         {
@@ -545,6 +611,7 @@ pub fn launch(provider: Provider, args: &[OsString]) -> Result<i32, String> {
     }
     #[cfg(any(unix, windows))]
     let _interrupts = InterruptGuard::new()?;
+    verify()?;
     let mut child = command
         .args(args)
         .env(channel, directory.path())

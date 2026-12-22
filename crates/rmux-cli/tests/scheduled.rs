@@ -1,0 +1,93 @@
+#![cfg(unix)]
+use rmux_protocol::{SCHEDULED_LAUNCH, scheduled_identity};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    process::Command,
+};
+
+fn executable(path: &Path, text: &str) {
+    fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn scheduled_provider_uses_reviewed_alias_and_never_falls_back() {
+    for provider in ["codex", "claude"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let reviewed = root.join("reviewed folder");
+        fs::create_dir(&reviewed).unwrap();
+        let alias = reviewed.join(provider);
+        let target = reviewed.join("provider binary");
+        executable(&target, r#"printf '%s\n' "$0" "$@""#);
+        symlink(&target, &alias).unwrap();
+        let id = scheduled_identity(&alias.metadata().unwrap());
+        executable(&root.join(provider), "echo unexpected > fallback");
+        let invoke = || {
+            Command::new(env!("CARGO_BIN_EXE_rmuxctl"))
+                .env_clear()
+                .env("PATH", root)
+                .current_dir(root)
+                .args([SCHEDULED_LAUNCH, provider])
+                .arg(&alias)
+                .arg(&id)
+                .args(["--model", "test-1", "Review $(false) and 'quotes'"])
+                .output()
+                .unwrap()
+        };
+        let ok = invoke();
+        assert!(ok.status.success(), "{ok:?}");
+        assert_eq!(
+            String::from_utf8(ok.stdout).unwrap(),
+            format!(
+                "{}\n--model\ntest-1\nReview $(false) and 'quotes'\n",
+                alias.display()
+            )
+        );
+        let reject = || {
+            let out = invoke();
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("changed"));
+            assert!(!root.join("fallback").exists());
+        };
+        fs::remove_file(&alias).unwrap();
+        reject();
+        symlink(root.join(provider), &alias).unwrap();
+        reject();
+        fs::remove_file(&alias).unwrap();
+        symlink(&target, &alias).unwrap();
+        executable(&target, "echo changed > fallback");
+        reject();
+    }
+}
+
+#[test]
+fn scheduled_provider_rejects_unreviewed_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("codex");
+    executable(&path, "echo unexpected > fallback");
+    let id = scheduled_identity(&path.metadata().unwrap());
+    for args in [
+        vec![],
+        vec!["--help"],
+        vec![" --version"],
+        vec!["--settings", "x", "prompt"],
+        vec!["--model", "--help", "prompt"],
+        vec!["--model", "", "prompt"],
+        vec!["a", "b"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_rmuxctl"))
+            .env_clear()
+            .current_dir(dir.path())
+            .args([SCHEDULED_LAUNCH, "codex"])
+            .arg(&path)
+            .arg(&id)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(!dir.path().join("fallback").exists());
+    }
+}

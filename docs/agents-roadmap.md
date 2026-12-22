@@ -425,3 +425,21 @@ after layout and ancestor scan changes. Offscreen GPUI at 1280 × 880
 and 720 × 740 used synthetic host paths and a temporary Git commit.
 External tool behavior, live providers, server or OS-managed policy
 and concurrent edits after the last check remain outside this evidence.
+
+### Scheduled provider selection
+
+Single-task and workflow reviews show the provider path and its resolved
+target when different. A versioned desktop-to-rmuxctl command carries
+the absolute path and Unix file identity. Both hook-enabled launches
+and direct execution recheck metadata before starting the reviewed
+alias. Neither searches PATH again for the provider.
+
+58 CLI and protocol tests and 26 schedule tests passed on macOS. The
+desktop PTY test ran the built rmuxctl with stand-ins for Codex and Claude,
+verified literal prompt and model arguments and hook directories, and
+rejected a retargeted link. CLI tests also covered deleted and modified
+executables, invalid arguments and decoys on PATH. Both provider hook
+integration scripts passed. Offscreen GPUI renders at 1280 × 880 dark and
+720 × 740 light used example paths. Live accounts, programs selected by
+shims and replacement between the final check and execution remain
+outside this verification.

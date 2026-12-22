@@ -85,3 +85,26 @@ pub fn valid_usage(packet: &UsagePacket) -> bool {
             _ => false,
         }
 }
+
+/// Private desktop-to-rmuxctl argv protocol. An older launcher must reject
+/// this verb instead of passing an unrecognized option to the provider.
+pub const SCHEDULED_LAUNCH: &str = "__scheduled-v1";
+
+/// A short-lived comparison of file metadata across the PTY handoff.
+/// This is neither a credential nor a substitute for reviewing file contents.
+#[cfg(unix)]
+pub fn scheduled_identity(file: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!(
+        "{}:{}:{}:{}:{}:{}:{}:{}",
+        file.dev(), file.ino(), file.mode(), file.size(),
+        file.ctime(), file.ctime_nsec(), file.mtime(), file.mtime_nsec()
+    )
+}
+
+pub fn valid_scheduled_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 128
+        && !model.starts_with('-')
+        && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+}
