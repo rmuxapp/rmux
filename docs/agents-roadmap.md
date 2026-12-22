@@ -23,6 +23,7 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 - [ ] Context window and session health indicators with freshness.
 - [ ] Configurable stalled session alerts with snooze and deduplication.
 - [ ] Project-scoped memory with visible sharing controls and deletion.
+- [ ] Work summary with optional local AI handoff, explicit sharing controls and accurate Git and task counts.
 - [ ] GitHub issues, pull requests and CI with repository identity and permission checks.
 
 ## Remote supervision
@@ -38,6 +39,12 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 Use the mise tasks for focused coverage. Check real desktop layouts at narrow and wide widths and exercise keyboard-only operation. Test local functionality offline. Validate remote boundaries, disconnects and revocation before enabling remote features. Native Windows runtime validation remains deferred. Publication is a separate decision.
 
 ### Current evidence
+
+Summary has headless coverage for shared worktrees, task dependencies, excluded
+text, narrow and wide layouts, confirmation cancellation, privacy mode and
+loopback HTTP responses. Offscreen renders use test data. Live model and native
+window checks remain open. The Claude PTY fixture also checks status reporting
+after changing directories and launching directly in interactive zsh and bash.
 
 - Review is available through Agents → Worktrees → Compare changes. The local
   implementation includes directory-grouped paths, paged diffs, lexical

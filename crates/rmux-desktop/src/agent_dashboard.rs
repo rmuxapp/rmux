@@ -1,4 +1,6 @@
 //! The overview never sends input to a reporting terminal.
+#[path = "agent_summary.rs"]
+mod summary;
 #[path = "agent_feed.rs"]
 pub(crate) mod feed;
 #[path = "agent_git.rs"]
@@ -72,6 +74,7 @@ impl Card {
 pub(super) struct Dashboard {
     tools: tools::Tools,
     feed: feed::Panel,
+    summary: Option<summary::Panel>,
     cards: Vec<Card>,
     selected: Option<EntityId>,
     stale: bool,
@@ -115,6 +118,7 @@ impl Dashboard {
         self.choose_first();
     }
     fn toggle_scope(&mut self) {
+        self.summary = None;
         self.local = !self.local;
         self.choose_first();
     }
@@ -192,6 +196,7 @@ impl WorkspaceWindow {
         self.dashboard = Some(Dashboard {
             tools: tools::Tools::default(),
             feed: feed::Panel::default(),
+            summary: None,
             cards: Vec::new(),
             selected: None,
             stale: false,
@@ -374,6 +379,12 @@ impl WorkspaceWindow {
 
     fn dashboard_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if !key.modifiers.modified() && self.summary_key(&key.key, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.dashboard.as_ref().is_some_and(|b| b.summary.is_some()) { return; }
         if !key.modifiers.modified() && self.activity_key(&key.key, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -570,6 +581,7 @@ impl WorkspaceWindow {
         let prefs = cx.global::<Preferences>();
         let previews = prefs.agents_previews && !prefs.agents_privacy;
         let completed = prefs.agents_completed;
+        self.dashboard.as_mut().unwrap().clear_private_summary(cx);
         self.dashboard.as_mut().unwrap().tools.forget_memory(cx);
         let dialog = self.dashboard.as_ref().unwrap().tools.dialog();
         let overlay = dialog.then(|| self.agent_tool_view(window, cx));
@@ -588,7 +600,7 @@ impl WorkspaceWindow {
         }
         let width =
             f32::from(window.viewport_size().width) - if self.sidebar { sidebar_width } else { 0. };
-        let grid_width = board.feed.width(width);
+        let grid_width = board.summary_width(width);
         board.columns = if grid_width < 640. {
             1
         } else if grid_width < 1120. {
@@ -659,6 +671,7 @@ impl WorkspaceWindow {
                         if e.standard_click()
                             && let Some(board) = this.dashboard.as_mut()
                         {
+                            board.summary = None;
                             board.set_filter(filter);
                             board.focus.focus(w);
                             cx.notify();
@@ -668,7 +681,11 @@ impl WorkspaceWindow {
                     .child(crate::keycap::cap((index + 1).to_string())),
             );
         }
-        filters = filters.child(feed::toggle(board, cx).ml_auto());
+        if crate::agent_tasks::path(cx).is_some() {
+            filters = filters.child(summary::toggle(board, cx).ml_auto()).child(feed::toggle(board, cx).ml_2());
+        } else {
+            filters = filters.child(feed::toggle(board, cx).ml_auto());
+        }
         let mut grid = div()
             .id("agent-grid")
             .flex_1()
@@ -1027,7 +1044,7 @@ impl WorkspaceWindow {
                 d.child(div().px_3().pb_2().child(tools::actions(board, width, cx)))
             })
             .child(filters)
-            .child(feed::body(board, width, grid, cx))
+            .child(summary::body(board, width, grid, cx))
             .child(
                 div()
                     .px_3()
@@ -1042,7 +1059,9 @@ impl WorkspaceWindow {
                     .border_t_1()
                     .border_color(color::border())
                     .child(
-                        crate::keycap::guide(if board.feed.open() {
+                        crate::keycap::guide(if board.summary.is_some() {
+                            &[("↑↓", "Scroll"), ("A", "AI handoff"), ("R", "Refresh"), ("Esc", "Back")]
+                        } else if board.feed.open() {
                             &[
                                 ("↑↓", "Activity"),
                                 ("Enter", "Open terminal"),

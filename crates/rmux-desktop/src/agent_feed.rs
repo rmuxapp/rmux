@@ -152,6 +152,7 @@ impl WorkspaceWindow {
         if board.tools.dialog() {
             return;
         }
+        board.summary = None;
         board.feed = Panel {
             open: !board.feed.open,
             ..Panel::default()

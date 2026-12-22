@@ -560,6 +560,31 @@ Agents or enabling privacy mode. The running provider keeps its own
 launch settings, including Claude's status line. Start a new launch to
 enable collection again.
 
+### Summarize work in Agents
+
+Press **S** in Agents to open or close **Summary**. Press **R** to refresh
+the snapshot or **W** to switch between this window and all windows. The
+snapshot includes all live reports in that scope, even when a status filter
+hides some cards. Privacy mode hides Summary.
+
+- **Agent reports** shows counts and up to four completed task labels.
+- **Changes since HEAD** checks up to 16 local directories and counts shared
+  Git worktrees once. File counts include untracked files. Line totals exclude
+  binary and untracked files. These changes can include edits by anyone.
+- **Task board** covers the entire profile. Ready tasks still need a manual
+  launch. Waiting tasks have unmet dependencies.
+
+For an optional **AI handoff**, press **A** and enter a model name for a
+trusted local server supporting POST `/v1/chat/completions`. Use **Tab** to
+switch fields and **Enter** to finish editing. The default address is
+`127.0.0.1:11434`. Press **P** to include the displayed relative filenames
+for this request. Review the destination and choose **Generate** to send.
+
+By default the request shares counts only. rmux excludes task labels, prompts,
+terminal output and diffs. The local server may retain or forward requests.
+Check the draft against the snapshot. Closing the pane stops waiting for
+a reply but cannot recall data already sent.
+
 ### Follow agent activity
 
 Click **Activity** on the dashboard, in Inbox, History, Worktrees or Review.
@@ -791,7 +816,9 @@ replace those groups with freshly generated entries and review them again.
 
 ## Claude Code status and notifications
 
-In a new local shell, launch `claude` normally. rmux's shell integration adds
+In a new local rmux shell, change into your project and run `claude`.
+With Agents enabled, the session appears on the dashboard when it reports
+status, even if you skipped **New agent**. rmux's shell integration adds
 session-local Claude hooks that show **Claude · Working**, **Approval**, **Done**,
 or **Error** in the tab and workspace sidebar. Completion and approval requests
 also appear in rmux's notification history. Idle sessions remain labeled Claude.

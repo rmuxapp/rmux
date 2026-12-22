@@ -435,6 +435,7 @@ impl Root {
         let b = self.dashboard.as_mut().unwrap();
         b.focus.focus(w);
         let t = &mut b.tools;
+        b.summary = None;
         b.feed = feed::Panel::default();
         t.tasks = task_view::Tasks::default();
         t.memory = Default::default();

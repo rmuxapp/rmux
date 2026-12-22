@@ -178,7 +178,7 @@ pub(super) struct Changes {
     pub removed: usize,
 }
 
-fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, Changes)> {
+pub(super) fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, Changes)> {
     let mut files = BTreeSet::new();
     let (mut add, mut del) = (0usize, 0usize);
     let output = git(
@@ -217,6 +217,12 @@ fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, Changes)> {
     };
     Ok((files, label))
 }
+pub(super) fn worktree_root(dir: &Path) -> Result<PathBuf> {
+    ensure!(dir.is_absolute(), "Select a local project folder.");
+    let root = git(dir, &["rev-parse", "--show-toplevel"])?;
+    Ok(Path::new(root.trim_end_matches(['\r', '\n'])).canonicalize()?)
+}
+
 pub(super) fn stats(path: &Path) -> Result<Changes> {
     Ok(changes(path, "HEAD")?.1)
 }
@@ -224,8 +230,7 @@ pub(super) fn stats(path: &Path) -> Result<Changes> {
 // Git typically reports physical paths, even when the user opened a
 // symlink. Resolve these off the UI thread, and never silently select main.
 pub(super) fn selected_worktree(dir: &Path, trees: &[Tree]) -> Result<usize> {
-    let root = git(dir, &["rev-parse", "--show-toplevel"])?;
-    let root = Path::new(root.trim_end_matches(['\r', '\n'])).canonicalize()?;
+    let root = worktree_root(dir)?;
     trees
         .iter()
         .position(|tree| tree.path == root || tree.path.canonicalize().as_ref().ok() == Some(&root))
