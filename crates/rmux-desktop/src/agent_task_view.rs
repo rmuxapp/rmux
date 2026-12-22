@@ -1,0 +1,572 @@
+//! Manually dispatched tasks. Editing a saved assignment never starts a process.
+use super::*;
+use crate::agent_tasks::{self as tasks, Action, Board, Change, Item, Phase, Spec};
+
+#[derive(Default)]
+pub(super) struct Tasks {
+    pub source: Option<PathBuf>,
+    pub launch: Option<Item>,
+    pub drafting: bool,
+    board: Board,
+    selected: usize,
+    dependency: Option<usize>,
+    scroll: ScrollHandle,
+}
+
+impl Tools {
+    pub(super) fn spec(&self, cx: &App) -> Spec {
+        Spec {
+            workspace: self.value(4, cx),
+            directory: self.repo(cx),
+            provider: self.provider,
+            task: self.value(3, cx),
+            isolated: self.isolated,
+            base: self.value(1, cx),
+            branch: self.value(2, cx),
+            split: self.split,
+        }
+    }
+}
+impl Root {
+    pub(super) fn task_request(&mut self, change: Option<Change>, w: &mut Window, cx: &mut Cx) {
+        let Some(path) = tasks::path(cx) else { return };
+        let t = self.tool();
+        if t.busy
+            || (change.is_some()
+                && t.tasks.source.as_ref() != Some(&path)
+                && t.page != Page::Launch)
+        {
+            return;
+        }
+        let adding = matches!(change, Some(Change::Add(_)));
+        let selected = t.tasks.board.items.get(t.tasks.selected).map(|x| x.id);
+        t.busy = true;
+        t.message.clear();
+        let focus = self.dashboard.as_ref().unwrap().focus.clone();
+        let file = path.clone();
+        let job = cx.background_executor().spawn(async move {
+            match change {
+                Some(change) => tasks::change(&file, change),
+                None => tasks::load(&file),
+            }
+        });
+        cx.spawn_in(w, async move |root, cx| {
+            let result = job.await;
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    let Some(b) = &mut r.dashboard else { return };
+                    if b.focus != focus {
+                        return;
+                    }
+                    let t = &mut b.tools;
+                    t.busy = false;
+                    if tasks::path(cx).as_ref() != Some(&path) {
+                        t.tasks = Tasks::default();
+                        cx.notify();
+                        return;
+                    }
+                    match result {
+                        Ok(board) => {
+                            if adding {
+                                t.page = Page::Tasks;
+                                t.fields.clear();
+                                t._scan = None;
+                                b.focus.focus(w);
+                            }
+                            let pos = if adding {
+                                board.items.len().saturating_sub(1)
+                            } else {
+                                board
+                                    .items
+                                    .iter()
+                                    .position(|x| Some(x.id) == selected)
+                                    .unwrap_or_default()
+                            };
+                            t.tasks = Tasks {
+                                source: Some(path),
+                                board,
+                                selected: pos,
+                                ..Default::default()
+                            };
+                            t.tasks.scroll.scroll_to_item(pos);
+                        }
+                        Err(e) => t.message = format!("{e:#}"),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    pub(super) fn save_task(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(path) = tasks::path(cx) else { return };
+        let spec = self.tool().spec(cx);
+        if let Err(e) = spec.check() {
+            self.tool().message = e.to_string();
+            return;
+        }
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let answer=w.prompt(PromptLevel::Warning,"Save this task locally?",Some("The full prompt, folder, provider and launch settings will be stored in plain text on this device. Review it for secrets. Nothing runs until you launch it."),&["Cancel","Save task"],cx);
+        let focus = self.dashboard.as_ref().unwrap().focus.clone();
+        cx.spawn_in(w, async move |root, cx| {
+            let ok = matches!(answer.await, Ok(1));
+            drop(permit);
+            if !ok {
+                return;
+            }
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    if tasks::path(cx) == Some(path)
+                        && r.dashboard.as_ref().is_some_and(|b| {
+                            b.focus == focus
+                                && b.tools.page == Page::Launch
+                                && b.tools.spec(cx) == spec
+                        })
+                    {
+                        r.task_request(Some(Change::Add(spec)), w, cx);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+    fn task_edit(&mut self, item: Item, action: Action, w: &mut Window, cx: &mut Cx) {
+        let Some(path) = tasks::path(cx) else { return };
+        let info = match action {
+            Action::Cancel => Some((
+                "Cancel task",
+                "Cancels tracking on the board. Any running agent and worktree remain open. Close the terminal separately to stop its process.",
+            )),
+            Action::Delete => Some((
+                "Delete task",
+                "Permanently removes this task and prompt from the board. Worktrees and history stay intact.",
+            )),
+            Action::Approve => Some((
+                "Approve",
+                "Marks this work done and makes dependent tasks eligible for manual launch.",
+            )),
+            Action::Fail => Some((
+                "Mark failed",
+                "Keeps the original terminal and files. Close that terminal before retrying.",
+            )),
+            _ => None,
+        };
+        let change = Change::Edit(item.clone(), action);
+        let Some((verb, detail)) = info else {
+            self.task_request(Some(change), w, cx);
+            return;
+        };
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let title = format!("{verb} · #{} {}?", item.id, item.spec.workspace);
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(detail),
+            &["Back", verb],
+            cx,
+        );
+        let focus = self.dashboard.as_ref().unwrap().focus.clone();
+        cx.spawn_in(w, async move |root, cx| {
+            let ok = matches!(answer.await, Ok(1));
+            drop(permit);
+            if ok {
+                let _ = cx.update(|w, cx| {
+                    root.update(cx, |r, cx| {
+                        if tasks::path(cx) == Some(path)
+                            && r.dashboard
+                                .as_ref()
+                                .is_some_and(|b| b.focus == focus && b.tools.page == Page::Tasks)
+                        {
+                            r.task_request(Some(change), w, cx);
+                        }
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn task_key(&mut self, key: &str, w: &mut Window, cx: &mut Cx) -> bool {
+        let Some(path) = tasks::path(cx) else {
+            return false;
+        };
+        let t = self.tool();
+        if t.busy {
+            return false;
+        }
+        if key == "r" {
+            self.task_request(None, w, cx);
+            return true;
+        }
+        if key == "n" {
+            self.show_agent_tools("n", None, w, cx);
+            self.tool().tasks.drafting = true;
+            self.tool().tasks.source = Some(path);
+            return true;
+        }
+        let state = &mut t.tasks;
+        if state.source.as_ref() != Some(&path) {
+            return false;
+        }
+        let Some(item) = state.board.items.get(state.selected).cloned() else {
+            return false;
+        };
+        if let Some(pos) = state.dependency {
+            let others = state
+                .board
+                .items
+                .iter()
+                .filter(|x| x.id != item.id)
+                .collect::<Vec<_>>();
+            match key {
+                "escape" | "d" => state.dependency = None,
+                "up" => state.dependency = Some(pos.saturating_sub(1)),
+                "down" => state.dependency = Some((pos + 1).min(others.len().saturating_sub(1))),
+                "enter" if pos < others.len() => {
+                    let id = others[pos].id;
+                    self.task_edit(item, Action::Toggle(id), w, cx);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        use Phase::*;
+        match key {
+            "up" | "down" => {
+                state.selected = if key == "up" {
+                    state.selected.saturating_sub(1)
+                } else {
+                    (state.selected + 1).min(state.board.items.len() - 1)
+                };
+                state.scroll.scroll_to_item(state.selected);
+            }
+            "d" if item.phase == Queued && state.board.items.len() > 1 => {
+                state.dependency = Some(0)
+            }
+            "enter" if state.board.ready(&item) => {
+                let spec = &item.spec;
+                self.show_agent_tools("n", Some(spec.directory.clone()), w, cx);
+                let t = self.tool();
+                t.provider = spec.provider;
+                t.split = spec.split;
+                t.isolated = spec.isolated;
+                for (i, value) in [
+                    (1, &spec.base),
+                    (2, &spec.branch),
+                    (3, &spec.task),
+                    (4, &spec.workspace),
+                ] {
+                    t.fields[i].update(cx, |f, cx| f.replace_draft(value, cx));
+                }
+                t.tasks.source = Some(path);
+                t.tasks.launch = Some(item);
+            }
+            "enter" if item.phase == Running => self.task_edit(item, Action::Submit, w, cx),
+            "enter" if item.phase == Review => self.task_edit(item, Action::Approve, w, cx),
+            "enter" if matches!(item.phase, Cancelled | Failed) => {
+                self.task_edit(item, Action::Retry, w, cx)
+            }
+            "x" if matches!(item.phase, Queued | Running | Review) => {
+                self.task_edit(item, Action::Cancel, w, cx)
+            }
+            "m" if matches!(item.phase, Running | Review) => {
+                self.task_edit(item, Action::Fail, w, cx)
+            }
+            "delete" | "backspace" if matches!(item.phase, Done | Cancelled | Failed) => {
+                self.task_edit(item, Action::Delete, w, cx)
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
+    let mut body = div().flex().flex_col().gap_3();
+    let Some(path) = tasks::path(cx) else {
+        return body.child(muted(
+            "The local board requires saved Agents settings and privacy mode off.",
+        ));
+    };
+    let s = &t.tasks;
+    let action = |id: &'static str, label: &'static str, key: &'static str| {
+        button(id, label, false, cx, move |r, w, cx| {
+            r.task_key(key, w, cx);
+        })
+    };
+    body = body.child(
+        row()
+            .child(primary(action("task-new", "+ New task", "n")))
+            .child(action("task-refresh", "Refresh", "r"))
+            .child(muted("Local only · Launch each task manually")),
+    );
+    if s.source.as_ref() != Some(&path) {
+        return body;
+    }
+    let Some(item) = s.board.items.get(s.selected) else {
+        return body.child(panel().child(title("Plan your next task")).child(muted("Choose New task, write a prompt and select Save task. Review saved tasks here before launching.")));
+    };
+    use Phase::*;
+    let phase = |x: &Item| match x.phase {
+        Queued if !s.board.ready(x) => ("Waiting", color::warning()),
+        Queued => ("Ready", color::accent()),
+        Running => ("Dispatched", color::accent()),
+        Review => ("Review", color::warning()),
+        Done => ("Done", color::success()),
+        Failed => ("Failed", color::warning()),
+        Cancelled => ("Cancelled", color::muted()),
+    };
+    let mut list = div()
+        .id("task-list")
+        .track_scroll(&s.scroll)
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .max_h(px(if width < 670. { 180. } else { 480. }))
+        .when(width >= 670., |d| d.w(px(260.)).flex_shrink_0());
+    for (i, x) in s.board.items.iter().enumerate() {
+        let (label, tint) = phase(x);
+        list = list.child(
+            button(("task-item", i), "", i == s.selected, cx, move |r, _, _| {
+                let t = r.tool();
+                t.tasks.selected = i;
+                t.tasks.dependency = None;
+                t.message.clear();
+            })
+            .flex_col()
+            .items_start()
+            .flex_shrink_0()
+            .p_3()
+            .child(
+                row()
+                    .child(badge(label, tint))
+                    .child(muted(format!("#{}", x.id))),
+            )
+            .child(title(x.spec.workspace.clone()).text_base().line_clamp(1))
+            .child(muted(x.spec.task.clone()).line_clamp(2).overflow_hidden()),
+        );
+    }
+    let spec = &item.spec;
+    let (label, tint) = phase(item);
+    let mut detail = panel()
+        .flex_1()
+        .child(row().child(badge(label, tint)).child(muted(format!(
+            "#{} · {} · Attempts {}",
+            item.id,
+            if spec.provider == 0 {
+                "Codex"
+            } else {
+                "Claude Code"
+            },
+            item.attempts
+        ))))
+        .child(title(spec.workspace.clone()))
+        .child(muted(spec.directory.display().to_string()))
+        .when(spec.isolated, |d| {
+            d.child(muted(format!("Worktree · {} → {}", spec.base, spec.branch)))
+        })
+        .child(
+            div()
+                .text_sm()
+                .text_color(color::foreground())
+                .child(spec.task.clone()),
+        );
+    for id in &item.requires {
+        if let Some(x) = s.board.get(*id) {
+            detail = detail.child(muted(format!(
+                "Requires #{} · {} · {}",
+                id,
+                x.spec.workspace,
+                phase(x).0
+            )));
+        }
+    }
+    if let Some(pos) = s.dependency {
+        let others = s
+            .board
+            .items
+            .iter()
+            .filter(|x| x.id != item.id)
+            .collect::<Vec<_>>();
+        if let Some(dep) = others.get(pos) {
+            detail = detail
+                .child(title("Choose prerequisite"))
+                .child(muted(format!(
+                    "{} of {} · #{} {}",
+                    pos + 1,
+                    others.len(),
+                    dep.id,
+                    dep.spec.workspace
+                )))
+                .child(muted(dep.spec.task.clone()).line_clamp(2))
+                .child(
+                    row()
+                        .child(action("prev-dep", "↑", "up"))
+                        .child(action("next-dep", "↓", "down"))
+                        .child(action(
+                            "toggle-dep",
+                            if item.requires.contains(&dep.id) {
+                                "Remove"
+                            } else {
+                                "Require"
+                            },
+                            "enter",
+                        ))
+                        .child(action("back-dep", "Back", "d")),
+                );
+        }
+    } else {
+        let mut buttons = row();
+        let primary_label = match item.phase {
+            Queued if s.board.ready(item) => Some("Review launch"),
+            Running => Some("Send to review"),
+            Review => Some("Approve"),
+            Cancelled | Failed => Some("Requeue"),
+            _ => None,
+        };
+        if let Some(text) = primary_label {
+            buttons = buttons.child(primary(action("task-act", text, "enter")));
+        }
+        if item.phase == Queued && s.board.items.len() > 1 {
+            buttons = buttons.child(action("task-deps", "Dependencies", "d"));
+        }
+        if matches!(item.phase, Running | Review) {
+            buttons = buttons.child(action("task-fail", "Mark failed", "m"));
+        }
+        if matches!(item.phase, Queued | Running | Review) {
+            buttons = buttons.child(action("task-cancel", "Cancel task", "x"));
+        } else {
+            buttons = buttons.child(action("task-delete", "Delete", "delete"));
+        }
+        detail = detail.child(buttons);
+    }
+    body.child(
+        div()
+            .flex()
+            .gap_3()
+            .when(width < 670., |d| d.flex_col())
+            .child(list)
+            .child(detail),
+    )
+}
+
+#[cfg(all(test, unix, feature = "ui-tests"))]
+mod tests {
+    use super::{Duration, Page, Phase, Preferences, client_command, tasks};
+    use crate::{
+        preferences::AppearanceBaseline,
+        window_view::agent_ui_tests::{setup, workspace},
+    };
+    #[gpui::test]
+    fn agent_tasks_save_review_and_launch(cx: &mut gpui::TestAppContext) {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let path = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs.clone()));
+            tasks::path(cx).unwrap()
+        });
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            let t = r.tool();
+            assert!(t.page == Page::Tasks);
+            assert!(
+                !t.busy && t.tasks.source.as_ref() == Some(&path),
+                "{}",
+                t.message
+            );
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "n");
+        let task = "Check quotes: 'literal' and $(false)";
+        h.update(cx, |r, w, cx| {
+            let t = r.tool();
+            assert!(t.page == Page::Launch);
+            for (i, text) in [(0, dir.path().to_str().unwrap()), (3, task), (4, "Orders")] {
+                t.fields[i].update(cx, |f, cx| f.replace_draft(text, cx));
+            }
+            r.save_task(w, cx);
+        })
+        .unwrap();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!path.exists());
+        h.update(cx, |r, w, cx| r.save_task(w, cx)).unwrap();
+        cx.simulate_prompt_answer("Save task");
+        cx.run_until_parked();
+        assert_eq!(tasks::load(&path).unwrap().items[0].phase, Phase::Queued);
+        cx.simulate_keystrokes(h.into(), "enter");
+        let client = dir.path().join("client");
+        fs::write(
+            &client,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > received\nexec /bin/cat\n",
+        )
+        .unwrap();
+        fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
+        h.update(cx, |r, w, cx| {
+            assert_eq!(r.workspace_state.entries.len(), 2);
+            assert_eq!(r.tool().spec(cx).task, task);
+            r.launch_with(w, cx, None, move |provider, task| {
+                client_command(client, provider, task)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..100 {
+            if fs::read_to_string(dir.path().join("received")).ok()
+                == Some(format!("codex\n{task}\n"))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("received")).unwrap(),
+            format!("codex\n{task}\n")
+        );
+        let b = tasks::load(&path).unwrap();
+        assert_eq!(b.items[0].phase, Phase::Running);
+        assert_eq!(b.items[0].attempts, 1);
+        h.update(cx, |r, _, cx| {
+            let terminal =
+                crate::window_view::agent_ui_tests::pane(r, r.workspace_state.active, cx);
+            terminal
+                .read(cx)
+                .session
+                .input(b"\x1b]7501;state=done:id=rmux-codex:app=Codex\x07\n")
+                .unwrap();
+        })
+        .unwrap();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if tasks::load(&path).unwrap().items[0].phase == Phase::Review {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(tasks::load(&path).unwrap().items[0].phase, Phase::Review);
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "enter");
+        cx.simulate_prompt_answer("Approve");
+        cx.run_until_parked();
+        assert_eq!(tasks::load(&path).unwrap().items[0].phase, Phase::Done);
+        cx.update(|cx| {
+            prefs.agents_privacy = true;
+            cx.set_global(prefs);
+            assert!(tasks::path(cx).is_none());
+        });
+    }
+}

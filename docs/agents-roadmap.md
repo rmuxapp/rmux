@@ -82,3 +82,17 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   and resuming in a fresh workspace with the exact ID and no task argument.
   This fixture uses a local test client. Real provider retention and
   resume behavior, accessibility and native layout still need verification.
+
+- The local task board under Agents supports explicit prompt storage,
+  prerequisites, review before launch, approval, cancellation and retry.
+  Tasks require manual dispatch. A per-attempt lock prevents requeueing
+  while the previous terminal runs. Matching Done and Error reports advance
+  only the original attempt. Cancellation stops tracking and leaves the
+  process untouched.
+- The combined headless run passed 88 tests across CLI, desktop and protocol.
+  A virtual board fixture exercised cancel and save, prompt argument fidelity,
+  launch through a fixture client, a PTY completion report, explicit approval
+  and privacy mode. Storage tests covered cycle rejection, approval gates,
+  duplicate claims, retries, stale writes, permissions and a corrupt file.
+  Further checks include concurrent app instances, interrupted launches,
+  layout and accessibility. Team dispatch and workflow templates remain open.

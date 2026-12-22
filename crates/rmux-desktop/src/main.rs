@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod app_menu;
 mod agent_history;
 mod agent_resume;
+mod agent_tasks;
 mod native_quit;
 mod updater;
 mod attention;
@@ -677,6 +678,7 @@ struct TerminalView {
     agent_capture: Option<agent_resume::Capture>,
     agent_history: agent_history::Session,
     agent_task: Option<String>,
+    task_run: Option<Arc<agent_tasks::Run>>,
     agent_review: bool,
     agent_started: std::time::Instant,
     agent_elapsed: Option<std::time::Duration>,
@@ -1137,6 +1139,7 @@ impl TerminalView {
                         if status_changed {
                             window_view::record_agent_activity(view,cx);
                             view.record_agent_history(cx);
+                            view.record_task_result(cx);
                         }
                         if directory_changed {
                             events::publish("surface.directory_changed", cx.entity_id(), None, cx);
@@ -1203,6 +1206,7 @@ impl TerminalView {
             agent_capture: None,
             agent_history: agent_history::Session::default(),
             agent_task: None,
+            task_run: None,
             agent_review: false,
             agent_started: std::time::Instant::now(),
             agent_elapsed: None,

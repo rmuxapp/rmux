@@ -394,6 +394,37 @@ and preserves your working copy. Refresh if the file or branch changed.
 For locked or detached worktrees, binary files, clipped lines and
 untracked files, use Git directly.
 
+### Plan work on the task board
+
+Open **Agents → Tasks** with **B**. Press **N** to draft a task. Choose
+a folder, agent, prompt and workspace. Optionally choose a new Git worktree
+and a shell split. **Save task** asks for confirmation and launches nothing.
+You can also save from the regular New agent dialog.
+
+Saving a task stores its full prompt and launch settings in plain text in
+`config.agents.tasks.json` beside your default settings. Keep secrets out of
+prompts. Each profile can have up to 128 tasks. Privacy mode hides the board
+and pauses task reporting. Disabling Agents leaves saved tasks on disk.
+
+Use **↑↓** to select a task. Press **D** to choose a prerequisite with the
+arrow keys and **Enter** to add or remove it. A waiting task becomes ready
+when all its prerequisites are approved. Cycles are rejected. Tasks always
+require a manual launch.
+
+| State | What to do |
+| --- | --- |
+| Ready | Press **Enter** to review the prompt and folder. **Launch task** saves any edits and starts the agent. |
+| Dispatched | Check the terminal. A completion report sends work to Review. If no report arrives, use **Send to review** or **Mark failed** manually. |
+| Review | Check the work and confirm **Approve** to mark it Done. Use **M** to mark it failed if it needs another attempt. |
+| Failed or Cancelled | Close the old terminal before using **Requeue**. Review the next attempt and choose a fresh branch if the previous worktree still exists. |
+| Done | Dependent tasks can proceed once their other prerequisites are satisfied. |
+
+**R** refreshes changes from other windows or provider reports. **X** cancels
+tracking after confirmation. Running processes and worktrees remain under
+your control. After a restart, check any task still marked Dispatched before
+changing its status. **Delete** removes a finished, failed or cancelled task
+after confirmation once its terminal has closed and no tasks depend on it.
+
 ### Follow agent activity
 
 Click **Activity** on the dashboard, in Inbox, History, Worktrees or Review.

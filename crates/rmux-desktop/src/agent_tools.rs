@@ -1,6 +1,9 @@
 //! Secondary views owned by Agents. Review writes the Git index only after explicit confirmation.
 #[path = "agent_history_view.rs"]
 mod history;
+#[path = "agent_task_view.rs"]
+mod task_view;
+use crate::agent_tasks;
 #[path = "agent_review.rs"]
 mod review;
 use super::*;
@@ -21,6 +24,7 @@ enum Page {
     Launch,
     Inbox,
     History,
+    Tasks,
     Trees,
     Create,
 }
@@ -28,6 +32,7 @@ enum Page {
 pub(super) struct Tools {
     page: Page,
     history: history::History,
+    tasks: task_view::Tasks,
     fields: Vec<Entity<TextField>>,
     provider: usize,
     isolated: bool,
@@ -156,6 +161,7 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     let mut row = div().flex().items_center().gap_2().flex_wrap();
     for (id, title, key) in [
         ("i", format!("Inbox {count}"), "I"),
+        ("b", "Tasks".into(), "B"),
         ("g", "Worktrees".into(), "G"),
         ("h", "History".into(), "H"),
         ("n", "+ New agent".into(), "N"),
@@ -304,8 +310,13 @@ impl Root {
         if b.tools.busy {
             return;
         }
+        if b.tools.tasks.drafting || b.tools.tasks.launch.is_some() {
+            self.show_agent_tools("b", None, w, cx);
+            return;
+        }
         b.tools.page = Page::Cards;
         b.tools.history = history::History::default();
+        b.tools.tasks = task_view::Tasks::default();
         b.tools.fields.clear();
         b.tools.message.clear();
         b.tools.patch = None;
@@ -343,7 +354,9 @@ impl Root {
         b.focus.focus(w);
         let t = &mut b.tools;
         b.feed = feed::Panel::default();
+        t.tasks = task_view::Tasks::default();
         t.page = match key {
+            "b" => Page::Tasks,
             "i" => Page::Inbox,
             "h" => Page::History,
             "g" => Page::Trees,
@@ -389,6 +402,7 @@ impl Root {
                     EditEvent::Submitted { .. } if b.tools.page == Page::Trees => {
                         r.scan_trees(w, cx)
                     }
+                    EditEvent::Submitted { .. } if b.tools.tasks.drafting => r.save_task(w, cx),
                     EditEvent::Submitted { .. } => b.focus.focus(w),
                     EditEvent::Changed(_) => {
                         if b.tools.page == Page::History {
@@ -410,7 +424,9 @@ impl Root {
             .detach();
             t.fields.push(f);
         }
-        if t.page == Page::History {
+        if t.page == Page::Tasks {
+            self.task_request(None, w, cx);
+        } else if t.page == Page::History {
             if crate::agent_history::active_path(cx).is_some() {
                 t.fields[0].read(cx).focus.focus(w);
                 self.history_request(crate::agent_history::Op::List, cx);
@@ -542,6 +558,13 @@ impl Root {
             return;
         }
         let key = k.key.as_str();
+        if t.page == Page::Tasks && self.task_key(key, w, cx) {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        let b = self.dashboard.as_mut().unwrap();
+        let t = &mut b.tools;
         if key == "escape" {
             if t.patch.is_some() {
                 t._scan = None;
@@ -830,7 +853,7 @@ impl Root {
     ) {
         let Some(b) = &self.dashboard else { return };
         let t = &b.tools;
-        if t.busy {
+        if t.busy || t.tasks.drafting {
             return;
         }
         if self.command_launching
@@ -908,6 +931,20 @@ impl Root {
             prefs.terminal_colors(),
             prefs.effective_palette(),
         );
+        let queued = if t.page == Page::Launch
+            && let Some(item) = t.tasks.launch.clone()
+        {
+            let Some(path) =
+                agent_tasks::path(cx).filter(|path| t.tasks.source.as_ref() == Some(path))
+            else {
+                self.tool().message =
+                    "Task board unavailable. Check privacy and profile settings.".into();
+                return;
+            };
+            Some((path, item, t.spec(cx)))
+        } else {
+            None
+        };
         let focus = b.focus.clone();
         self.command_launching = true;
         self.tool().busy = true;
@@ -942,45 +979,58 @@ impl Root {
             } else {
                 command(provider, &task)?
             };
-            let path = if isolate {
-                git::create(&dir, &base, &branch)?
-            } else {
-                dir
-            };
-            let prepare = || -> Result<_> {
-                let shell = || {
-                    TerminalView::prepare(
-                        shell_history::shell(80, 24, Some(&path), scroll, None)?,
-                        colors,
-                        palette,
-                    )
-                };
-                let second = split.then(shell).transpose()?;
-                let first = if only {
-                    shell()?
+            let run = queued
+                .map(|(file, item, spec)| agent_tasks::Run::start(&file, item, spec))
+                .transpose()?;
+            let attempt = (|| -> Result<_> {
+                let path = if isolate {
+                    git::create(&dir, &base, &branch)?
                 } else {
-                    TerminalView::prepare(
-                        Session::command_in_with_environment(
-                            &cmd,
-                            80,
-                            24,
-                            Some(&path),
-                            scroll,
-                            &environment,
-                        )?,
-                        colors,
-                        palette,
-                    )?
+                    dir
                 };
-                Ok((first, second))
-            };
-            let (first, second) = prepare().with_context(|| {
-                format!(
-                    "Could not launch in {}. Existing worktrees were kept.",
-                    path.display()
-                )
-            })?;
-            Ok::<_, anyhow::Error>((path, first, second, capture))
+                let prepare = || -> Result<_> {
+                    let shell = || {
+                        TerminalView::prepare(
+                            shell_history::shell(80, 24, Some(&path), scroll, None)?,
+                            colors,
+                            palette,
+                        )
+                    };
+                    let second = split.then(shell).transpose()?;
+                    let first = if only {
+                        shell()?
+                    } else {
+                        TerminalView::prepare(
+                            Session::command_in_with_environment(
+                                &cmd,
+                                80,
+                                24,
+                                Some(&path),
+                                scroll,
+                                &environment,
+                            )?,
+                            colors,
+                            palette,
+                        )?
+                    };
+                    Ok((first, second))
+                };
+                let (first, second) = prepare().with_context(|| {
+                    format!(
+                        "Could not launch in {}. Existing worktrees were kept.",
+                        path.display()
+                    )
+                })?;
+                Ok((path, first, second, capture))
+            })();
+            if attempt.is_err()
+                && let Some(run) = &run
+            {
+                run.report(agent_tasks::Action::Fail)
+                    .context("Launch failed. Refresh Tasks to reconcile this attempt.")?;
+            }
+            let (path, first, second, capture) = attempt?;
+            Ok::<_, anyhow::Error>((path, first, second, capture, run))
         });
         cx.spawn_in(w, async move |root, cx| {
             let result = job.await;
@@ -992,7 +1042,7 @@ impl Root {
                         r.tool().busy = false;
                     }
                     let result = (|| -> Result<()> {
-                        let (path, first, second, capture) = result?;
+                        let (path, first, second, capture, run) = result?;
                         ensure!(
                             !cx.global::<Shutdowns>().quitting
                                 && r.workspace_state.entries.len() < 64,
@@ -1031,8 +1081,11 @@ impl Root {
                             .cloned()
                             .context("Workspace has no tab")?;
                         if let Some(term) = tab.read(cx).active_terminal().cloned() {
-                            term.update(cx, |v, _| {
+                            term.update(cx, |v, cx| {
                                 if !only {
+                                    if let Some(run) = run {
+                                        v.track_task(run, cx);
+                                    }
                                     v.agent_capture = capture;
                                     v.agent_directory = Some(path.clone());
                                     v.agent_task = Some(summary);
@@ -1083,6 +1136,7 @@ impl Root {
         let heading = match t.page {
             Page::Inbox => "Inbox",
             Page::History => "History",
+            Page::Tasks => "Task board",
             Page::Trees if t.patch.is_some() => "Review",
             Page::Trees => "Worktrees",
             Page::Launch => "New agent",
@@ -1102,6 +1156,7 @@ impl Root {
         } else {
             content = content.child(match t.page {
                 Page::Inbox => inbox_view(b, width, cx),
+                Page::Tasks => task_view::view(t, width, cx),
                 Page::History => history::view(self, w, t, cx),
                 Page::Trees => match &t.patch {
                     Some(patch) => review::view(patch, &t.trees[t.index], b, width, cx),
@@ -1239,6 +1294,14 @@ impl Root {
                             ("R", "Refresh"),
                             ("Esc", "Worktrees"),
                         ]
+                    } else if t.page == Page::Tasks {
+                        &[
+                            ("↑↓", "Select"),
+                            ("Enter", "Action"),
+                            ("D", "Dependencies"),
+                            ("R", "Refresh"),
+                            ("Esc", "Back"),
+                        ]
                     } else if t.page == Page::History {
                         &[
                             ("↑↓", "Session"),
@@ -1263,10 +1326,28 @@ impl Root {
 }
 fn launch_view(t: &Tools, cx: &Cx) -> Div {
     let agent = t.page == Page::Launch;
+    if (t.tasks.drafting || t.tasks.launch.is_some())
+        && (t.tasks.source.is_none() || t.tasks.source != agent_tasks::path(cx))
+    {
+        return panel()
+            .child(muted("Tasks are hidden by privacy or profile settings."))
+            .child(button("close-task", "Back", false, cx, Root::back_to_cards));
+    }
     let mut form = panel().px_5().py_4().gap_3().child(
         row()
             .justify_between()
-            .child(title(if agent { "New agent" } else { "New worktree" }).text_size(px(23.)))
+            .child(
+                title(if t.tasks.drafting {
+                    "New task"
+                } else if t.tasks.launch.is_some() {
+                    "Review task launch"
+                } else if agent {
+                    "New agent"
+                } else {
+                    "New worktree"
+                })
+                .text_size(px(23.)),
+            )
             .child(button("close-agent-dialog", "×", false, cx, |r, w, cx| {
                 r.back_to_cards(w, cx)
             })),
@@ -1393,7 +1474,7 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                     .bg(color::background())
                     .p_3()
                     .child(
-                        muted("The task is sent as a command argument and excluded from presets.")
+                        muted(if t.tasks.drafting {"Save stores the full task locally for later review. Nothing runs yet."} else if t.tasks.launch.is_some() {"Launching updates the saved task with these settings and sends the prompt as a command argument."}else{"Launch sends the prompt as a command argument. Save task stores it locally."})
                             .text_size(px(13.)),
                     )
                     .child(
@@ -1412,17 +1493,37 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                 .py_2()
                 .px_3(),
             )
-            .child(primary(button(
-                "launch",
-                if agent {
-                    "Launch agent"
-                } else {
-                    "Create and open workspace"
-                },
-                true,
-                cx,
-                |r, w, cx| r.launch_agent(w, cx),
-            ))),
+            .when(
+                agent
+                    && !t.tasks.drafting
+                    && t.tasks.launch.is_none()
+                    && agent_tasks::path(cx).is_some(),
+                |d| d.child(button("save-task", "Save task", false, cx, Root::save_task).py_2()),
+            )
+            .when(t.tasks.drafting, |d| {
+                d.child(primary(button(
+                    "save-task",
+                    "Save task",
+                    true,
+                    cx,
+                    Root::save_task,
+                )))
+            })
+            .when(!t.tasks.drafting, |d| {
+                d.child(primary(button(
+                    "launch",
+                    if t.tasks.launch.is_some() {
+                        "Launch task"
+                    } else if agent {
+                        "Launch agent"
+                    } else {
+                        "Create and open workspace"
+                    },
+                    true,
+                    cx,
+                    |r, w, cx| r.launch_agent(w, cx),
+                )))
+            }),
     )
 }
 fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {

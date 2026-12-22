@@ -1,0 +1,470 @@
+//! Local, explicitly saved work. Every mutation compares the displayed record
+//! under a cross-process lock. A separate lease spans each running process.
+use crate::{Preferences, recovery::Lease};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const LIMIT: usize = 128;
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+pub fn path(cx: &gpui::App) -> Option<PathBuf> {
+    let profile = |p: &Preferences| {
+        if !p.agents_enabled || p.agents_privacy {
+            return None;
+        }
+        p.agent_presets_path()
+            .map(|p| p.with_extension("tasks.json"))
+    };
+    let current = profile(cx.global::<Preferences>())?;
+    (profile(&cx.try_global::<crate::preferences::AppearanceBaseline>()?.0).as_ref()
+        == Some(&current))
+    .then_some(current)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub workspace: String,
+    pub directory: PathBuf,
+    pub provider: usize,
+    pub task: String,
+    pub isolated: bool,
+    pub base: String,
+    pub branch: String,
+    pub split: bool,
+}
+
+impl Spec {
+    pub fn check(&self) -> Result<()> {
+        ensure!(self.provider <= 1, "Unsupported agent");
+        ensure!(
+            self.directory.is_absolute()
+                && self
+                    .directory
+                    .to_str()
+                    .is_some_and(|s| s.len() <= 4096 && !s.chars().any(char::is_control)),
+            "Choose an absolute local folder."
+        );
+        ensure!(
+            crate::window_view::normalized_workspace_name(&self.workspace).as_ref()
+                == Some(&self.workspace),
+            "Enter a valid workspace name."
+        );
+        ensure!(
+            !self.task.trim().is_empty()
+                && !self.task.trim_start().starts_with('-')
+                && !self.task.contains('\0')
+                && self.task.len() <= 8192,
+            "Enter a task up to 8192 bytes without a leading dash."
+        );
+        ensure!(
+            !self.isolated || (!self.branch.is_empty() && !self.base.is_empty()),
+            "Enter a base and a new branch."
+        );
+        ensure!(
+            [&self.base, &self.branch]
+                .iter()
+                .all(|s| s.len() <= 1024 && !s.chars().any(char::is_control)),
+            "Invalid Git reference."
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Phase {
+    Queued,
+    Running,
+    Review,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub id: u64,
+    pub spec: Spec,
+    pub phase: Phase,
+    pub attempts: u32,
+    pub requires: Vec<u64>,
+    revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Board {
+    version: u8,
+    next: u64,
+    pub items: Vec<Item>,
+}
+impl Default for Board {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            next: 1,
+            items: vec![],
+        }
+    }
+}
+impl Board {
+    pub fn get(&self, id: u64) -> Option<&Item> {
+        self.items.iter().find(|x| x.id == id)
+    }
+    pub fn ready(&self, item: &Item) -> bool {
+        item.phase == Phase::Queued
+            && item
+                .requires
+                .iter()
+                .all(|&id| self.get(id).is_some_and(|x| x.phase == Phase::Done))
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 1 && self.next > 0 && self.items.len() <= LIMIT,
+            "Unsupported or oversized task board"
+        );
+        let mut ids = std::collections::HashSet::new();
+        let mut done = std::collections::HashSet::new();
+        for x in &self.items {
+            x.spec.check()?;
+            ensure!(
+                x.id > 0 && x.id < self.next && ids.insert(x.id),
+                "Invalid task ID"
+            );
+            ensure!(
+                x.requires.windows(2).all(|w| w[0] < w[1]),
+                "Invalid dependencies"
+            );
+        }
+        // A dependency must precede its consumer in some topological order.
+        while done.len() < ids.len() {
+            let before = done.len();
+            for x in &self.items {
+                if x.requires.iter().all(|id| done.contains(id)) {
+                    done.insert(x.id);
+                }
+            }
+            ensure!(
+                done.len() > before,
+                "Dependencies form a cycle or reference a missing task."
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    Cancel,
+    Retry,
+    Submit,
+    Approve,
+    Fail,
+    Delete,
+    Toggle(u64),
+}
+#[derive(Clone, Debug)]
+pub enum Change {
+    Add(Spec),
+    Edit(Item, Action),
+    Start(Item, Spec),
+}
+
+pub fn load(path: &Path) -> Result<Board> {
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Board::default()),
+        other => other?,
+    };
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_BYTES,
+        "Invalid task board file."
+    );
+    let mut data = vec![];
+    fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut data)?;
+    ensure!(
+        data.len() as u64 <= MAX_BYTES,
+        "Task board exceeds size limit."
+    );
+    let board: Board = serde_json::from_slice(&data)
+        .context("Cannot read the task board. Existing file preserved.")?;
+    board.validate()?;
+    Ok(board)
+}
+
+fn run_lock(path: &Path, id: u64) -> Result<Arc<Lease>> {
+    Lease::acquire(path.with_extension(format!("run-{id}")))
+        .context("This task still has a running terminal. Close it before retrying.")
+}
+
+fn apply(path: &Path, change: Change) -> Result<(Board, Option<Run>)> {
+    use Phase::*;
+    let _lock = Lease::acquire(path.to_path_buf())
+        .context("Another window is updating tasks. Refresh and retry.")?;
+    let mut board = load(path)?;
+    let mut run = None;
+    let mut guard = None;
+    match change {
+        Change::Add(spec) => {
+            ensure!(
+                board.items.len() < LIMIT,
+                "Task board is full. Delete a finished task."
+            );
+            let id = board.next;
+            board.next = id.checked_add(1).context("No free task IDs")?;
+            board.items.push(Item {
+                id,
+                spec,
+                phase: Queued,
+                attempts: 0,
+                requires: vec![],
+                revision: 0,
+            });
+        }
+        Change::Edit(ref expected, _) | Change::Start(ref expected, _) => {
+            let i = board
+                .items
+                .iter()
+                .position(|x| x == expected)
+                .context("Task changed. Refresh before continuing.")?;
+            let mut next = expected.clone();
+            next.revision = next
+                .revision
+                .checked_add(1)
+                .context("Task revision exhausted")?;
+            let mut remove = false;
+            match change {
+                Change::Start(_, spec) if board.ready(&next) => {
+                    let lease = run_lock(path, next.id)?;
+                    next.phase = Running;
+                    next.attempts = next
+                        .attempts
+                        .checked_add(1)
+                        .context("Attempt limit reached")?;
+                    next.spec = spec;
+                    run = Some(Run {
+                        item: next.clone(),
+                        path: path.to_owned(),
+                        _lease: lease,
+                    });
+                }
+                Change::Edit(_, a) => match a {
+                    Action::Toggle(id) if next.phase == Queued => {
+                        match next.requires.binary_search(&id) {
+                            Ok(pos) => {
+                                next.requires.remove(pos);
+                            }
+                            Err(pos) => next.requires.insert(pos, id),
+                        }
+                    }
+                    Action::Submit if next.phase == Running => next.phase = Review,
+                    Action::Approve if next.phase == Review => next.phase = Done,
+                    Action::Cancel if matches!(next.phase, Queued | Running | Review) => {
+                        next.phase = Cancelled
+                    }
+                    Action::Fail if matches!(next.phase, Running | Review) => next.phase = Failed,
+                    Action::Retry if matches!(next.phase, Failed | Cancelled) => {
+                        guard = Some(run_lock(path, next.id)?);
+                        next.phase = Queued;
+                    }
+                    Action::Delete if matches!(next.phase, Failed | Cancelled | Done) => {
+                        ensure!(
+                            !board.items.iter().any(|x| x.requires.contains(&next.id)),
+                            "Another task depends on this one."
+                        );
+                        guard = Some(run_lock(path, next.id)?);
+                        remove = true;
+                    }
+                    _ => anyhow::bail!("Action unavailable for this task."),
+                },
+                _ => anyhow::bail!("Finish and approve prerequisites before launching."),
+            }
+            if remove {
+                board.items.remove(i);
+            } else {
+                board.items[i] = next;
+            }
+        }
+    }
+    board.validate()?;
+    let data = serde_json::to_vec(&board)?;
+    ensure!(
+        data.len() as u64 <= MAX_BYTES,
+        "Task board exceeds size limit."
+    );
+    crate::snapshot::atomic_save(path, &data)?;
+    drop(guard);
+    Ok((board, run))
+}
+pub fn change(path: &Path, change: Change) -> Result<Board> {
+    ensure!(
+        !matches!(change, Change::Start(..)),
+        "Start requires a process lease"
+    );
+    Ok(apply(path, change)?.0)
+}
+
+pub struct Run {
+    pub item: Item,
+    pub path: PathBuf,
+    _lease: Arc<Lease>,
+}
+impl Run {
+    pub fn start(path: &Path, expected: Item, spec: Spec) -> Result<Self> {
+        apply(path, Change::Start(expected, spec))?
+            .1
+            .context("Could not claim task")
+    }
+    pub fn report(&self, action: Action) -> Result<()> {
+        change(&self.path, Change::Edit(self.item.clone(), action))?;
+        Ok(())
+    }
+}
+
+impl crate::TerminalView {
+    pub fn track_task(&mut self, run: Run, cx: &mut gpui::Context<Self>) {
+        let run = Arc::new(run);
+        let shutdown = self.session.shutdown_handle();
+        self.task_run = Some(run.clone());
+        // Keep the process lease even after a review, cancellation or pane close.
+        cx.spawn(async move |terminal, cx| {
+            shutdown.wait().await;
+            shutdown.wait_output_drained().await;
+            let _ = terminal.update(cx, |v, _| v.task_run = None);
+            drop(run);
+        })
+        .detach();
+        self.record_task_result(cx);
+    }
+    pub fn record_task_result(&mut self, cx: &mut gpui::Context<Self>) {
+        use rmux_terminal::program_status::State;
+        let Some(run) = &self.task_run else { return };
+        if path(cx).as_ref() != Some(&run.path) {
+            self.task_run = None;
+            return;
+        }
+        let Some(summary) = &self.program_status else {
+            return;
+        };
+        let provider = if run.item.spec.provider == 0 {
+            "codex"
+        } else {
+            "claude"
+        };
+        if summary.count != 1
+            || summary.record.id != format!("rmux-{provider}")
+            || !summary.record.app.eq_ignore_ascii_case(provider)
+        {
+            return;
+        }
+        let action = match summary.record.state {
+            State::Done => Action::Submit,
+            State::Error => Action::Fail,
+            _ => return,
+        };
+        let run = self.task_run.take().unwrap();
+        let job = cx.background_executor().spawn(async move {
+            // Manual decisions and prior attempts always win over a late report.
+            if load(&run.path)?.get(run.item.id) != Some(&run.item) {
+                return Ok(());
+            }
+            run.report(action)
+        });
+        cx.spawn(async move |term, cx| {
+            if let Err(e) = job.await {
+                let _ = term.update(cx, |v, cx| {
+                    v.error = Some(format!("Could not update the task board. {e}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn spec(folder: &Path) -> Spec {
+        Spec {
+            workspace: "Checkout".into(),
+            directory: folder.into(),
+            provider: 0,
+            task: "Review inventory".into(),
+            isolated: false,
+            base: "HEAD".into(),
+            branch: String::new(),
+            split: false,
+        }
+    }
+    #[test]
+    fn agent_tasks_dependencies_require_approval_and_reject_cycles() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("tasks.json");
+        let launch = spec(dir.path());
+        for _ in 0..3 {
+            change(&file, Change::Add(launch.clone()))?;
+        }
+        let edit = |id, a| {
+            let item = load(&file)?.get(id).unwrap().clone();
+            change(&file, Change::Edit(item, a))
+        };
+        edit(2, Action::Toggle(1))?;
+        edit(3, Action::Toggle(2))?;
+        assert!(edit(1, Action::Toggle(3)).is_err());
+        assert!(edit(2, Action::Toggle(2)).is_err());
+        let board = load(&file)?;
+        assert!(Run::start(&file, board.get(2).unwrap().clone(), launch.clone()).is_err());
+        let run = Run::start(&file, board.get(1).unwrap().clone(), launch.clone())?;
+        assert!(Run::start(&file, board.get(1).unwrap().clone(), launch).is_err());
+        run.report(Action::Submit)?;
+        let b = load(&file)?;
+        assert!(!b.ready(b.get(2).unwrap()));
+        let b = edit(1, Action::Approve)?;
+        assert!(b.ready(b.get(2).unwrap()));
+        assert!(!b.ready(b.get(3).unwrap()));
+        assert!(edit(1, Action::Delete).is_err());
+        drop(run);
+        assert!(edit(1, Action::Delete).is_err());
+        edit(2, Action::Toggle(1))?;
+        edit(1, Action::Delete)?;
+        Ok(())
+    }
+    #[test]
+    fn agent_tasks_retry_lock_and_file_integrity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("tasks.json");
+        let launch = spec(dir.path());
+        let b = change(&file, Change::Add(launch.clone()))?;
+        let old = b.items[0].clone();
+        let run = Run::start(&file, old.clone(), launch.clone())?;
+        run.report(Action::Cancel)?;
+        let retry = Change::Edit(load(&file)?.items.remove(0), Action::Retry);
+        assert!(change(&file, retry.clone()).is_err());
+        drop(run);
+        let b = change(&file, retry)?;
+        assert!(Run::start(&file, old, launch.clone()).is_err());
+        let run = Run::start(&file, b.items[0].clone(), launch)?;
+        assert_eq!(run.item.attempts, 2);
+        run.report(Action::Fail)?;
+        assert!(run.report(Action::Submit).is_err());
+        assert_eq!(load(&file)?.items[0].phase, Phase::Failed);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o077, 0);
+        }
+        fs::write(&file, b"broken")?;
+        assert!(change(&file, Change::Add(spec(dir.path()))).is_err());
+        assert_eq!(fs::read(&file)?, b"broken");
+        Ok(())
+    }
+}

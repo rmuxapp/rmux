@@ -368,7 +368,7 @@ impl WorkspaceWindow {
             return;
         }
         if board.tools.active()
-            || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g" | "h"))
+            || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g" | "h" | "b"))
         {
             self.agent_tool_key(key, window, cx);
             return;
