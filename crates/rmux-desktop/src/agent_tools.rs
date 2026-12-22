@@ -873,6 +873,7 @@ impl Root {
             && !t.tasks.drafting
             && t.memory.editor.is_none()
             && t.memory.preview.is_none()
+            && t.memory.stale.is_none()
             && b.focus.is_focused(w)
             && key == "u"
             && crate::agent_usage::allowed(cx)
@@ -1309,7 +1310,7 @@ impl Root {
         });
         let Some(b) = &self.dashboard else { return };
         let t = &b.tools;
-        if t.busy || t.tasks.drafting || t.memory.editor.is_some() || t.memory.preview.is_some() {
+        if t.busy || t.tasks.drafting || t.memory.editor.is_some() || t.memory.preview.is_some() || t.memory.stale.is_some() {
             return;
         }
         if self.command_launching

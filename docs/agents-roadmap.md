@@ -1695,3 +1695,19 @@ the comparison, checked repeat edits and deletion, recreated the note,
 then canceled and confirmed reload. Offscreen renders covered 1160 × 800
 dark and 740 × 850 light. The fixture simulated a second editor by writing
 through the storage API in the same process.
+
+### Phase 3 · Project memory across windows
+
+A two-second background check watches the local file while the editor or
+an attachment is open. Changes to the reviewed note clear its preview and
+attachment. M reopens memory and X returns without attaching. Drafts stay
+open for comparison. The file stamp is only a refresh hint. Save and
+launch still check the reviewed revision under lock.
+
+Seven focused tests and the macOS development build passed. Two GPUI
+windows shared one temporary profile. Deleting a note through one editor
+cleared the other preview on the next simulated tick. The task survived,
+unrelated edits preserved the attachment, and competing drafts required
+review. Tests also covered same-size file replacement and peer release of
+a schedule using the shared file stamp. Offscreen renders covered 1160 × 800
+dark and 740 × 850 light. These were virtual windows in one process.

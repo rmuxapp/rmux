@@ -1008,7 +1008,7 @@ impl Root {
                     let file = path.clone();
                     let saved = expected.clone();
                     let checked = cx.background_executor().spawn(async move {
-                        let current = scheduler::board_stamp(&file);
+                        let current = crate::snapshot::file_stamp(&file);
                         if current.is_none() || current != stamp {
                             check_pending(&file, &saved)?;
                         }

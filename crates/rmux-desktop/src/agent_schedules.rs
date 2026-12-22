@@ -652,32 +652,6 @@ pub fn notice(cx: &gpui::App, path: &Path, seen: u64) -> Option<&'static str> {
     }
 }
 
-// Writers atomically replace the board. A different process may save an
-// equal-sized board in the same filesystem timestamp interval.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct BoardStamp {
-    path: std::path::PathBuf,
-    modified: std::time::SystemTime,
-    length: u64,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
-}
-pub(crate) fn board_stamp(path: &Path) -> Option<BoardStamp> {
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-    let m = path.symlink_metadata().ok()?;
-    if !m.is_file() {
-        return None;
-    }
-    Some(BoardStamp {
-        path: path.to_owned(),
-        modified: m.modified().ok()?,
-        length: m.len(),
-        #[cfg(unix)]
-        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
-    })
-}
-
 // Avoid reading and parsing a potentially large board on every idle timer tick.
 // A cache hit never authorizes a write. Always re-read under the lease when due.
 #[derive(Default)]
@@ -685,12 +659,12 @@ struct Watch {
     before_tick: Option<Vec<alerts::Decision>>,
     sample: Vec<alerts::Decision>,
     revision: u64,
-    file: Option<BoardStamp>,
+    file: Option<crate::snapshot::FileStamp>,
     next: Option<i64>,
 }
 impl Watch {
     fn poll(&mut self, path: &Path, now: i64, allowed: impl Fn() -> bool) -> Result<bool> {
-        let file = board_stamp(path);
+        let file = crate::snapshot::file_stamp(path);
         self.before_tick = None;
         let revision = super::revision();
         if file.is_some()

@@ -83,6 +83,32 @@ impl SessionSnapshot {
     }
 }
 
+// Writers atomically replace the file. A different process may save an
+// equal-sized file in the same filesystem timestamp interval.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    path: std::path::PathBuf,
+    modified: std::time::SystemTime,
+    length: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+pub(crate) fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let m = path.symlink_metadata().ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    Some(FileStamp {
+        path: path.to_owned(),
+        modified: m.modified().ok()?,
+        length: m.len(),
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+
 pub(super) fn atomic_save(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = path

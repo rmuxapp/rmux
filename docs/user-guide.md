@@ -594,6 +594,12 @@ press **Enter** to leave a text field, then **M**.
 - Opening the memory editor again clears the attachment. Review and
   attach again after changing providers or folders, or if launch
   preparation fails after the size check.
+- While editing or holding an attachment, rmux checks the local memory
+  file every two seconds. If the saved note changes or disappears,
+  rmux keeps unsaved edits for comparison. Otherwise it closes the old
+  note or preview and clears the attachment. Press **M** to reopen memory
+  or **X** to return to the launcher without a note. Neither choice starts
+  the agent. Launch checks the attached version again before sharing it.
 - **D** asks before deleting the note. If other projects have notes,
   the left and right arrows let you find them by path for deletion,
   including folders you moved or removed. Only the launch folder’s note

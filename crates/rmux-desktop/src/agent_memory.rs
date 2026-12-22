@@ -285,9 +285,12 @@ pub(super) struct Memory {
     // The launcher is the sole owner. Closing it or entering privacy mode
     // invalidates work already queued on the background executor.
     pending: Option<Arc<PathBuf>>,
+    watch: Option<Task<()>>,
+    pub(super) stale: Option<(PathBuf, &'static str)>,
 }
 impl Memory {
     pub(super) fn begin(&mut self, file: PathBuf) -> Weak<PathBuf> {
+        self.watch = None;
         self.attached = None;
         self.preview = None;
         Arc::downgrade(self.pending.insert(Arc::new(file)))
@@ -338,9 +341,14 @@ impl Tools {
         let file = profile(cx);
         if self
             .memory
-            .pending
-            .as_deref()
-            .is_some_and(|p| Some(p) != file.as_ref())
+            .stale
+            .as_ref()
+            .is_some_and(|(p, _)| Some(p) != file.as_ref())
+            || self
+                .memory
+                .pending
+                .as_deref()
+                .is_some_and(|p| Some(p) != file.as_ref())
             || self
                 .memory
                 .editor
@@ -358,6 +366,10 @@ impl Tools {
         }
     }
     pub(super) fn attachment(&self, cx: &App) -> Result<Option<Attachment>> {
+        ensure!(
+            self.memory.stale.is_none(),
+            "Project memory changed. Reopen it or continue without a note."
+        );
         let Some(a) = self.memory.attached.as_ref() else {
             return Ok(None);
         };
@@ -373,6 +385,121 @@ impl Tools {
 }
 
 impl Root {
+    // The editor and one-shot attachment share this watch. Dropping Memory
+    // or starting a new request cancels it. Launch still checks under lock.
+    fn watch_memory(file: PathBuf, w: &mut Window, cx: &mut Cx) -> Task<()> {
+        cx.spawn_in(w, async move |root, cx| {
+            let mut stamp = None;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let path = file.clone();
+                let (current, result) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let current = crate::snapshot::file_stamp(&path);
+                        let result = (current.is_none() || current != stamp).then(|| load(&path));
+                        (current, result)
+                    })
+                    .await;
+                stamp = current;
+                let Some(result) = result else { continue };
+                if result.is_err() {
+                    stamp = None;
+                }
+                let keep = cx
+                    .update(|w, cx| {
+                        root.update(cx, |r, cx| r.reconcile_memory(&file, result, w, cx))
+                    })
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn reconcile_memory(
+        &mut self,
+        file: &Path,
+        result: Result<Vec<Note>>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        if profile(cx).as_deref() != Some(file) {
+            return false;
+        }
+        let Some(b) = &mut self.dashboard else {
+            return false;
+        };
+        let t = &mut b.tools;
+        if t.busy || t.page != Page::Launch {
+            return false;
+        }
+        let mut reason = "Project memory unavailable";
+        if let Some(e) = &mut t.memory.editor {
+            if e.file != file {
+                return false;
+            }
+            if let Ok(notes) = result.as_ref() {
+                let latest = notes.iter().find(|n| Some(&n.folder) == e.folder.as_ref());
+                let original = e
+                    .notes
+                    .iter()
+                    .find(|n| Some(&n.folder) == e.folder.as_ref());
+                let selected = e.current().and_then(|n| notes.iter().position(|v| v == n));
+                if original == latest && (e.other.is_none() || selected.is_some()) {
+                    if e.notes != *notes {
+                        if e.other.is_some() {
+                            e.other = selected;
+                        }
+                        e.notes.clone_from(notes);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                reason = if latest.is_none() && original.is_some() {
+                    "Project note deleted"
+                } else {
+                    "Project memory changed"
+                };
+            }
+            if e.dirty(cx) || e.field.read(cx).is_composing() {
+                if let Ok(notes) = result {
+                    e.notes = notes;
+                    e.conflict = Some(ScrollHandle::new());
+                    t.message.clear();
+                } else {
+                    t.message = "Cannot read project memory. Your draft is still here.".into();
+                }
+                cx.notify();
+                return true;
+            }
+        } else if let Some(a) = &t.memory.attached {
+            if a.file != file {
+                return false;
+            }
+            if let Ok(notes) = result {
+                reason = match notes.iter().find(|n| n.folder == a.note.folder) {
+                    Some(n) if n == &a.note => return true,
+                    Some(_) => "Project note changed",
+                    None => "Project note deleted",
+                };
+            }
+        } else {
+            return false;
+        }
+        t.memory.editor = None;
+        t.memory.attached = None;
+        t.memory.preview = None;
+        b.focus.focus(w);
+        t.memory.stale = Some((file.to_owned(), reason));
+        t.message.clear();
+        cx.notify();
+        false
+    }
+
     fn memory_request(&mut self, op: Change, w: &mut Window, cx: &mut Cx) {
         let Some(file) = profile(cx) else { return };
         let Some(board) = self.dashboard.as_mut() else {
@@ -434,6 +561,9 @@ impl Root {
                         t.message = "Project or profile changed. Reopen memory.".into();
                         return;
                     }
+                    if result.is_ok() || t.memory.editor.is_some() {
+                        t.memory.watch = Some(Self::watch_memory(file.clone(), w, cx));
+                    }
                     let (folder, notes, _repository) = match result {
                         Ok(data) => data,
                         Err(e) => {
@@ -471,6 +601,7 @@ impl Root {
                         cx.notify();
                     })
                     .detach();
+                    t.memory.stale = None;
                     t.memory.editor = Some(Editor {
                         file,
                         dir,
@@ -499,6 +630,17 @@ impl Root {
             return false;
         }
         t.forget_memory(cx);
+        if t.memory.stale.is_some() {
+            match key {
+                "m" => self.memory_request(Change::Read, w, cx),
+                "x" | "escape" => {
+                    t.memory = Memory::default();
+                    t.message.clear();
+                }
+                _ => {}
+            }
+            return true;
+        }
         if key == "x" && t.memory.attached.is_some() && t.memory.editor.is_none() {
             t.memory = Memory::default();
             t.message.clear();
@@ -573,7 +715,7 @@ impl Root {
                 board.focus.focus(w);
             }
             "escape" if !dirty => {
-                t.memory.editor = None;
+                t.memory = Memory::default();
                 t.message.clear();
                 board.focus.focus(w);
             }
@@ -633,7 +775,7 @@ impl Root {
                             } else if deleting {
                                 r.memory_request(Change::Delete(current.unwrap()), w, cx)
                             } else {
-                                b.tools.memory.editor = None;
+                                b.tools.memory = Memory::default();
                                 b.tools.message.clear();
                                 b.focus.focus(w);
                             }
@@ -728,6 +870,21 @@ pub(super) fn control(t: &Tools, cx: &Cx) -> Div {
 }
 
 pub(super) fn preview(t: &Tools, cx: &Cx) -> Option<Div> {
+    if let Some((_, reason)) = &t.memory.stale {
+        return Some(
+            panel()
+                .p_4()
+                .gap_3()
+                .debug_selector(|| "memory-stale".into())
+                .child(title(*reason))
+                .child(muted("Nothing is attached. Your task is unchanged."))
+                .child(
+                    row()
+                        .child(action("x", "Continue without note", cx))
+                        .child(action("m", "Reopen memory", cx).ml_auto()),
+                ),
+        );
+    }
     let scroll = t.memory.preview.as_ref()?;
     let note = t.memory.attached.as_ref()?;
     if profile(cx).as_ref() != Some(&note.file) {
@@ -1085,6 +1242,123 @@ mod tests {
             assert!(validate(text).is_err());
         }
         Ok(())
+    }
+
+    #[cfg(all(unix, feature = "ui-tests"))]
+    #[gpui::test]
+    fn agent_memory_two_windows_revoke_and_compare(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            Preferences,
+            preferences::AppearanceBaseline,
+            window_view::agent_ui_tests::{setup, workspace},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(tmp.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let file = prefs.agent_memory_path().unwrap();
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let dir = tmp.path();
+        change(
+            &file,
+            dir,
+            Change::Save(
+                Folder::resolve(dir).unwrap(),
+                None,
+                "Run the checkout tests.".into(),
+            ),
+        )
+        .unwrap();
+        let h = cx.add_window(workspace);
+        let peer = cx.add_window(workspace);
+        let keys =
+            |cx: &mut gpui::TestAppContext, handle: gpui::WindowHandle<super::Root>, key: &str| {
+                cx.simulate_keystrokes(handle.into(), key);
+                cx.run_until_parked();
+            };
+        let tick = |cx: &mut gpui::TestAppContext| {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_secs(2));
+            cx.run_until_parked();
+        };
+        cx.run_until_parked();
+        for window in [h, peer] {
+            keys(cx, window, "ctrl-alt-a n");
+            window
+                .update(cx, |r, _, cx| {
+                    r.tool().fields[0]
+                        .update(cx, |f, cx| f.replace_draft(dir.to_str().unwrap(), cx));
+                    r.tool().fields[3]
+                        .update(cx, |f, cx| f.replace_draft("Review checkout retries.", cx));
+                })
+                .unwrap();
+            keys(cx, window, "enter m");
+        }
+        keys(cx, h, "a p");
+        let other = dir.join("other");
+        fs::create_dir(&other).unwrap();
+        change(
+            &file,
+            &other,
+            Change::Save(Folder::resolve(&other).unwrap(), None, "Unrelated".into()),
+        )
+        .unwrap();
+        tick(cx);
+        h.update(cx, |r, _, _| assert!(r.tool().memory.preview.is_some()))
+            .unwrap();
+        keys(cx, peer, "d");
+        cx.simulate_prompt_answer("Delete note");
+        cx.run_until_parked();
+        tick(cx);
+        h.update(cx, |r, _, cx| {
+            let t = r.tool();
+            assert!(t.memory.attached.is_none() && t.memory.preview.is_none());
+            assert!(t.attachment(cx).is_err());
+            assert_eq!(t.memory.stale.as_ref().unwrap().1, "Project note deleted");
+            assert_eq!(t.value(3, cx), "Review checkout retries.");
+        })
+        .unwrap();
+        keys(cx, h, "enter u");
+        assert!(
+            gpui::VisualTestContext::from_window(h.into(), cx)
+                .debug_bounds("memory-stale")
+                .is_some()
+        );
+        keys(cx, h, "m");
+        keys(cx, h, "e a enter");
+        keys(cx, peer, "e b enter s");
+        tick(cx);
+        h.update(cx, |r, _, cx| {
+            let e = r.tool().memory.editor.as_ref().unwrap();
+            assert!(e.conflict.is_some());
+            assert_eq!(e.field.read(cx).value(), "a");
+            assert_eq!(e.current().unwrap().text, "b");
+        })
+        .unwrap();
+        keys(cx, h, "k s");
+        tick(cx);
+        peer.update(cx, |r, _, _| {
+            assert!(r.tool().memory.editor.is_none());
+            assert!(r.tool().memory.stale.is_some());
+        })
+        .unwrap();
+        keys(cx, peer, "x");
+        peer.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).unwrap().is_none())
+        })
+        .unwrap();
+        assert_eq!(
+            load(&file)
+                .unwrap()
+                .iter()
+                .find(|n| n.folder.path == dir.canonicalize().unwrap())
+                .unwrap()
+                .text,
+            "a"
+        );
     }
 
     #[cfg(all(unix, feature = "ui-tests"))]
