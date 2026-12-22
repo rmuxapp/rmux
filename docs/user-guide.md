@@ -877,11 +877,27 @@ discards approval. Revocation leaves running terminals alone. Each profile
 has one automatic terminal slot. Other steps, catch-up runs and dates outside
 the approved set still require manual launch or fresh approval.
 
-If the time passes, the window is busy, or the reviewed task, Git target
-or checked provider files change, check **R** for task status. Inspect
-any worktree that was created before retrying. rmux checks the launcher,
-provider executable and selected local configuration files. An external
-shim, plugin or remotely managed policy can change independently.
+#### Inspect files before approving
+
+In either launch review, press **I** outside a model field for **Checked
+files**. Use **←** and **→** to page through paths. **Esc** returns to
+review. **Enter** cannot approve anything while the file list is open.
+
+- **Host files** include the launcher, provider executable, Git configuration
+  and selected system, user and ancestor settings, rules, hooks and skills.
+  rmux checks their contents and file permissions again at launch.
+- **Project files** come from the reviewed commit. In the new worktree,
+  rmux compares the selected provider folders, root instructions and
+  `.mcp.json` with Git, including changes ignored by Git status. Changes
+  to checked files stop automatic startup. Linked or special files in the
+  policy scan, or a scan exceeding 1,024 files or 32 MiB, may require
+  manual launch.
+
+Press **R** in Schedules to refresh after a missed or failed start. Inspect
+any worktree created before the failure. Review changes before retrying.
+File checks cannot guarantee the behavior of external shims, plugin code,
+remotely managed policies or changes after verification. Provider
+permissions and interactive approval prompts still apply.
 
 ### Launch a team in parallel
 

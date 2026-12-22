@@ -2,6 +2,8 @@
 //! No saved schedule, timestamp or task file can authorize a process by itself.
 #[path = "agent_schedule_chain.rs"]
 mod chain;
+#[path = "agent_schedule_policy.rs"]
+mod policy;
 use super::*;
 use std::{
     ffi::OsString,
@@ -20,6 +22,8 @@ struct Runtime {
     program: PathBuf,
     search: OsString,
     fingerprint: [u8; 32],
+    local: Vec<PathBuf>,
+    project: policy::Project,
 }
 
 fn fingerprint(files: &[PathBuf]) -> Result<[u8; 32]> {
@@ -27,11 +31,17 @@ fn fingerprint(files: &[PathBuf]) -> Result<[u8; 32]> {
     let mut digest = Context::new(&SHA256);
     let mut buf = vec![0; 64 * 1024];
     for path in files {
-        digest.update(path.as_os_str().as_encoded_bytes());
+        let name = path.as_os_str().as_encoded_bytes();
+        digest.update(&(name.len() as u64).to_le_bytes());
+        digest.update(name);
         if !path.try_exists()? {
             digest.update(&[0]);
             continue;
         }
+        let resolved = path.canonicalize()?;
+        let dest = resolved.as_os_str().as_encoded_bytes();
+        digest.update(&(dest.len() as u64).to_le_bytes());
+        digest.update(dest);
         let meta = path.metadata()?;
         ensure!(
             meta.is_file() && meta.len() <= 1024 * 1024 * 1024,
@@ -80,46 +90,39 @@ fn runtime(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
         tree.common.join("config"),
         home.join(".gitconfig"),
     ];
-    let (var, dir, names) = if spec.provider == 0 {
-        (
-            "CODEX_HOME",
-            ".codex",
-            &["config.toml", "hooks.json", "rules/default.rules"][..],
-        )
+    let (var, dir, system) = if spec.provider == 0 {
+        ("CODEX_HOME", ".codex", "/etc/codex")
     } else {
         (
             "CLAUDE_CONFIG_DIR",
             ".claude",
-            &["settings.json", "settings.local.json", ".claude.json"][..],
+            if cfg!(target_os = "macos") {
+                "/Library/Application Support/ClaudeCode"
+            } else {
+                "/etc/claude-code"
+            },
         )
     };
     let config = std::env::var_os(var)
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(dir));
-    ensure!(
-        config.is_absolute(),
-        "Provider configuration path must be absolute."
-    );
-    for name in names {
-        files.push(config.join(name));
-    }
-    if spec.provider == 1 {
-        files.push(home.join(".claude.json"));
-    }
-    if let Some(parent) = tree.path.parent() {
-        for folder in parent.ancestors() {
-            for name in names {
-                files.push(folder.join(dir).join(name));
-            }
-            files.push(folder.join(".mcp.json"));
-        }
-    }
+    files.extend(policy::local(
+        spec.provider,
+        &config,
+        Path::new(system),
+        &home,
+        tree.path.parent().context("No worktree parent")?,
+    )?);
+    let local = files.iter().filter(|p| p.is_file()).cloned().collect();
+    let project = policy::Project::read(tree, spec.provider)?;
     let fingerprint = fingerprint(&files).context("Cannot verify provider files.")?;
     Ok(Runtime {
         client,
         program,
         search,
         fingerprint,
+        local,
+        project,
     })
 }
 
@@ -420,7 +423,11 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
                 .child(muted(provider).ml_2()),
         )
         .child(div().text_sm().child(spec.task.clone()))
-        .child(muted(format!("Provider · {}", r.runtime.program.display())))
+        .child(
+            row()
+                .child(muted(format!("Provider · {}", r.runtime.program.display())).mr_2())
+                .child(action("i", "Checked files", cx).ml_auto()),
+        )
         .child(field(t, 0, "Model ID · Leave blank for provider default"));
     let mut tree = panel()
         .child(
@@ -512,7 +519,26 @@ impl Root {
         let t = &mut b.tools;
         let s = t.tasks.schedules.as_mut().unwrap();
         if let Some(review) = s.launch.as_mut() {
+            if let Some(page) = s.inputs {
+                match key {
+                    "i" | "escape" => s.inputs = None,
+                    "left" | "up" => s.inputs = Some(page.saturating_sub(1)),
+                    "right" | "down" => s.inputs = Some((page + 1).min(review.pages() - 1)),
+                    _ => return true,
+                }
+                if let Some(scroll) = &s.review_scroll {
+                    scroll.set_offset(Default::default());
+                }
+                return true;
+            }
             match key {
+                "i" => {
+                    b.focus.focus(w);
+                    s.inputs = Some(0);
+                    if let Some(scroll) = &s.review_scroll {
+                        scroll.set_offset(Default::default());
+                    }
+                }
                 "escape" => {
                     s.launch = None;
                     s.review_scroll = None;
@@ -963,6 +989,9 @@ impl Review {
                 resolve(self.spec(), &self.tree)? == self.runtime,
                 "Provider settings changed."
             );
+            self.runtime
+                .project
+                .verify(&self.tree.path, self.spec().provider)?;
             let _lock = crate::recovery::Lease::acquire(path.to_owned()).context("Board busy.")?;
             let board = tasks::load(path)?;
             ensure!(
@@ -1044,10 +1073,12 @@ mod tests {
     use core::prelude::v1::test;
     use std::fs;
 
-    fn fake(spec: &Spec, _: &git::WorktreePlan) -> Result<Runtime> {
+    fn fake(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
         let client = spec.directory.parent().unwrap().join("client");
         Ok(Runtime {
             fingerprint: fingerprint(std::slice::from_ref(&client))?,
+            local: vec![client.clone()],
+            project: policy::Project::read(tree, spec.provider)?,
             client,
             program: "/bin/cat".into(),
             search: "/bin:/usr/bin".into(),
@@ -1351,6 +1382,13 @@ mod tests {
             })
             .unwrap();
             cx.run_until_parked();
+            keys(cx, "i right enter");
+            assert!(cx.pending_prompt().is_none());
+            h.update(cx, |r, _, _| {
+                assert_eq!(r.tool().tasks.schedules.as_ref().unwrap().inputs, Some(0))
+            })
+            .unwrap();
+            keys(cx, "escape");
             keys(cx, if privacy { "1 r enter" } else { "1 enter" });
             cx.simulate_prompt_answer("Cancel");
             cx.run_until_parked();
@@ -1539,6 +1577,37 @@ mod tests {
         .unwrap();
     }
 
+    #[gpui::test]
+    fn agent_schedule_policy_drift_stops_before_provider(cx: &mut gpui::TestAppContext) {
+        fn changed(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
+            let rt = fake(spec, tree)?;
+            if tree.path.is_dir() {
+                fs::create_dir_all(tree.path.join(".codex"))?;
+                fs::write(tree.path.join(".codex/config.toml"), "example = true")?;
+            }
+            Ok(rt)
+        }
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        let review = Review::build(schedule, changed).unwrap();
+        let settings = LaunchSettings {
+            scroll: 4096,
+            colors: [None; 3],
+            palette: None,
+        };
+        let result = review.launch(
+            &path,
+            "",
+            settings,
+            changed,
+            &AtomicBool::new(true),
+            cx.background_executor.clone(),
+            || at,
+        );
+        assert!(format!("{:#}", result.err().unwrap()).contains("Project policy"));
+        assert!(!review.tree.path.join("received").exists());
+        assert_eq!(tasks::load(&path).unwrap().items[1].phase, Phase::Failed);
+    }
     #[gpui::test]
     fn agent_schedule_isolated_launch_guard_and_timeout(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = fixture(cx).unwrap();

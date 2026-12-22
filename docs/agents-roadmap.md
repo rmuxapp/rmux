@@ -406,3 +406,22 @@ tests covered invalid model input, confirmation, revocation and scrolling
 to the second field with Tab. Offscreen dark and narrow light renders
 used sample tasks. Live mixed providers, sleep during a chain and external
 policy changes still need validation.
+
+### Scheduled launch file checks
+
+Single-task and workflow reviews now expose the file paths checked for
+each step. Host checks include the resolved executable path, selected
+system policy files, and bounded scans of provider settings, rules,
+hooks and skills. A Git tree listing from the reviewed commit supplies
+the expected project files. The new worktree must match those paths,
+executable bits and raw blob contents before the provider starts.
+
+39 focused tests passed. Temporary Git and local configuration fixtures
+covered same-length edits, added rules, managed settings, links, deleted
+instructions and an ignored Claude settings file with clean Git status.
+An injected post-checkout Codex setting failed the attempt before the
+stand-in executable wrote its marker. Six affected tests passed again
+after layout and ancestor scan changes. Offscreen GPUI at 1280 × 880
+and 720 × 740 used synthetic host paths and a temporary Git commit.
+External tool behavior, live providers, server or OS-managed policy
+and concurrent edits after the last check remain outside this evidence.

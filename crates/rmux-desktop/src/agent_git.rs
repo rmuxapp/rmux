@@ -21,7 +21,7 @@ pub(super) struct Tree {
     pub locked: bool,
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_with_input(dir, args, Stdio::null())
 }
 

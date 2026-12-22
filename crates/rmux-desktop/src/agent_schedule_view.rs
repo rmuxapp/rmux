@@ -17,6 +17,8 @@ pub(super) struct Panel {
     runs: Option<runs::Cursor>,
     #[cfg(unix)]
     launch: Option<launch::Review>,
+    #[cfg(unix)]
+    inputs: Option<usize>,
     pub(super) review_scroll: Option<ScrollHandle>,
     #[cfg(unix)]
     anchors: Vec<std::rc::Rc<std::cell::Cell<gpui::Pixels>>>,
@@ -40,6 +42,10 @@ impl Panel {
         panel
     }
     pub fn guide(&self) -> &'static [(&'static str, &'static str)] {
+        #[cfg(unix)]
+        if self.inputs.is_some() {
+            return &[("←→", "Page"), ("Esc", "Review")];
+        }
         #[cfg(unix)]
         if self.launch.is_some() {
             return &[
@@ -448,6 +454,9 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         .gap_3();
     #[cfg(unix)]
     if let Some(review) = &s.launch {
+        if let Some(page) = s.inputs {
+            return body.child(review.checked_files(page, cx));
+        }
         return body.child(launch::editor(t, review, cx));
     }
     if let Some(c) = s.runs.as_ref() {

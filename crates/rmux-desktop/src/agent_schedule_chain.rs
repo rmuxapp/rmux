@@ -71,7 +71,8 @@ impl Review {
                 .child(
                     row()
                         .child(badge(format!("{count} steps"), color::accent()).mr_2())
-                        .child(muted(self.schedule.zone.clone())),
+                        .child(muted(self.schedule.zone.clone()))
+                        .child(action("i", "Checked files", cx).ml_auto()),
                 )
                 .child(title(self.schedule.flow.name.clone()).text_base())
                 .child(muted(format!(
@@ -154,5 +155,82 @@ impl Review {
             );
         }
         body
+    }
+}
+
+const PAGE_FILES: usize = 6;
+impl Review {
+    fn inputs(&self) -> impl Iterator<Item = (u64, &'static str, &str)> {
+        std::iter::once((self.step, &self.runtime))
+            .chain(self.targets.iter().map(|t| (t.step, &t.runtime)))
+            .flat_map(|(step, r)| {
+                let id = self.schedule.flow.steps[step].id;
+                r.local
+                    .iter()
+                    .map(move |p| (id, "Host", p.to_str().unwrap_or("Non-UTF-8 path")))
+                    .chain(r.project.paths().map(move |p| (id, "Commit", p)))
+            })
+    }
+    pub(super) fn pages(&self) -> usize {
+        self.inputs().count().div_ceil(PAGE_FILES).max(1)
+    }
+    pub(in super::super) fn checked_files(&self, page: usize, cx: &Cx) -> Div {
+        let count = self.inputs().count();
+        let pages = self.pages();
+        let bar = row()
+            .child(action("escape", "‹ Review", cx).mr_2())
+            .child(title("Checked files"))
+            .when(pages > 1, |r| {
+                r.child(muted(format!("{} of {pages}", page + 1)).ml_auto().mr_2())
+                    .when(page > 0, |d| d.child(action("left", "Previous", cx).mr_2()))
+                    .when(page + 1 < pages, |d| d.child(action("right", "Next", cx)))
+            });
+        let mut body = div().flex().flex_col().gap_3()
+            .child(bar)
+            .child(muted(format!("{count} files · Changes stop automatic launch. Review again to approve new settings.")));
+        let entries = self
+            .inputs()
+            .skip(page * PAGE_FILES)
+            .take(PAGE_FILES)
+            .collect::<Vec<_>>();
+        for group in entries.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
+            let (id, source, _) = group[0];
+            let host = source == "Host";
+            let header = row()
+                .child(
+                    title(if host { "Host files" } else { "Project files" })
+                        .text_base()
+                        .mr_2(),
+                )
+                .when(!self.targets.is_empty(), |d| {
+                    d.child(muted(format!("Step #{id}")))
+                })
+                .child(
+                    badge(
+                        if host {
+                            "This computer"
+                        } else {
+                            "Reviewed commit"
+                        },
+                        if host {
+                            color::accent()
+                        } else {
+                            color::success()
+                        },
+                    )
+                    .ml_auto(),
+                );
+            let mut list = panel().gap_2().child(header);
+            for (_, _, path) in group {
+                list = list.child(
+                    div()
+                        .text_sm()
+                        .font_family(FONT_FAMILY)
+                        .child((*path).to_owned()),
+                );
+            }
+            body = body.child(list);
+        }
+        body.child(muted("rmux checks each new worktree before starting the provider. Remote policy, external tools and plugins can change independently."))
     }
 }
