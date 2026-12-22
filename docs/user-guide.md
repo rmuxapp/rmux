@@ -396,7 +396,8 @@ Pairing shares status, progress, a generic provider label and numbered
 locations for this window, including future sessions. Programs supply their
 own status. The default view omits names, paths, prompts and terminal text.
 Pairing alone gives no terminal access. A device can propose a reply only
-when invited. It cannot send keystrokes, launch commands or resume sessions.
+when invited. Launch and resume requests require a separate offer and desktop
+approval. A device cannot supply a command or send keystrokes.
 
 A host session lasts up to eight hours. Up to four browser tabs can pair.
 Repeat on another host with a different port and use a separate tab.
@@ -411,6 +412,30 @@ to revoke a device or **X** to stop all sharing for this window. The listener
 also stops after the last grant and pairing request expire or are removed.
 Closing the window, changing profiles, turning off Agents or enabling privacy
 mode ends sharing. Already received data cannot be recalled.
+
+#### Request a launch or resume from a paired device
+
+1. On the desktop, highlight a ready saved task in **Tasks** or a closed,
+   resumable conversation in **History**. Press **Y** for **Offer to device**.
+   In History, leave the search field first. This takes you to **Devices**.
+2. Choose the connected device with **↑↓**. Press **L** and verify the
+   device code, host and exact label before choosing **Share offer**.
+   A launch shares the provider, task number and workspace name. A resume
+   shares the provider, folder name and first eight session ID characters.
+   The prompt, full path and remaining history stay on the desktop.
+3. On the phone, tap **Review request**, check the host and target,
+   then tap **Confirm request**. You can withdraw until desktop approval.
+4. In **Devices**, select that device and press **L** to review. Check
+   the folder and prompt or provider session, then choose **Launch** or
+   **Resume**. A new workspace opens in the background. Resume reopens
+   the conversation without submitting the original task.
+
+Press **K** to cancel an outstanding offer. Each offer is single-use,
+expires after five minutes and ends if the device loses contact for ten
+seconds. Revocation stops pending requests. After approval, disconnecting
+does not stop the launch. If the result is unclear, check the desktop
+before retrying. A changed task, missing session or busy host can prevent
+startup.
 
 #### Share one terminal screen
 

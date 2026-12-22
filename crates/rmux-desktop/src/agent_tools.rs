@@ -16,6 +16,7 @@ mod sources;
 #[path = "agent_task_view.rs"]
 mod task_view;
 use crate::agent_tasks;
+use crate::agent_remote::dispatch::{Target as DeviceJob, Receipt};
 #[path = "agent_review.rs"]
 mod review;
 use super::*;
@@ -112,6 +113,7 @@ enum Page {
 }
 #[derive(Default)]
 pub(super) struct Tools {
+    device_job: Option<Box<DeviceJob>>,
     page: Page,
     memory: memory::Memory,
     history: history::History,
@@ -507,6 +509,7 @@ impl Root {
         if key != "b" {
             t.task_return = None;
         }
+        t.device_job = None;
         t.scheduled = Default::default();
         t.tasks = task_view::Tasks::default();
         t.memory = Default::default();
@@ -1130,6 +1133,24 @@ impl Root {
         resume: Option<(PathBuf, crate::agent_history::Entry)>,
         command: impl FnOnce(usize, &str) -> Result<Vec<std::ffi::OsString>> + Send + 'static,
     ) {
+        self.launch_from(w, cx, resume, None, command);
+    }
+    fn launch_from(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+        mut resume: Option<(PathBuf, crate::agent_history::Entry)>,
+        device: Option<(DeviceJob, Receipt)>,
+        command: impl FnOnce(usize, &str) -> Result<Vec<std::ffi::OsString>> + Send + 'static,
+    ) {
+        let mut requested = None;
+        let mut receipt = device.map(|(job, receipt)| {
+            match job {
+                DeviceJob::Task(file, item) => requested = Some((file, item)),
+                DeviceJob::Resume(file, entry) => resume = Some((file, entry)),
+            }
+            receipt
+        });
         let Some(b) = &self.dashboard else { return };
         let t = &b.tools;
         if t.busy || t.tasks.drafting || t.memory.editor.is_some() {
@@ -1144,7 +1165,11 @@ impl Root {
         }
         let only = t.page == Page::Create;
         let (dir, base, branch, isolate, split, provider, task, name) =
-            if let Some((path, entry)) = &resume {
+            if let Some((_, item)) = &requested {
+                let s = &item.spec;
+                (s.directory.clone(), s.base.clone(), s.branch.clone(), s.isolated, s.split,
+                 s.provider, s.task.clone(), s.workspace.clone())
+            } else if let Some((path, entry)) = &resume {
                 if !crate::agent_resume::enabled(cx)
                     || crate::agent_history::active_path(cx).as_ref() != Some(path)
                 {
@@ -1210,7 +1235,10 @@ impl Root {
             prefs.terminal_colors(),
             prefs.effective_palette(),
         );
-        let queued = if t.page == Page::Launch
+        let queued = if let Some((file, item)) = requested {
+            let spec = item.spec.clone();
+            Some((file, item, spec))
+        } else if t.page == Page::Launch
             && let Some(item) = t.tasks.launch.clone()
         {
             let Some(path) =
@@ -1341,7 +1369,12 @@ impl Root {
                             w,
                             cx,
                         )?;
-                        if current && r.automation_available(cx).is_ok() {
+                        if let Some(receipt) = &mut receipt {
+                            receipt.started = true;
+                            if current {
+                                r.tool().message = "Device request started in a background workspace.".into();
+                            }
+                        } else if current && r.automation_available(cx).is_ok() {
                             r.select(i, w, cx);
                         } else if current {
                             r.tool().message = "Workspace started in the background.".into();

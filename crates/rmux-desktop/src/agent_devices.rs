@@ -1,4 +1,6 @@
 //! Local device controls for the window that owns the listener.
+#[path = "agent_device_launch.rs"]
+mod launch;
 use super::*;
 use crate::agent_remote::{
     Host, Report,
@@ -209,6 +211,9 @@ impl Root {
         {
             h.stop_view(None);
         }
+        if let Some(h) = &self.remote {
+            h.clear_invalid(cx);
+        }
     }
     fn publish_devices(&mut self, cx: &mut Cx) -> bool {
         self.enforce_device_settings(cx);
@@ -279,7 +284,9 @@ impl Root {
             cx.notify();
             return false;
         }
+        let pending_changed = host.request_changed();
         if host.screen_changed()
+            || pending_changed
             || self
                 .dashboard
                 .as_ref()
@@ -344,6 +351,14 @@ impl Root {
         if let Some(host) = &self.remote {
             let info = host.info();
             match key {
+                "l" | "k" => {
+                    if let Some((code, _, _)) = info
+                        .devices
+                        .get(self.dashboard.as_ref().unwrap().tools.index)
+                    {
+                        self.dispatch_key(code.clone(), key == "k", w, cx);
+                    }
+                }
                 "r" | "c" => {
                     if let Some((code, _, _)) = info
                         .devices
@@ -564,12 +579,16 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
         return body.child(panel().p_5().gap_3()
             .child(row().child(title("Monitor this window")).child(badge("Off",color::muted()).ml_2()))
             .child(muted("See agent status and progress on a phone or another computer."))
-            .child(muted("Shares numbered workspaces, tabs and panes. Viewing a terminal requires separate approval. Devices cannot type or launch commands."))
+            .child(muted("Pairing shares status only. Screen access, replies and launch requests require separate approval."))
             .when(cfg!(unix),|d|d.child(muted("Use Tailscale on both devices for a one-time QR code, or connect with an SSH tunnel and approve matching codes.")))
             .child(row().when(cfg!(unix),|d|d.child(primary(action("t","Connect via Tailscale",cx)).py_1())).child(action("p","Pair via SSH",cx))));
     };
     let info = host.info();
     let port = host.port;
+    let offered = info
+        .devices
+        .iter()
+        .any(|(code, _, _)| host.offered(code).is_some());
     body = body
         .child(
             row()
@@ -577,11 +596,15 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                 .child(
                     badge(
                         if info.views.is_empty() {
-                            "Status only"
+                            if offered {
+                                "Offer shared"
+                            } else {
+                                "Status only"
+                            }
                         } else {
                             "Screen shared"
                         },
-                        if info.views.is_empty() {
+                        if info.views.is_empty() && !offered {
                             color::success()
                         } else {
                             color::warning()
@@ -728,6 +751,21 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                     .ml_auto(),
                 ),
         );
+        if t.index != i
+            && let Some(o) = host.offered(&reply_code)
+        {
+            body = body.child(
+                muted(if o.pending {
+                    "Request ready · Select device to review"
+                } else {
+                    "Awaiting device"
+                })
+                .text_color(color::accent()),
+            );
+        }
+        if t.index == i && online {
+            body = launch::controls(body, host, &reply_code, t.device_job.as_deref(), cx);
+        }
         if let Some((_, label, minutes)) = sharing {
             body = body.child(
                 muted(format!("Sharing {label} · {minutes} min left")).text_color(color::warning()),

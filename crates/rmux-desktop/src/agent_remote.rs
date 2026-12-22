@@ -1,4 +1,6 @@
 //! Window-scoped status and separately authorized screen views.
+#[path = "agent_dispatch.rs"]
+pub(crate) mod dispatch;
 #[path = "agent_push.rs"]
 mod push;
 #[path = "agent_screen.rs"]
@@ -40,6 +42,7 @@ pub struct Report {
     pub progress: Option<u8>,
 }
 struct Grant {
+    dispatch: dispatch::Dispatch,
     view: Option<screen::View>,
     alerts: Option<push::Alerts>,
     key: String,
@@ -83,6 +86,7 @@ impl State {
     }
     fn prune(&mut self, now: Instant) {
         self.expire_views(now);
+        self.expire_dispatch(now);
         if self.invite.is_some_and(|e| e <= now) {
             self.invite = None
         }
@@ -155,6 +159,7 @@ impl State {
         let json = serde_json::json!({"key":key,"code":code,"host":self.host}).to_string();
         self.invite = None;
         self.pending = Some(Grant {
+            dispatch: Default::default(),
             view: None,
             alerts: None,
             code,
@@ -181,7 +186,7 @@ impl State {
         peer.last = now;
         (
             200,
-            serde_json::json!({"host":self.host,"reports":self.reports,"view":peer.view.as_ref().map(|v|v.status(now)),"alerts":peer.alerts.as_ref().map(push::Alerts::status)}).to_string(),
+            serde_json::json!({"host":self.host,"reports":self.reports,"dispatch":peer.dispatch.status(now),"view":peer.view.as_ref().map(|v|v.status(now)),"alerts":peer.alerts.as_ref().map(push::Alerts::status)}).to_string(),
         )
     }
 }
@@ -192,6 +197,7 @@ pub struct Host {
     stop: async_channel::Sender<()>,
     pub task: Option<gpui::Task<()>>,
     last_screen: std::cell::Cell<bool>,
+    last_request: std::cell::Cell<bool>,
 }
 pub struct Info {
     pub views: Vec<(String, String, u64)>,
@@ -257,6 +263,7 @@ impl Host {
             stop,
             task: None,
             last_screen: Default::default(),
+            last_request: Default::default(),
         })
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -488,6 +495,12 @@ fn route_body<B>(req: Request<B>, port: u16, shared: &Shared, body: &[u8]) -> Re
         "/status" => {
             let (code, data) = state.status(key, now);
             respond(code, "application/json", data)
+        }
+        "/request" | "/withdraw"
+            if header("x-rmux-ticket")
+                .is_some_and(|id| state.request_dispatch(key, id, path == "/withdraw", now)) =>
+        {
+            respond(204, "text/plain", "")
         }
         "/draft" if header("x-rmux-ticket").is_some_and(|id| state.propose(key, id, body, now)) => {
             respond(204, "text/plain", "")

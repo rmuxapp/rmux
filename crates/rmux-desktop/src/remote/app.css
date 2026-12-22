@@ -48,10 +48,20 @@ progress {display:block; width:100%; height:.55rem; margin-top:.8rem; accent-col
 #replyState {font-size:.9rem; margin:.45rem 0 .8rem}
 #answer {display:block; width:100%; margin:.4rem 0 .75rem; background:#10131a; color:inherit; font:inherit; border:1px solid #595f71; border-radius:.6rem; min-height:46px; padding:.65rem}
 #answer:focus-visible {outline:2px solid #aa9bf3; outline-offset:2px}
-#sendDraft {background:#b7a6fa;color:#14131b}
+#offerAction.request,#sendDraft {background:#b7a6fa;color:#14131b}
 button:disabled {opacity:.65}
 @media (prefers-color-scheme:light) {
   #answer {background:#fff;border-color:#a5b2c2}
   #answer:focus-visible {outline-color:#0757a7}
-  #sendDraft {background:#0757a7;color:white}
+  #offerAction.request,#sendDraft {background:#0757a7;color:white}
 }
+
+#offer {border-color:#8072bb}
+#offerLabel {font-weight:600; overflow-wrap:anywhere; margin:.9rem 0 .35rem}
+#offerState {color:#b6b6c4; font-size:.9rem}
+#offerBack {margin-top:.65rem}
+@media (prefers-color-scheme:light) {
+  #offer {border-color:#6397cf}
+  #offerState {color:#515e70}
+}
+#offerTime {font-variant-numeric:tabular-nums}

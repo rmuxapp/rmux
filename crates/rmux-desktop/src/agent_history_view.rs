@@ -52,6 +52,10 @@ impl Root {
                 h.selected = next % PAGE_SIZE;
                 h.scroll.scroll_to_item(h.selected);
             }
+            "y" if index < entries.len() && crate::agent_resume::enabled(cx) => {
+                let entry = entries[index].clone();
+                self.choose_device(DeviceJob::Resume(path, entry), w, cx);
+            }
             "enter" if crate::agent_resume::enabled(cx) => {
                 let Some(e) = entries.get(index).copied().cloned() else {
                     return false;
@@ -544,16 +548,32 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
                                     }
                                 } else {
                                     let entry = (*e).clone();
+                                    let offer = entry.clone();
+                                    let file = path.clone();
                                     d.child(
                                         button(
-                                            ("history-resume", i),
-                                            "Resume",
+                                            ("history-device", i),
+                                            "Offer to device",
                                             false,
                                             cx,
-                                            move |r, w, cx| r.confirm_resume(entry.clone(), w, cx),
+                                            move |r, w, cx| {
+                                                r.choose_device(
+                                                    DeviceJob::Resume(file.clone(), offer.clone()),
+                                                    w,
+                                                    cx,
+                                                )
+                                            },
                                         )
+                                        .child(crate::keycap::cap("Y"))
                                         .ml_auto(),
                                     )
+                                    .child(button(
+                                        ("history-resume", i),
+                                        "Resume",
+                                        false,
+                                        cx,
+                                        move |r, w, cx| r.confirm_resume(entry.clone(), w, cx),
+                                    ))
                                 }
                             },
                         )
@@ -597,11 +617,22 @@ mod tests {
     use rmux_terminal::program_status::State;
     #[gpui::test]
     fn agent_hibernate_confirmation_and_recovery(cx: &mut gpui::TestAppContext) {
+        recover(cx, false);
+    }
+    #[gpui::test]
+    fn agent_devices_resume_after_hibernate(cx: &mut gpui::TestAppContext) {
+        recover(cx, true);
+    }
+    fn recover(cx: &mut gpui::TestAppContext, device: bool) {
         use std::{fs, os::unix::net::UnixDatagram, thread, time::Duration};
         let dir = tempfile::tempdir().unwrap();
         if std::env::var_os("RMUX_TEST_HIBERNATE_CHILD").is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .arg("agent_hibernate_confirmation_and_recovery")
+                .arg(if device {
+                    "agent_devices_resume_after_hibernate"
+                } else {
+                    "agent_hibernate_confirmation_and_recovery"
+                })
                 .env("RMUX_TEST_HIBERNATE_CHILD", "1")
                 .env("CODEX_HOME", dir.path())
                 .output()
@@ -724,19 +755,48 @@ mod tests {
         .unwrap();
         fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
         let received = dir.path().join("received");
-        for answer in ["Cancel", "Resume"] {
-            let client = client.clone();
+        if device {
+            let (code, active) = h
+                .update(cx, |r, _, cx| {
+                    let host =
+                        crate::agent_remote::Host::start(crate::agent_tasks::path(cx).unwrap())
+                            .unwrap();
+                    let code = host.paired_fixture();
+                    r.remote = Some(host);
+                    (code, r.workspace_state.active)
+                })
+                .unwrap();
+            cx.simulate_keystrokes(h.into(), "y l");
+            cx.simulate_prompt_answer("Share offer");
+            cx.run_until_parked();
             h.update(cx, |r, w, cx| {
-                assert_eq!(r.workspace_state.entries.len(), 2);
-                assert!(!received.exists());
-                r.resume_with(updated.clone(), w, cx, move |provider, id| {
+                let host = r.remote.as_ref().unwrap();
+                let ticket = host.offered(&code).unwrap().id;
+                assert_eq!(host.request_fixture(&code, &ticket, false), 204);
+                r.dispatch_with(code, false, w, cx, move |provider, id| {
                     super::client_command(client, provider, id)
                 });
             })
             .unwrap();
-            assert!(cx.pending_prompt().unwrap().0.contains("Resume"));
-            cx.simulate_prompt_answer(answer);
+            cx.simulate_prompt_answer("Resume");
             cx.run_until_parked();
+            h.update(cx, |r, _, _| assert_eq!(r.workspace_state.active, active))
+                .unwrap();
+        } else {
+            for answer in ["Cancel", "Resume"] {
+                let client = client.clone();
+                h.update(cx, |r, w, cx| {
+                    assert_eq!(r.workspace_state.entries.len(), 2);
+                    assert!(!received.exists());
+                    r.resume_with(updated.clone(), w, cx, move |provider, id| {
+                        super::client_command(client, provider, id)
+                    });
+                })
+                .unwrap();
+                assert!(cx.pending_prompt().unwrap().0.contains("Resume"));
+                cx.simulate_prompt_answer(answer);
+                cx.run_until_parked();
+            }
         }
         for _ in 0..200 {
             cx.run_until_parked();

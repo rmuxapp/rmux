@@ -19,6 +19,13 @@
 <input id="link" type="password" required autocomplete="off" placeholder="Private link from QR code">
 <button>Connect</button>
 </form>
+<section id="offer" hidden aria-labelledby="offerTitle">
+<div class="row"><strong id="offerTitle"></strong><small id="offerTime"></small></div>
+<p id="offerLabel" dir="auto"></p>
+<p id="offerState" role="status"></p>
+<button id="offerAction" type="button"></button>
+<button id="offerBack" type="button" hidden>Back</button>
+</section>
 <section id="screen" hidden aria-label="Shared terminal">
 <div class="row"><strong>Terminal</strong><small id="remaining"></small></div>
 <p id="screenTarget"></p>

@@ -564,6 +564,7 @@ impl WorkspaceWindow {
             )
         };
         let sharing = agents && self.remote.is_some();
+        let request = sharing && self.remote.as_ref().is_some_and(|host| host.request_pending());
         let screen = sharing && self.remote.as_ref().is_some_and(|host| host.sharing_screen());
         let show_hints = cx.global::<Preferences>().sidebar_shortcut_hints;
         let narrow = width < 200.
@@ -623,8 +624,8 @@ impl WorkspaceWindow {
                     })
                     .child(title)
                     .when(sharing, |label| label.child(div().text_size(px(10.))
-                        .text_color(if screen { color::warning() } else { color::success() })
-                        .child(if screen { "Screen on" } else { "Sharing" }))),
+                        .text_color(if screen || request { color::warning() } else { color::success() })
+                        .child(if screen { "Screen on" } else if request { "Request" } else { "Sharing" }))),
             )
             .when(count > 0 && cx.global::<Preferences>().agents_count, |d| {
                 d.child(

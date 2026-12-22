@@ -140,8 +140,21 @@ question, permission and authentication prompts, invalid text, a second
 device, replay, withdrawal, expiry, paused screens and revocation during
 review. A headless phone browser and offscreen desktop exercised the
 loopback request, review and paste flow with a synthetic question.
-Live devices and providers, independent review, interactive terminal
-ownership across reconnects, launch and resume remain open.
+Live devices and providers, independent review and interactive terminal
+ownership across reconnects remain open.
+
+Devices can request a single saved task launch or exact history resume
+after the desktop offers that target for five minutes. The phone confirms
+the host and target, then the desktop reviews and approves the request.
+Approval consumes the request before preparing the background workspace.
+The normal task lease, dependency checks and provider session validation
+apply. Thirty-three focused tests passed across remote access, tasks and
+history. They cover wrong devices, duplicate submission and approval,
+withdrawal during desktop review, stale contact, revocation, background
+launch and resume after hibernation with a fixture client recording just
+the provider, resume verb and session ID. A loopback browser and offscreen
+desktop exercised a launch with a synthetic task and local test executable.
+Physical phone and live provider checks remain outstanding.
 
 GitHub in Worktrees previews origin locally, then requests an explicit read
 of open issues, pull requests and combined check states. Fixture tests cover

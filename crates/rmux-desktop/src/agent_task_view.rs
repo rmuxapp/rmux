@@ -421,6 +421,9 @@ impl Root {
                 state.scroll.scroll_to_item(state.selected);
             }
             "j" | "g" | "v" => self.open_task_link(&item, key, w, cx),
+            "y" if state.board.ready(&item) => {
+                self.choose_device(DeviceJob::Task(path, item), w, cx);
+            }
             "t" if state.board.ready(&item) => {
                 if !state.team.selected.remove(&item.id) {
                     state.team.selected.insert(item.id);
@@ -687,6 +690,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             buttons = buttons.child(primary(action("task-act", text, "enter")).py_1());
         }
         if s.board.ready(item) {
+            buttons = buttons.child(action("task-device", "Offer to device", "y"));
             buttons = buttons.child(action(
                 "task-team-toggle",
                 if s.team.selected.contains(&item.id) {

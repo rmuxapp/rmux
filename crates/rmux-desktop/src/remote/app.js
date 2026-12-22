@@ -142,10 +142,71 @@ function showScreenAfterHide() {
     clearScreen();
     showScreen(info);
 }
-window.addEventListener("pagehide", clearScreen);
+window.addEventListener("pagehide", () => { clearScreen(); showOffer(null); });
+
+// Keep device actions attached to an exact, desktop-selected offer through
+// polling. A replacement always requires a fresh confirmation.
+let offer, confirming = false, submitting;
+function showOffer(next) {
+    if (next?.id !== offer?.id || next?.state !== "open") confirming = false;
+    offer = next;
+    el("offer").hidden = !next;
+    el("offerLabel").textContent = next?.label || "";
+    el("offerTime").textContent = next?.id
+        ? Math.floor(next.seconds / 60) + ":" + String(next.seconds % 60).padStart(2, "0") + " left"
+        : "";
+    if (!next) {
+        el("offerState").textContent = "";
+        el("offerTitle").textContent = "";
+        return;
+    }
+    const open = next.state === "open", pending = next.state === "pending";
+    el("offerTitle").textContent = next.action ? next.action + " request" : "Device request";
+    const messages = {
+        open: confirming ? "Confirm the target above and host " + session.host + ". The desktop must approve before starting."
+            : "Open a background workspace on the paired desktop with approval.",
+        pending: "Waiting for desktop approval. You can withdraw before approval.",
+        starting: "Approved. Preparing a workspace…",
+        started: "Workspace opened on the desktop.",
+        cancelled: "Request cancelled. Nothing started.",
+        expired: "Offer expired. Ask for a new offer on the desktop.",
+        failed: "Unable to confirm startup. Check the desktop before retrying."
+    };
+    const msg = messages[next.state] || "";
+    if (el("offerState").textContent !== msg) el("offerState").textContent = msg;
+    el("offerAction").hidden = !open && !pending;
+    el("offerAction").disabled = !!submitting;
+    el("offerAction").classList.toggle("request", open);
+    el("offerAction").textContent = pending ? "Withdraw request" : confirming ? "Confirm request" : "Review request";
+    el("offerBack").hidden = !confirming || !!submitting;
+}
+el("offerBack").onclick = () => { confirming = false; showOffer(offer); };
+el("offerAction").onclick = async () => {
+    if (!offer?.id || !session || document.hidden || submitting) return;
+    if (offer.state === "open" && !confirming) {
+        confirming = true;
+        showOffer(offer);
+        return;
+    }
+    const peer = session, id = offer.id, state = offer.state;
+    submitting = id;
+    el("offerAction").disabled = true;
+    el("offerBack").hidden = true;
+    try {
+        const response = await request(state === "pending" ? "/withdraw" : "/request", peer.key, null, null, id);
+        if (!response.ok) throw Error();
+    } catch {
+        if (session === peer && offer?.id === id && state === offer.state) {
+            confirming = false;
+            el("offerState").textContent = "Check the request status before trying again.";
+        }
+    } finally {
+        submitting = undefined;
+    }
+};
 
 function clearView(message, keepScreen = false) {
-    if (!keepScreen) clearScreen();
+    if (!keepScreen) { clearScreen(); showOffer(null); }
     el("alerts").hidden = true;
     el("status").textContent = message;
     el("agents").replaceChildren();
@@ -167,8 +228,8 @@ function item(tag, text) {
     node.textContent = text;
     return node;
 }
-function render(reports) {
-    clearView("Connected · Read only · " + (reports.length || "No") +
+function render(reports, dispatch) {
+    clearView((dispatch?.id ? "Connected · " : "Connected · Read only · ") + (reports.length || "No") +
         (reports.length === 1 ? " live agent" : " live agents"), true);
     for (const r of reports) {
         const card = document.createElement("article");
@@ -204,7 +265,8 @@ async function poll(peer) {
             const data = await result.json();
             if (peer !== session || document.hidden) return;
             if (peer.host !== data.host) return reset("Host changed. Pair again.");
-            render(data.reports);
+            render(data.reports, data.dispatch);
+            showOffer(data.dispatch);
             showAlerts(data.alerts);
             showScreen(data.view);
             if (reading) readScreen();
