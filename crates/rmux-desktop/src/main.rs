@@ -6401,6 +6401,7 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         if !live_rpc_stdio && benchmark_panes.is_none() { window_view::agent_menu::install(cx); }
+        if !live_rpc_stdio && benchmark_panes.is_none() { agent_tasks::schedules::install(cx); }
         open_project::listen(project_receiver, cx);
         let socket_directory = std::env::var_os("RMUX_SOCKET_DIR").map(std::path::PathBuf::from)
             .or_else(|| cx.global::<Preferences>().socket_directory.clone());

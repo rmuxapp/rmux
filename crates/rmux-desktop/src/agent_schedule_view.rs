@@ -1,0 +1,690 @@
+//! Keyboard-first scheduling for the local Tasks board.
+use super::*;
+use tasks::schedules::{Operation as Op, Outcome, Source, time};
+use tasks::workflows::Workflow;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    pub index: usize,
+    scroll: ScrollHandle,
+    draft: Option<Draft>,
+}
+struct Draft {
+    source: usize,
+    preview: Vec<i64>,
+}
+const PRESETS: [(&str, &str); 3] = [
+    ("Weekdays", "0 9 * * 1-5"),
+    ("Daily", "0 9 * * *"),
+    ("Hourly", "0 * * * *"),
+];
+impl Panel {
+    pub fn at(index: usize) -> Self {
+        let panel = Self {
+            index,
+            ..Self::default()
+        };
+        panel.scroll.scroll_to_item(index);
+        panel
+    }
+    pub fn guide(&self) -> &'static [(&'static str, &'static str)] {
+        match &self.draft {
+            None => &[
+                ("↑↓", "Schedule"),
+                ("N", "New"),
+                ("R", "Refresh"),
+                ("Esc", "Tasks"),
+            ],
+            Some(d) if d.preview.is_empty() => &[
+                ("↑↓", "Source"),
+                ("Tab", "Edit"),
+                ("Enter", "Preview"),
+                ("Esc", "Back"),
+            ],
+            Some(_) => &[("Enter", "Confirm"), ("Esc", "Edit")],
+        }
+    }
+}
+fn source(board: &Board, index: usize) -> Source {
+    if let Some(item) = board.items.get(index) {
+        Source::Task(item.id)
+    } else {
+        Source::Workflow(index - board.items.len())
+    }
+}
+impl Tools {
+    fn create_schedule(&self, cx: &App) -> Result<Op> {
+        let draft = self
+            .tasks
+            .schedules
+            .as_ref()
+            .and_then(|s| s.draft.as_ref())
+            .context("Choose a source.")?;
+        let source = source(&self.tasks.board, draft.source);
+        let flow = source.snapshot(&self.tasks.board)?;
+        Ok(Op::Create {
+            source,
+            flow,
+            expression: self.value(0, cx),
+            zone: self.value(1, cx),
+            first: *draft.preview.first().context("Preview first.")?,
+        })
+    }
+}
+impl Root {
+    fn begin_schedule(&mut self, w: &mut Window, cx: &mut Cx) {
+        let t = self.tool();
+        let selected = t
+            .tasks
+            .selected
+            .min(t.tasks.board.items.len().saturating_sub(1));
+        let Some(s) = &mut t.tasks.schedules else {
+            return;
+        };
+        s.draft = Some(Draft {
+            source: selected,
+            preview: vec![],
+        });
+        t.fields.clear();
+        for text in [PRESETS[0].1.to_string(), time::local()] {
+            let field = cx.new(|cx| TextField::new(&text, cx));
+            cx.subscribe_in(&field, w, |r, f, e: &EditEvent, w, cx| {
+                let Some(b) = &mut r.dashboard else { return };
+                if b.tools.tasks.schedules.is_none() || !b.tools.fields.contains(f) {
+                    return;
+                }
+                match e {
+                    EditEvent::Changed(_) => {
+                        b.tools.message.clear();
+                    }
+                    EditEvent::Submitted { .. } | EditEvent::Cancelled => b.focus.focus(w),
+                }
+                cx.notify();
+            })
+            .detach();
+            t.fields.push(field);
+        }
+    }
+    pub(super) fn schedule_key(&mut self, key: &str, w: &mut Window, cx: &mut Cx) -> bool {
+        let b = self.dashboard.as_mut().unwrap();
+        let t = &mut b.tools;
+        let Some(s) = &mut t.tasks.schedules else {
+            return false;
+        };
+        let board = &t.tasks.board;
+        let count = board.items.len() + board.workflows.len();
+        t.message.clear();
+        if let Some(draft) = &mut s.draft {
+            if key == "escape" {
+                b.focus.focus(w);
+                if draft.preview.is_empty() {
+                    s.draft = None;
+                    t.fields.clear();
+                } else {
+                    draft.preview.clear();
+                }
+                return true;
+            }
+            if !draft.preview.is_empty() {
+                if key != "enter" {
+                    return false;
+                }
+                match t.create_schedule(cx) {
+                    Ok(op) => self.confirm_schedule(op, w, cx),
+                    Err(e) => t.message = e.to_string(),
+                }
+                return true;
+            }
+            match key {
+                "tab" => match t.fields.iter().position(|f| f.read(cx).focus.is_focused(w)) {
+                    None => t.fields[0].read(cx).focus.focus(w),
+                    Some(0) => t.fields[1].read(cx).focus.focus(w),
+                    _ => b.focus.focus(w),
+                },
+                "up" => draft.source = draft.source.checked_sub(1).unwrap_or(count - 1),
+                "down" => draft.source = (draft.source + 1) % count,
+                "1" | "2" | "3" => {
+                    let preset = PRESETS[(key.as_bytes()[0] - b'1') as usize].1;
+                    t.fields[0].update(cx, |f, cx| f.replace_draft(preset, cx));
+                }
+                "enter" => {
+                    b.focus.focus(w);
+                    let flow = source(board, draft.source).snapshot(board);
+                    let value = |i: usize| t.fields[i].read(cx).value().trim();
+                    match flow
+                        .and_then(|_| time::Timing::parse(value(0), value(1))?.preview(time::now()))
+                    {
+                        Ok(preview) => draft.preview = preview,
+                        Err(e) => t.message = format!("{e:#}"),
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        let current = board.schedules.get(s.index);
+        match key {
+            "escape" => {
+                t.tasks.schedules = None;
+                b.focus.focus(w);
+            }
+            "n" if count > 0 => self.begin_schedule(w, cx),
+            "r" => self.task_request(None, w, cx),
+            "up" | "down" => {
+                s.index = if key == "up" {
+                    s.index.saturating_sub(1)
+                } else {
+                    (s.index + 1).min(board.schedules.len().saturating_sub(1))
+                };
+                s.scroll.scroll_to_item(s.index);
+            }
+            "p" if current.is_some_and(|v| !v.needs_review && v.next.is_some()) => {
+                let op = Op::Toggle(current.unwrap().clone());
+                self.confirm_schedule(op, w, cx)
+            }
+            "delete" | "backspace" if current.is_some() => {
+                let op = Op::Remove(current.unwrap().clone());
+                self.confirm_schedule(op, w, cx)
+            }
+            "c" if current.is_some_and(|v| !v.needs_review && v.missed.is_some()) => {
+                let op = Op::CatchUp(current.unwrap().clone());
+                self.confirm_schedule(op, w, cx)
+            }
+            "enter" if current.is_some() => {
+                let id = current.unwrap().id;
+                if let Some(pos) = board
+                    .items
+                    .iter()
+                    .rposition(|item| item.schedule == Some(id))
+                {
+                    t.tasks.selected = pos;
+                    t.tasks.scroll.scroll_to_item(pos);
+                    t.tasks.schedules = None;
+                } else {
+                    t.message = "No queued tasks from this schedule.".into();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    fn confirm_schedule(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
+        let Some(path) = tasks::path(cx) else { return };
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let (verb, name, note) = match &op {
+            Op::Create { flow, .. } => (
+                "Save schedule",
+                &flow.name,
+                "Save a plain-text copy of the reviewed steps and prompts on this device. While rmux is running, scheduled tasks will enter the board for manual launch. Edits to the source will not change this copy.",
+            ),
+            Op::Toggle(s) if s.paused => (
+                "Resume",
+                &s.flow.name,
+                "Continue from the next future occurrence. Paused times are skipped.",
+            ),
+            Op::Toggle(s) => (
+                "Pause",
+                &s.flow.name,
+                "Stop future runs. Existing tasks and terminals stay open.",
+            ),
+            Op::Remove(s) => (
+                "Delete schedule",
+                &s.flow.name,
+                "Delete this schedule, its copy of the prompts and its history. Existing tasks and terminals stay open.",
+            ),
+            Op::CatchUp(s) => (
+                "Queue once",
+                &s.flow.name,
+                "Queue one copy for manual launch. Other missed times will not be replayed.",
+            ),
+        };
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &format!("{verb} · {name}?"),
+            Some(note),
+            &["Cancel", verb],
+            cx,
+        );
+        let focus = self.dashboard.as_ref().unwrap().focus.clone();
+        cx.spawn_in(w, async move |root, cx| {
+            let confirmed = matches!(answer.await, Ok(1));
+            drop(permit);
+            if !confirmed {
+                return;
+            }
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    let Some(b) = &r.dashboard else { return };
+                    if b.focus != focus
+                        || tasks::path(cx) != Some(path)
+                        || b.tools.page != Page::Tasks
+                    {
+                        return;
+                    }
+                    let Some(s) = &b.tools.tasks.schedules else {
+                        return;
+                    };
+                    let same = match &op {
+                        Op::Create { .. } => b.tools.create_schedule(cx).ok().as_ref() == Some(&op),
+                        Op::Toggle(v) | Op::Remove(v) | Op::CatchUp(v) => {
+                            s.draft.is_none()
+                                && b.tools.tasks.board.schedules.get(s.index) == Some(v)
+                        }
+                    };
+                    if same {
+                        r.task_request(Some(Change::Schedule(Box::new(op))), w, cx);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+}
+fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
+    button(
+        SharedString::from(format!("schedule-{key}")),
+        label,
+        false,
+        cx,
+        move |r, w, cx| {
+            r.task_key(key, w, cx);
+        },
+    )
+    .child(crate::keycap::cap(match key {
+        "escape" => "Esc".into(),
+        "enter" => "Enter".into(),
+        "delete" => "Del".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        _ => key.to_uppercase(),
+    }))
+}
+fn times(zone: &str, runs: &[i64]) -> Div {
+    let mut d = panel()
+        .gap_2()
+        .child(title("Upcoming runs").text_base())
+        .child(muted(zone.to_string()));
+    for (i, at) in runs.iter().enumerate() {
+        d = d.child(row().child(badge(
+            time::display(zone, *at),
+            if i == 0 {
+                color::accent()
+            } else {
+                color::muted()
+            },
+        )));
+    }
+    d
+}
+fn steps(flow: &Workflow) -> Div {
+    let mut d = div().flex().flex_col().gap_2();
+    for step in &flow.steps {
+        let spec = &step.spec;
+        let checkout = if spec.isolated {
+            format!("New worktree from {}", spec.base)
+        } else {
+            "Existing checkout".into()
+        };
+        d = d.child(
+            panel()
+                .child(
+                    row()
+                        .child(title(spec.workspace.clone()).text_base().mr_2())
+                        .child(badge(
+                            if spec.provider == 0 {
+                                "Codex"
+                            } else {
+                                "Claude Code"
+                            },
+                            color::accent(),
+                        )),
+                )
+                .child(muted(format!(
+                    "Step #{} · {checkout}{}",
+                    step.id,
+                    if spec.split { " · Shell split" } else { "" }
+                )))
+                .child(muted(spec.directory.display().to_string()).font_family(FONT_FAMILY))
+                .when(!step.requires.is_empty(), |d| {
+                    d.child(muted(format!(
+                        "Requires {}",
+                        step.requires
+                            .iter()
+                            .map(|id| format!("step #{id}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )))
+                })
+                .child(div().text_sm().child(spec.task.clone())),
+        );
+    }
+    d
+}
+pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
+    let board = &t.tasks.board;
+    let mut body = div()
+        .w_full()
+        .max_w(px(920.))
+        .mx_auto()
+        .flex()
+        .flex_col()
+        .gap_3();
+    let bar = row().child(
+        action(
+            "escape",
+            if s.draft.is_some() {
+                "‹ Back"
+            } else {
+                "‹ Tasks"
+            },
+            cx,
+        )
+        .mr_2(),
+    );
+    if let Some(d) = &s.draft {
+        let count = board.items.len() + board.workflows.len();
+        let src = source(board, d.source);
+        let Ok(flow) = src.snapshot(board) else {
+            return body
+                .child(bar)
+                .child(muted("Cannot load this task. Refresh Tasks."));
+        };
+        let kind = match src {
+            Source::Task(id) => format!("Task #{id}"),
+            Source::Workflow(_) => "Workflow".into(),
+        };
+        if !d.preview.is_empty() {
+            return body
+                .child(
+                    bar.child(title("Review schedule")).child(
+                        primary(action("enter", "Save schedule", cx))
+                            .py_1()
+                            .ml_auto(),
+                    ),
+                )
+                .child(muted(format!(
+                    "{} · {} · Queue for manual launch",
+                    flow.name,
+                    t.value(0, cx)
+                )))
+                .child(times(&t.value(1, cx), &d.preview))
+                .child(steps(&flow));
+        }
+        let expr = t.value(0, cx);
+        let mut presets = row();
+        for (i, (label, value)) in PRESETS.iter().enumerate() {
+            presets = presets.child(
+                button(
+                    ("schedule-preset", i),
+                    *label,
+                    expr == *value,
+                    cx,
+                    move |r, w, cx| {
+                        r.task_key(&format!("{}", i + 1), w, cx);
+                    },
+                )
+                .child(crate::keycap::cap((i + 1).to_string())),
+            );
+        }
+        let source_controls = row()
+            .child(title("Source").text_base())
+            .child(muted(format!("{} of {count}", d.source + 1)).ml_2())
+            .when(count > 1, |r| {
+                r.child(action("up", "Previous", cx).ml_auto().mr_2())
+                    .child(action("down", "Next", cx))
+            });
+        let source_card = panel()
+            .p_4()
+            .gap_3()
+            .child(source_controls)
+            .child(
+                row()
+                    .child(badge(kind, color::accent()).mr_2())
+                    .child(title(flow.name.clone()).text_base()),
+            )
+            .child(muted(match flow.steps.len() {
+                1 => "1 step".to_owned(),
+                n => format!("{n} steps including prerequisites"),
+            }));
+        let inputs = row()
+            .child(field(t, 0, "Cron or YYYY-MM-DD HH:MM").min_w(px(200.)))
+            .child(field(t, 1, "Time zone").min_w(px(170.)));
+        let timing = panel().p_4().gap_3()
+            .child(title("When to queue").text_base())
+            .child(presets)
+            .child(inputs)
+            .child(muted("Cron fields · Minute, hour, day, month, weekday. Use an IANA zone such as America/Chicago."));
+        let preview = primary(action("enter", "Preview", cx)).py_1().ml_auto();
+        return body
+            .child(bar.child(title("New schedule")).child(preview))
+            .child(source_card)
+            .child(timing)
+            .child(muted(
+                "Keep rmux running to queue tasks locally. Each run waits for you to launch it.",
+            ));
+    }
+    body = body.child(
+        bar.child(title("Schedules"))
+            .when(
+                !board.items.is_empty() || !board.workflows.is_empty(),
+                |r| {
+                    r.child(
+                        primary(action("n", "+ New schedule", cx))
+                            .py_1()
+                            .ml_auto()
+                            .mr_2(),
+                    )
+                },
+            )
+            .child(action("r", "Refresh", cx)),
+    );
+    body = super::schedule_notice(body, &t.tasks, cx);
+    if board.schedules.is_empty() {
+        return body.child(panel().p_5().child(title("Queue work on a schedule")).child(muted("Choose a saved task or workflow. Review each run in Tasks before launching it.")).when(board.items.is_empty()&&board.workflows.is_empty(),|d|d.child(muted("Save a task on the board first."))));
+    }
+    let mut list = div()
+        .id("schedule-list")
+        .track_scroll(&s.scroll)
+        .overflow_y_scroll()
+        .max_h(px(if width < 670. { 168. } else { 480. }))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .when(width >= 670., |d| d.w(px(242.)).flex_none());
+    for (i, entry) in board.schedules.iter().enumerate() {
+        let (label, tint) = if entry.needs_review {
+            ("Check timing", color::warning())
+        } else if entry.paused {
+            ("Paused", color::muted())
+        } else if entry.next.is_none() {
+            ("Finished", color::muted())
+        } else {
+            ("Scheduled", color::success())
+        };
+        list = list.child(
+            button(("schedule-row", i), "", i == s.index, cx, move |r, _, _| {
+                if let Some(v) = &mut r.tool().tasks.schedules {
+                    v.index = i;
+                }
+            })
+            .flex_col()
+            .items_start()
+            .flex_none()
+            .p_3()
+            .child(badge(label, tint))
+            .child(
+                title(entry.flow.name.clone())
+                    .w_full()
+                    .truncate()
+                    .text_base(),
+            )
+            .child(muted(entry.expression.clone()).font_family(FONT_FAMILY)),
+        );
+    }
+    let current = &board.schedules[s.index];
+    let mut detail = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap_3()
+        .child(
+            row()
+                .child(title(current.flow.name.clone()))
+                .child(muted("Manual launch").ml_2()),
+        )
+        .child(
+            row()
+                .when(!current.needs_review && current.next.is_some(), |r| {
+                    r.child(action(
+                        "p",
+                        if current.paused { "Resume" } else { "Pause" },
+                        cx,
+                    ))
+                })
+                .when(!current.needs_review && current.missed.is_some(), |r| {
+                    r.child(action("c", "Catch up", cx))
+                })
+                .when(
+                    board
+                        .items
+                        .iter()
+                        .any(|item| item.schedule == Some(current.id)),
+                    |r| r.child(action("enter", "View task", cx)),
+                )
+                .child(action("delete", "Delete", cx)),
+        );
+    if current.needs_review {
+        detail = detail.child(muted("The saved time no longer matches the time zone. Delete and recreate this schedule to review new dates.").text_color(color::warning()));
+    } else if !current.paused
+        && let Some(next) = current.next
+        && let Ok(preview) = time::Timing::parse(&current.expression, &current.zone)
+            .and_then(|plan| plan.preview(next - 1))
+    {
+        detail = detail.child(times(&current.zone, &preview));
+    } else {
+        detail = detail.child(muted(current.zone.clone()));
+    }
+    if !current.history.is_empty() {
+        let mut history = panel().child(title("Run history").text_base());
+        let tasks = |id: u64| match current.flow.steps.len() {
+            1 => format!("Task #{id}"),
+            n => format!("Tasks #{id}–#{}", id + n as u64 - 1),
+        };
+        for event in &current.history {
+            let note = match event.outcome {
+                Outcome::Queued(id) => format!("Queued · {}", tasks(id)),
+                Outcome::CaughtUp(id) => format!("Caught up · {}", tasks(id)),
+                Outcome::Overlap => "Skipped · Previous run still open".into(),
+                Outcome::Full => "Skipped · Board full".into(),
+                Outcome::Missed => "Missed · Outside run minute".into(),
+            };
+            history = history.child(
+                row()
+                    .child(muted(time::display(&current.zone, event.at)).mr_2())
+                    .child(div().text_sm().child(note)),
+            );
+        }
+        detail = detail.child(history);
+    }
+    detail = detail.child(steps(&current.flow));
+    body.child(
+        div()
+            .flex()
+            .items_start()
+            .gap_3()
+            .when(width < 670., |d| d.flex_col())
+            .child(list.when(width < 670., |d| d.w_full()))
+            .child(detail.when(width < 670., |d| d.w_full().flex_none())),
+    )
+}
+
+#[cfg(all(test, unix, feature = "ui-tests"))]
+mod tests {
+    use super::{Change, Preferences, Spec, tasks};
+    use crate::{
+        preferences::AppearanceBaseline,
+        window_view::agent_ui_tests::{setup, workspace},
+    };
+    #[gpui::test]
+    fn agent_schedule_keyboard_create_pause_and_delete(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let path = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            tasks::path(cx).unwrap()
+        });
+        tasks::change(
+            &path,
+            Change::Add(Spec {
+                workspace: "Morning checks".into(),
+                directory: dir.path().to_path_buf(),
+                provider: 0,
+                task: "Check failures".into(),
+                isolated: false,
+                base: "HEAD".into(),
+                branch: String::new(),
+                split: false,
+            }),
+        )
+        .unwrap();
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l n 2 tab");
+        h.update(cx, |r, w, cx| {
+            assert!(r.tool().fields[0].read(cx).focus.is_focused(w));
+            r.tool().fields[0].update(cx, |f, cx| f.replace_draft("0 9 * * 1-5", cx));
+        })
+        .unwrap();
+        keys(cx, "tab tab enter");
+        h.update(cx, |r, _, _| {
+            assert_eq!(
+                r.tool()
+                    .tasks
+                    .schedules
+                    .as_ref()
+                    .unwrap()
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .len(),
+                3
+            )
+        })
+        .unwrap();
+        keys(cx, "enter");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(tasks::load(&path).unwrap().schedules.is_empty());
+        for (key, verb) in [
+            ("enter", "Save schedule"),
+            ("p", "Pause"),
+            ("p", "Resume"),
+            ("delete", "Delete schedule"),
+        ] {
+            keys(cx, key);
+            cx.simulate_prompt_answer(verb);
+            cx.run_until_parked();
+            let b = tasks::load(&path).unwrap();
+            assert_eq!(b.items.len(), 1);
+            if key == "delete" {
+                assert!(b.schedules.is_empty());
+            } else {
+                assert_eq!(b.schedules[0].paused, verb == "Pause");
+            }
+        }
+        keys(cx, "escape");
+        h.update(cx, |r, _, _| assert!(r.tool().tasks.schedules.is_none()))
+            .unwrap();
+    }
+}

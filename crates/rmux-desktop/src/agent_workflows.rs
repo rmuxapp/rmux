@@ -129,7 +129,7 @@ impl Board {
 }
 
 impl Workflow {
-    fn check(&self) -> Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         ensure!(
             crate::window_view::normalized_workspace_name(&self.name).as_ref() == Some(&self.name),
             "Enter a workflow name of up to 128 characters."
@@ -179,6 +179,7 @@ impl Workflow {
                     phase: Phase::Queued,
                     attempts: 0,
                     revision: 0,
+                    schedule: None,
                     requires: step.requires.iter().map(|id| ids[id]).collect(),
                 })
             })

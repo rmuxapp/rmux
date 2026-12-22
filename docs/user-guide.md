@@ -654,6 +654,40 @@ individually or as a team.
 Press **Esc** to go back. **Delete** in the workflow list removes a
 template after confirmation. Previously queued tasks remain on the board.
 
+### Schedule a task or workflow
+
+Open **Agents → Tasks** and press **L** for Schedules, then **N**.
+Use **↑↓** to choose a task with its prerequisites or a saved workflow.
+Each occurrence queues fresh copies for **manual launch**. Keep rmux open
+with Agents enabled and privacy mode off for the local scheduler to run.
+
+1. Choose **1** for weekdays at 09:00, **2** for daily at 09:00 or **3**
+   for the top of each hour. Use **Tab** to edit the timing and time zone.
+2. For a single run, enter a future local minute like `2030-01-02 08:30`.
+   For recurring work, enter a five-field numeric cron expression such as
+   `*/15 9-17 * * 1-5` for every 15 minutes from 09:00 through 17:45 on
+   weekdays. Fields are minute, hour, day of month, month and weekday.
+   Sunday is 0 or 7. Lists, ranges and steps are supported.
+3. Check the IANA zone, such as `America/Chicago`. It stays fixed when
+   you travel. Recurring runs skip nonexistent minutes and use the first
+   occurrence of a repeated minute. One-time runs require a unique time.
+4. Press **Enter** to leave a field, then **Enter** to preview up to three
+   dates and review every step. Press **Esc** to edit or **Enter** to
+   open the save confirmation.
+
+Schedules keep independent plain-text copies of prompts and settings in
+the local board. Avoid secrets. Changing or deleting the source leaves the
+schedule intact. Use **P** to pause or resume from the next future time.
+**Delete** removes the schedule and history after confirmation. Existing
+tasks and terminals remain. Recreate a schedule to change its settings or
+if **Check timing** appears after time-zone rules change.
+
+Use **R** to refresh and **Enter** on a schedule to jump to its latest
+remaining task. Each of up to 32 schedules keeps the last 24 events.
+If rmux misses the scheduled minute, **C** offers to queue one copy
+without replaying the backlog. Runs skipped because the board was full
+or a previous run was still open are listed separately.
+
 ### Launch a team in parallel
 
 In **Agents → Tasks**, select a ready task and press **T** to add it to

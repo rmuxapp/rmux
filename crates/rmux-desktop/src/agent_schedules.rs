@@ -1,0 +1,605 @@
+//! Schedules expand reviewed snapshots under the same lock as the task board.
+//! A single atomic replacement commits both the new IDs and the next due time.
+#[path = "agent_schedule_time.rs"]
+pub mod time;
+use super::{Board, LIMIT, Lease, Phase, load, persist, run_lock, workflows::Workflow};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, path::Path};
+use time::Timing;
+
+const MAX_SCHEDULES: usize = 32;
+const MAX_HISTORY: usize = 24;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Schedule {
+    pub id: u64,
+    pub flow: Workflow,
+    pub expression: String,
+    pub zone: String,
+    pub next: Option<i64>,
+    pub paused: bool,
+    #[serde(skip)]
+    pub needs_review: bool,
+    pub missed: Option<i64>,
+    pub history: Vec<Event>,
+    revision: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub at: i64,
+    pub outcome: Outcome,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Queued(u64),
+    CaughtUp(u64),
+    Overlap,
+    Full,
+    Missed,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Task(u64),
+    Workflow(usize),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Create {
+        source: Source,
+        flow: Workflow,
+        expression: String,
+        zone: String,
+        first: i64,
+    },
+    Toggle(Schedule),
+    Remove(Schedule),
+    CatchUp(Schedule),
+}
+impl Source {
+    pub fn snapshot(&self, b: &Board) -> Result<Workflow> {
+        match *self {
+            Self::Task(id) => {
+                let item = b.get(id).context("Task removed. Refresh Tasks.")?;
+                b.capture(item.spec.workspace.clone(), &BTreeSet::from([id]))
+            }
+            Self::Workflow(i) => Ok(b
+                .workflows
+                .get(i)
+                .context("Workflow removed. Refresh Tasks.")?
+                .clone()),
+        }
+    }
+}
+impl Schedule {
+    fn record(&mut self, at: i64, outcome: Outcome) -> Result<()> {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .context("Schedule revision exhausted")?;
+        self.history.insert(0, Event { at, outcome });
+        self.history.truncate(MAX_HISTORY);
+        Ok(())
+    }
+}
+
+impl Board {
+    // Leave room for all history slots, next/missed timestamps and revisions.
+    // A full board must still be able to record why it skipped a run.
+    pub(super) fn fits(&self, mut bytes: usize) -> Result<bool> {
+        for s in &self.schedules {
+            bytes += MAX_HISTORY * 96 + 64
+                - serde_json::to_vec(&s.history)?.len()
+                - serde_json::to_vec(&(s.next, s.missed, s.revision))?.len();
+        }
+        Ok(bytes <= super::MAX_BYTES as usize)
+    }
+    // Zone data can change between versions. Keep unrelated tasks available
+    // and require a fresh preview instead of silently moving a reviewed run.
+    pub(super) fn check_schedule_times(&mut self) {
+        for s in &mut self.schedules {
+            s.needs_review = s.next.is_some_and(|at| {
+                Timing::parse(&s.expression, &s.zone)
+                    .and_then(|timing| timing.next(at - 1))
+                    .ok()
+                    != Some(Some(at))
+            });
+        }
+    }
+
+    pub(super) fn validate_schedules(&self) -> Result<()> {
+        ensure!(self.schedules.len() <= MAX_SCHEDULES, "Too many schedules");
+        let mut ids = BTreeSet::new();
+        for s in &self.schedules {
+            ensure!(
+                s.id != 0 && ids.insert(s.id) && s.history.len() <= MAX_HISTORY,
+                "Invalid schedule record"
+            );
+            s.flow.check()?;
+            ensure!(
+                s.expression.len() <= 128
+                    && s.zone.len() <= 96
+                    && !s
+                        .expression
+                        .chars()
+                        .chain(s.zone.chars())
+                        .any(char::is_control)
+                    && s.next
+                        .is_none_or(|at| at > 0 && jiff::Timestamp::from_second(at).is_ok()),
+                "Invalid schedule timing"
+            );
+            for event in &s.history {
+                if let Outcome::Queued(first) | Outcome::CaughtUp(first) = event.outcome {
+                    ensure!(
+                        first > 0
+                            && first
+                                .checked_add(s.flow.steps.len() as u64)
+                                .is_some_and(|end| end <= self.next),
+                        "Invalid schedule task IDs"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    fn queue_occurrence(&mut self, path: &Path, index: usize) -> Result<Outcome> {
+        let s = &self.schedules[index];
+        // Even a terminal marked Done may hold its process lease until exit.
+        for item in self.items.iter().filter(|item| item.schedule == Some(s.id)) {
+            if matches!(item.phase, Phase::Queued | Phase::Running | Phase::Review)
+                || (item.attempts > 0 && run_lock(path, item.id).is_err())
+            {
+                return Ok(Outcome::Overlap);
+            }
+        }
+        if self.items.len() + s.flow.steps.len() > LIMIT {
+            return Ok(Outcome::Full);
+        }
+        let first = self.next;
+        let mut batch = s.flow.expand(first, "")?;
+        for item in &mut batch {
+            item.schedule = Some(s.id);
+        }
+        let old = self.items.len();
+        self.next += batch.len() as u64;
+        self.items.extend(batch);
+        if !self.fits(serde_json::to_vec(&self)?.len())? {
+            self.items.truncate(old);
+            self.next = first;
+            return Ok(Outcome::Full);
+        }
+        Ok(Outcome::Queued(first))
+    }
+    pub(super) fn schedule_op(&mut self, path: &Path, op: Operation, now: i64) -> Result<()> {
+        match op {
+            Operation::Create {
+                source,
+                flow,
+                expression,
+                zone,
+                first,
+            } => {
+                ensure!(
+                    self.schedules.len() < MAX_SCHEDULES,
+                    "Delete a schedule to make room."
+                );
+                ensure!(
+                    source.snapshot(self)? == flow,
+                    "The source changed. Refresh and review the steps again."
+                );
+                ensure!(
+                    Timing::parse(&expression, &zone)?.next(now)? == Some(first),
+                    "Time changed. Preview again."
+                );
+                ensure!(
+                    !self
+                        .schedules
+                        .iter()
+                        .any(|s| s.flow == flow && s.expression == expression && s.zone == zone),
+                    "This schedule already exists."
+                );
+                let id =
+                    getrandom::u64().map_err(|_| anyhow::anyhow!("Cannot allocate schedule ID"))?;
+                self.schedules.push(Schedule {
+                    id,
+                    flow,
+                    expression,
+                    zone,
+                    next: Some(first),
+                    paused: false,
+                    needs_review: false,
+                    missed: None,
+                    history: vec![],
+                    revision: 0,
+                });
+            }
+            Operation::Toggle(ref expected)
+            | Operation::Remove(ref expected)
+            | Operation::CatchUp(ref expected) => {
+                let index = self
+                    .schedules
+                    .iter()
+                    .position(|s| s == expected)
+                    .context("Schedule changed. Refresh and review again.")?;
+                ensure!(
+                    !expected.needs_review || matches!(op, Operation::Remove(_)),
+                    "Time settings changed. Delete and recreate this schedule."
+                );
+                match op {
+                    Operation::Remove(_) => {
+                        self.schedules.remove(index);
+                    }
+                    Operation::Toggle(_) => {
+                        let s = &mut self.schedules[index];
+                        ensure!(s.next.is_some(), "Schedule already finished.");
+                        if s.paused {
+                            let timing = Timing::parse(&s.expression, &s.zone)?;
+                            let after = s.history.iter().fold(now, |latest, e| latest.max(e.at));
+                            s.next = Some(
+                                timing
+                                    .next(after)?
+                                    .context("This one-time schedule has passed.")?,
+                            );
+                        }
+                        s.paused = !s.paused;
+                        s.revision = s
+                            .revision
+                            .checked_add(1)
+                            .context("Schedule revision exhausted")?;
+                    }
+                    Operation::CatchUp(_) => {
+                        let at = expected.missed.context("No missed run available.")?;
+                        let first = match self.queue_occurrence(path, index)? {
+                            Outcome::Queued(id) => id,
+                            Outcome::Full => anyhow::bail!("Not enough task board space."),
+                            _ => anyhow::bail!("The previous run is still open."),
+                        };
+                        let s = &mut self.schedules[index];
+                        s.missed = None;
+                        s.record(at, Outcome::CaughtUp(first))?;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn due(&self, now: i64) -> bool {
+        self.schedules
+            .iter()
+            .any(|s| !s.needs_review && !s.paused && s.next.is_some_and(|at| at <= now))
+    }
+    fn advance(&mut self, path: &Path, now: i64) -> Result<()> {
+        for i in 0..self.schedules.len() {
+            let s = &self.schedules[i];
+            let Some(at) = s
+                .next
+                .filter(|at| !s.needs_review && !s.paused && *at <= now)
+            else {
+                continue;
+            };
+            let next = Timing::parse(&s.expression, &s.zone)?.next(now)?;
+            let outcome = if now - at >= 60 {
+                Outcome::Missed
+            } else {
+                self.queue_occurrence(path, i)?
+            };
+            let s = &mut self.schedules[i];
+            if outcome == Outcome::Missed {
+                s.missed = Some(at);
+            }
+            s.next = next;
+            s.record(at, outcome)?;
+        }
+        Ok(())
+    }
+}
+
+fn tick(path: &Path, now: i64, allowed: impl Fn() -> bool) -> Result<bool> {
+    if !allowed() || !load(path)?.due(now) {
+        return Ok(false);
+    }
+    let _guard = Lease::acquire(path.to_owned()).context("Task board busy")?;
+    let mut board = load(path)?;
+    if !board.due(now) {
+        return Ok(false);
+    }
+    board.advance(path, now)?;
+    if !allowed() {
+        return Ok(false);
+    }
+    persist(path, &board)?;
+    Ok(true)
+}
+
+#[derive(PartialEq, Eq)]
+struct Status {
+    path: std::path::PathBuf,
+    failed: bool,
+    generation: u64,
+}
+impl gpui::Global for Status {}
+
+pub fn generation(cx: &gpui::App) -> u64 {
+    cx.try_global::<Status>()
+        .map_or(0, |status| status.generation)
+}
+
+pub fn notice(cx: &gpui::App, path: &Path, seen: u64) -> Option<&'static str> {
+    let status = cx.try_global::<Status>().filter(|s| s.path == path)?;
+    if status.failed {
+        Some("Could not check schedules. Retrying automatically.")
+    } else if seen != status.generation {
+        Some("Scheduled runs changed. Refresh to see the latest tasks and history.")
+    } else {
+        None
+    }
+}
+
+// Avoid reading and parsing a potentially large board on every idle timer tick.
+// A cache hit never authorizes a write. Always re-read under the lease when due.
+#[derive(Default)]
+struct Watch {
+    file: Option<(std::path::PathBuf, std::time::SystemTime, u64)>,
+    next: Option<i64>,
+}
+impl Watch {
+    fn poll(&mut self, path: &Path, now: i64, allowed: impl Fn() -> bool) -> Result<bool> {
+        let file = path
+            .symlink_metadata()
+            .ok()
+            .and_then(|m| Some((path.to_owned(), m.modified().ok()?, m.len())));
+        if file.is_some() && self.file == file && self.next.is_none_or(|at| at > now) {
+            return Ok(false);
+        }
+        self.file = None;
+        let board = load(path)?;
+        if board.due(now) {
+            return tick(path, now, allowed);
+        }
+        self.next = board
+            .schedules
+            .iter()
+            .filter(|s| !s.needs_review && !s.paused)
+            .filter_map(|s| s.next)
+            .min();
+        self.file = file;
+        Ok(false)
+    }
+}
+
+pub fn install(cx: &mut gpui::App) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    let revision = Arc::new(AtomicU64::new(0));
+    let prefs = revision.clone();
+    cx.observe_global::<crate::Preferences>(move |_| {
+        prefs.fetch_add(1, Ordering::SeqCst);
+    })
+    .detach();
+    let baseline = revision.clone();
+    cx.observe_global::<crate::preferences::AppearanceBaseline>(move |_| {
+        baseline.fetch_add(1, Ordering::SeqCst);
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        let mut watch = Watch::default();
+        loop {
+            let Ok(profile) = cx.update(|cx| super::path(cx)) else {
+                break;
+            };
+            if let Some(path) = profile {
+                let epoch = revision.clone();
+                let expected = epoch.load(Ordering::SeqCst);
+                let file = path.clone();
+                let (updated, result) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = watch.poll(&file, time::now(), || {
+                            epoch.load(Ordering::SeqCst) == expected
+                        });
+                        (watch, result)
+                    })
+                    .await;
+                watch = updated;
+                let _ = cx.update(|cx| {
+                    if super::path(cx).as_ref() != Some(&path) {
+                        return;
+                    }
+                    let status = Status {
+                        path,
+                        failed: result.is_err(),
+                        generation: generation(cx)
+                            .wrapping_add(u64::from(matches!(result, Ok(true)))),
+                    };
+                    if cx.try_global::<Status>() != Some(&status) {
+                        cx.set_global(status);
+                        cx.refresh_windows();
+                    }
+                });
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(15))
+                .await;
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Action, Change, Spec, change};
+    use super::*;
+    const AT: i64 = 1_800_000_000;
+    fn seed(path: &Path) -> Result<Board> {
+        for i in 0..2 {
+            change(
+                path,
+                Change::Add(Spec {
+                    workspace: format!("Review {i}"),
+                    directory: path.parent().unwrap().to_path_buf(),
+                    provider: i,
+                    task: "Review changes".into(),
+                    isolated: true,
+                    base: "HEAD".into(),
+                    branch: "test".into(),
+                    split: false,
+                }),
+            )?;
+        }
+        let mut b = load(path)?;
+        b = change(path, Change::Edit(b.items[1].clone(), Action::Toggle(1)))?;
+        let source = Source::Task(2);
+        let flow = source.snapshot(&b)?;
+        b.schedule_op(
+            path,
+            Operation::Create {
+                flow,
+                source,
+                expression: "* * * * *".into(),
+                zone: "UTC".into(),
+                first: AT,
+            },
+            AT - 20,
+        )?;
+        persist(path, &b)?;
+        Ok(b)
+    }
+    #[test]
+    fn agent_schedule_atomic_restart_overlap_and_catchup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let original = seed(&path)?;
+        assert!(!tick(&path, AT - 1, || true)?);
+        let permission = std::cell::Cell::new(true);
+        assert!(!tick(&path, AT, || permission.replace(false))?);
+        assert_eq!(load(&path)?.items, original.items);
+        let lock = Lease::acquire(path.clone())?;
+        assert!(tick(&path, AT, || true).is_err());
+        drop(lock);
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| tick(&path, AT, || true)))
+                .collect();
+            assert_eq!(
+                jobs.into_iter()
+                    .map(|j| j.join().unwrap())
+                    .filter(|r| matches!(r, Ok(true)))
+                    .count(),
+                1
+            );
+        });
+        let b = load(&path)?;
+        assert_eq!(b.items.len(), 4);
+        assert_eq!(b.items[3].requires, [3]);
+        assert_eq!(b.items[2].spec.branch, "rmux/workflow-3");
+        assert!(b.ready(&b.items[2]) && !b.ready(&b.items[3]));
+        assert!(!tick(&path, AT + 20, || true)?);
+        assert!(tick(&path, AT + 60, || true)?);
+        assert_eq!(
+            load(&path)?.schedules[0].history[0].outcome,
+            Outcome::Overlap
+        );
+        for i in &b.items[2..] {
+            change(&path, Change::Edit(i.clone(), Action::Cancel))?;
+        }
+        assert!(tick(&path, AT + 86400, || true)?);
+        let mut b = load(&path)?;
+        assert_eq!(b.items.len(), 4);
+        assert_eq!(b.schedules[0].missed, Some(AT + 120));
+        let catch = Operation::CatchUp(b.schedules[0].clone());
+        b.schedule_op(&path, catch.clone(), AT + 86400)?;
+        assert!(b.schedule_op(&path, catch, AT + 86400).is_err());
+        assert_eq!(b.items.len(), 6);
+        assert_eq!(b.items[5].requires, [5]);
+        assert_eq!(b.schedules[0].next, Some(AT + 86460));
+        Ok(())
+    }
+    #[test]
+    fn agent_schedule_once_workflow_survives_source_removal() -> Result<()> {
+        use super::super::workflows::Operation as WorkflowOp;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let mut b = seed(&path)?;
+        let flow = b.schedules.remove(0).flow;
+        b.apply_workflow(WorkflowOp::Save(flow.clone()))?;
+        let expression = "2030-01-02 08:30";
+        let first = Timing::parse(expression, "UTC")?.next(AT)?.unwrap();
+        let create = Operation::Create {
+            source: Source::Workflow(0),
+            flow: flow.clone(),
+            expression: expression.into(),
+            zone: "UTC".into(),
+            first,
+        };
+        b.schedule_op(&path, create.clone(), AT)?;
+        assert!(b.schedule_op(&path, create.clone(), AT).is_err());
+        b.apply_workflow(WorkflowOp::Remove(flow))?;
+        assert!(b.schedule_op(&path, create, AT).is_err());
+        persist(&path, &b)?;
+        let mut watch = Watch::default();
+        assert!(!watch.poll(&path, first - 60, || true)?);
+        assert!(!watch.poll(&path, first - 1, || true)?);
+        assert!(watch.poll(&path, first, || true)?);
+        assert!(!Watch::default().poll(&path, first + 60, || true)?);
+        let reopened = load(&path)?;
+        assert_eq!(reopened.schedules[0].next, None);
+        assert_eq!(reopened.items.len(), 4);
+        assert_eq!(reopened.items[3].requires, [3]);
+        Ok(())
+    }
+
+    #[test]
+    fn agent_schedule_changed_zone_rules_leave_board_available() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let mut b = seed(&path)?;
+        // Simulate a saved timestamp that no longer matches the civil rule.
+        b.schedules[0].next = Some(AT + 30);
+        persist(&path, &b)?;
+        assert!(!tick(&path, AT + 30, || true)?);
+        let mut b = load(&path)?;
+        assert_eq!(b.items.len(), 2);
+        let stale = b.schedules[0].clone();
+        assert!(stale.needs_review);
+        assert!(
+            b.schedule_op(&path, Operation::Toggle(stale.clone()), AT)
+                .is_err()
+        );
+        b.schedule_op(&path, Operation::Remove(stale), AT)?;
+        persist(&path, &b)?;
+        assert!(load(&path)?.schedules.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn agent_schedule_pause_stale_delete_and_limits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let mut b = seed(&path)?;
+        let toggle = Operation::Toggle(b.schedules[0].clone());
+        b.schedule_op(&path, toggle.clone(), AT - 1)?;
+        assert!(b.schedule_op(&path, toggle, AT - 1).is_err());
+        b.advance(&path, AT + 120)?;
+        assert!(b.schedules[0].history.is_empty());
+        b.schedule_op(&path, Operation::Toggle(b.schedules[0].clone()), AT + 120)?;
+        assert_eq!(b.schedules[0].next, Some(AT + 180));
+        while b.items.len() < LIMIT - 1 {
+            let mut extra = b.items[0].clone();
+            extra.id = b.next;
+            b.next += 1;
+            b.items.push(extra);
+        }
+        b.advance(&path, AT + 180)?;
+        assert_eq!(b.items.len(), LIMIT - 1);
+        assert_eq!(b.schedules[0].history[0].outcome, Outcome::Full);
+        b.schedule_op(&path, Operation::Remove(b.schedules[0].clone()), AT + 181)?;
+        assert!(b.schedules.is_empty());
+        b.validate()
+    }
+}

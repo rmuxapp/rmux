@@ -44,9 +44,10 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 
 ## Phase 5 · Scheduled tasks and workflows
 
-Planned after the first four phases. Dependency gates determine which tasks
-are ready. A schedule determines when to create a new run. Start locally
-while rmux is running, then support a designated always-on remote host.
+Local queueing is implemented under **Agents → Tasks → Schedules**.
+Dependency gates determine which tasks are ready. A schedule determines
+when to create a new run. Launch remains manual. Unattended execution,
+enforceable limits and designated-host operation remain open.
 
 - [ ] **Agents → Schedules**. Schedule a saved task or an entire workflow.
   Review the prompt, provider, model, target repository, starting revision,
@@ -273,3 +274,16 @@ after changing directories and launching directly in interactive zsh and bash.
   checkout. Native keyboard routing, accessibility and live provider execution
   remain unverified. The task targets the current checkout at launch. Review
   does not freeze files or copy uncommitted changes into new worktrees.
+
+### Local schedule evidence
+
+Fifteen focused desktop tests passed across schedules, tasks, teams and
+workflows. Temporary boards and controlled timestamps covered four concurrent
+pollers, permission changes, lease contention, a full board, overlapping runs,
+reload, one catch-up, paused schedules and removing the source workflow.
+Calendar tests covered invalid dates, leap days and daylight saving gaps and
+folds. A simulated mismatch between a stored timestamp and its rule left
+other tasks accessible. Virtual GPUI covered keyboard creation, pause, resume
+and deletion. Offscreen dark and light renders at 1280×880 and 720×740 used
+sample tasks and a simulated due time. Live sleep/wake, unattended provider
+execution and remote ownership have not been validated.

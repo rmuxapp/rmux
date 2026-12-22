@@ -1,6 +1,8 @@
 //! Manually dispatched tasks. Editing a saved assignment never starts a process.
 #[path = "agent_channel_view.rs"]
 mod channels;
+#[path = "agent_schedule_view.rs"]
+mod schedules;
 #[path = "agent_team.rs"]
 mod team;
 #[path = "agent_workflow_view.rs"]
@@ -15,18 +17,33 @@ pub(super) struct Tasks {
     pub launch: Option<Item>,
     pub drafting: bool,
     board: Board,
+    schedule_generation: u64,
     team: team::Team,
     channel: Option<channels::Reader>,
     library: Option<workflows::Library>,
+    schedules: Option<schedules::Panel>,
     selected: usize,
     dependency: Option<usize>,
     scroll: ScrollHandle,
+}
+
+fn schedule_notice(body: Div, state: &Tasks, cx: &App) -> Div {
+    if let Some(note) = state
+        .source
+        .as_deref()
+        .and_then(|path| tasks::schedules::notice(cx, path, state.schedule_generation))
+    {
+        body.child(muted(note).text_color(color::warning()))
+    } else {
+        body
+    }
 }
 
 impl Tasks {
     pub(super) fn nested(&self) -> bool {
         self.reading_channel()
             || self.reviewing_team()
+            || self.schedules.is_some()
             || self.library.is_some()
             || self.dependency.is_some()
     }
@@ -34,7 +51,10 @@ impl Tasks {
         self.channel.is_some()
     }
     pub(super) fn workflow_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
-        self.library.as_ref().map(|lib| lib.guide())
+        self.schedules
+            .as_ref()
+            .map(|s| s.guide())
+            .or_else(|| self.library.as_ref().map(|lib| lib.guide()))
     }
     pub(super) fn reviewing_team(&self) -> bool {
         !self.team.review.is_empty()
@@ -65,6 +85,16 @@ impl Root {
         {
             return;
         }
+        let schedule_generation = tasks::schedules::generation(cx);
+        let creating_schedule = matches!(&change, Some(Change::Schedule(op))
+            if matches!(op.as_ref(), tasks::schedules::Operation::Create { .. }));
+        let schedule_index = t.tasks.schedules.as_ref().map(|s| {
+            if creating_schedule {
+                usize::MAX
+            } else {
+                s.index
+            }
+        });
         let adding = matches!(change, Some(Change::Add(_)));
         let workflow = matches!(change, Some(Change::Workflow(_)));
         let saved = matches!(change, Some(Change::Workflow(Operation::Save(_))));
@@ -101,7 +131,7 @@ impl Root {
                     }
                     match result {
                         Ok(board) => {
-                            if adding || workflow {
+                            if adding || workflow || schedule_index.is_some() {
                                 t.memory = Default::default();
                                 t.page = Page::Tasks;
                                 t.patch = None;
@@ -129,6 +159,12 @@ impl Root {
                                 None
                             };
                             t.tasks = Tasks {
+                                schedule_generation,
+                                schedules: schedule_index.map(|i| {
+                                    schedules::Panel::at(
+                                        i.min(board.schedules.len().saturating_sub(1)),
+                                    )
+                                }),
                                 library,
                                 source: Some(path),
                                 board,
@@ -246,6 +282,17 @@ impl Root {
         if t.busy {
             return false;
         }
+        if t.tasks
+            .source
+            .as_ref()
+            .is_some_and(|source| source != &path)
+        {
+            t.tasks = Tasks::default();
+            t.fields.clear();
+        }
+        if t.tasks.schedules.is_some() {
+            return self.schedule_key(key, w, cx);
+        }
         if !t.tasks.team.review.is_empty() {
             match key {
                 "escape" => t.tasks.team.review.clear(),
@@ -261,6 +308,12 @@ impl Root {
         }
         if (key == "c" || t.tasks.channel.is_some()) && cfg!(unix) {
             return self.channel_key(key, w, cx);
+        }
+        if key == "l" && t.tasks.source.as_ref() == Some(&path) {
+            t.tasks.schedules = Some(schedules::Panel::at(0));
+            t.tasks.dependency = None;
+            t.message.clear();
+            return true;
         }
         if key == "w" && t.tasks.source.as_ref() == Some(&path) {
             t.tasks.library = Some(workflows::Library::default());
@@ -402,6 +455,11 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         })
     };
     if s.source.as_ref() == Some(&path)
+        && let Some(schedules) = &s.schedules
+    {
+        return schedules::view(t, schedules, width, cx);
+    }
+    if s.source.as_ref() == Some(&path)
         && let Some(lib) = &s.library
     {
         return workflows::view(t, lib, cx);
@@ -417,6 +475,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .child(primary(action("task-new", "+ New task", "n")).py_1())
             .when(s.source.as_ref() == Some(&path), |d| {
                 d.child(action("task-workflows", "Workflows", "w"))
+                    .child(action("task-schedules", "Schedules", "l"))
             })
             .when(!crate::agent_channel::active(cx).is_empty(), |d| {
                 d.child(action("task-channels", "Channels", "c"))
@@ -434,6 +493,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     if s.source.as_ref() != Some(&path) {
         return body;
     }
+    body = schedule_notice(body, s, cx);
     let Some(item) = s.board.items.get(s.selected) else {
         return body.child(panel().child(title("Plan your next task")).child(muted("Choose New task, write a prompt and select Save task. Review saved tasks here before launching.")));
     };
@@ -473,6 +533,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 row()
                     .child(badge(label, tint))
                     .child(muted(format!("#{}", x.id)))
+                    .when(x.schedule.is_some(), |d| d.child(muted("Scheduled")))
                     .when(s.team.selected.contains(&x.id), |d| {
                         d.child(badge("✓ Team", color::accent()))
                     }),

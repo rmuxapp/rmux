@@ -10,6 +10,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "agent_schedules.rs"]
+pub mod schedules;
 #[path = "agent_workflows.rs"]
 pub mod workflows;
 
@@ -98,6 +100,8 @@ pub struct Item {
     pub phase: Phase,
     pub attempts: u32,
     pub requires: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<u64>,
     revision: u64,
 }
 
@@ -109,6 +113,8 @@ pub struct Board {
     pub items: Vec<Item>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflows: Vec<workflows::Workflow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<schedules::Schedule>,
 }
 impl Default for Board {
     fn default() -> Self {
@@ -117,6 +123,7 @@ impl Default for Board {
             next: 1,
             items: vec![],
             workflows: vec![],
+            schedules: vec![],
         }
     }
 }
@@ -143,7 +150,8 @@ impl Board {
             self.items.iter().map(|x| (x.id, x.requires.as_slice())),
             self.next,
         )?;
-        self.validate_library()
+        self.validate_library()?;
+        self.validate_schedules()
     }
 }
 
@@ -198,6 +206,7 @@ pub enum Action {
 }
 #[derive(Clone, Debug)]
 pub enum Change {
+    Schedule(Box<schedules::Operation>),
     Workflow(workflows::Operation),
     Add(Spec),
     Edit(Item, Action),
@@ -221,9 +230,10 @@ pub fn load(path: &Path) -> Result<Board> {
         data.len() as u64 <= MAX_BYTES,
         "Task board exceeds size limit."
     );
-    let board: Board = serde_json::from_slice(&data)
+    let mut board: Board = serde_json::from_slice(&data)
         .context("Cannot read the task board. Existing file preserved.")?;
     board.validate()?;
+    board.check_schedule_times();
     Ok(board)
 }
 
@@ -249,6 +259,7 @@ fn mutate(
     let mut run = None;
     let mut guard = None;
     match change {
+        Change::Schedule(op) => board.schedule_op(path, *op, schedules::time::now())?,
         Change::Workflow(op) => board.apply_workflow(op)?,
         Change::Add(spec) => {
             ensure!(
@@ -263,6 +274,7 @@ fn mutate(
                 phase: Queued,
                 attempts: 0,
                 requires: vec![],
+                schedule: None,
                 revision: 0,
             });
         }
@@ -336,10 +348,7 @@ fn mutate(
 fn persist(path: &Path, board: &Board) -> Result<()> {
     board.validate()?;
     let data = serde_json::to_vec(&board)?;
-    ensure!(
-        data.len() as u64 <= MAX_BYTES,
-        "Task board exceeds size limit."
-    );
+    ensure!(board.fits(data.len())?, "Task board exceeds size limit.");
     crate::snapshot::atomic_save(path, &data)?;
     Ok(())
 }
