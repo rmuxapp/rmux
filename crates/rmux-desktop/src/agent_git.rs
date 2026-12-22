@@ -263,6 +263,32 @@ pub(super) fn worktree_root(dir: &Path) -> Result<PathBuf> {
     Ok(Path::new(root.trim_end_matches(['\r', '\n'])).canonicalize()?)
 }
 
+/// Match the concrete checkout even if a different repository later occupies
+/// the same path. Commits may advance while the agent is working.
+pub(super) fn task_checkout(dir: &Path) -> Result<crate::agent_tasks::Checkout> {
+    let root = worktree_root(dir)?;
+    let git_dir = git(&root, &["rev-parse", "--absolute-git-dir"])?;
+    let git_dir = Path::new(git_dir.trim_end_matches(['\r', '\n'])).canonicalize()?;
+    let mut branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if branch.trim() == "HEAD" {
+        branch = format!("Detached · {}", git(&root, &["rev-parse", "HEAD"])?.trim());
+    }
+    #[cfg(unix)]
+    let filesystem_id = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = git_dir.metadata()?;
+        Some((meta.dev(), meta.ino()))
+    };
+    #[cfg(not(unix))]
+    let filesystem_id = None;
+    Ok(crate::agent_tasks::Checkout {
+        root,
+        git_dir,
+        branch: branch.trim().to_owned(),
+        filesystem_id,
+    })
+}
+
 pub(super) fn stats(path: &Path) -> Result<Changes> {
     Ok(changes(path, "HEAD")?.1)
 }

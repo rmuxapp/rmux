@@ -402,6 +402,7 @@ impl WorkspaceWindow {
         if board.reconcile(cards) || activity_changed || board.tools.channel_changed() {
             cx.notify();
         }
+        self.update_schedule_inbox(false, cx);
         self.update_agent_stats(cx);
         true
     }

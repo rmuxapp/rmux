@@ -688,6 +688,28 @@ If rmux misses the scheduled minute, **C** offers to queue one copy
 without replaying the backlog. Runs skipped because the board was full
 or a previous run was still open are listed separately.
 
+#### Find a scheduled run
+
+In **Schedules**, press **H** for the selected schedule's history. Use
+**← →** for newer and older occurrences and **↑ ↓** to select a workflow
+step. **R** reloads the board while keeping the selected occurrence and
+step if they are still available. **Enter** opens that step in Tasks.
+If a run was skipped, history explains why.
+
+From either run history or a task, **J** jumps to the live terminal for
+that attempt. After the terminal closes, **G** opens its recorded Git
+worktree and **V** opens Changes. These links are available for launches
+that recorded a checkout. They check the folder and branch again before
+opening it. **Esc** returns from Changes to Worktrees, then to the
+originating run or task. A retry gets its own terminal and checkout links.
+
+For work that needs a decision, open **Agents → Inbox** and press **5**.
+The Scheduled tab lists failures first, followed by tasks awaiting review
+and tasks ready to launch. It covers the local profile across windows.
+Use **↑ ↓** and **Enter** to open the task. This leaves launch, retry and
+approval as separate decisions. Privacy mode hides the tab. Disabling
+previews replaces workspace names with task numbers.
+
 #### Approve one scheduled launch
 
 On macOS and Linux, select a future schedule and press **A**. Review the

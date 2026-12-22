@@ -1,6 +1,8 @@
 //! Manually dispatched tasks. Editing a saved assignment never starts a process.
 #[path = "agent_channel_view.rs"]
 mod channels;
+#[path = "agent_task_links.rs"]
+mod links;
 #[path = "agent_schedule_view.rs"]
 mod schedules;
 #[path = "agent_team.rs"]
@@ -10,6 +12,28 @@ mod workflows;
 use super::*;
 use crate::agent_tasks::{self as tasks, Action, Board, Change, Item, Phase, Spec};
 use tasks::workflows::Operation;
+
+pub(super) struct ReturnTo {
+    file: PathBuf,
+    id: u64,
+    run: Option<schedules::Bookmark>,
+}
+impl ReturnTo {
+    pub(super) fn task(file: PathBuf, id: u64) -> Self {
+        Self {
+            file,
+            id,
+            run: None,
+        }
+    }
+    pub(super) fn label(&self) -> &'static str {
+        if self.run.is_some() {
+            "‹ Run history"
+        } else {
+            "‹ Tasks"
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Tasks {
@@ -88,6 +112,17 @@ impl Root {
         let schedule_generation = tasks::schedules::generation(cx);
         let creating_schedule = matches!(&change, Some(Change::Schedule(op))
             if matches!(op.as_ref(), tasks::schedules::Operation::Create { .. }));
+        let back = t
+            .task_return
+            .take()
+            .filter(|b| change.is_none() && b.file == path);
+        let back_id = back.as_ref().map(|b| b.id);
+        let bookmark = t
+            .tasks
+            .schedules
+            .as_ref()
+            .and_then(|s| s.bookmark(&t.tasks.board))
+            .or_else(|| back.and_then(|b| b.run));
         let schedule_index = t.tasks.schedules.as_ref().map(|s| {
             if creating_schedule {
                 usize::MAX
@@ -95,6 +130,7 @@ impl Root {
                 s.index
             }
         });
+        let schedule_index = schedule_index.or_else(|| bookmark.as_ref().map(|_| 0));
         let adding = matches!(change, Some(Change::Add(_)));
         let workflow = matches!(change, Some(Change::Workflow(_)));
         let saved = matches!(change, Some(Change::Workflow(Operation::Save(_))));
@@ -102,7 +138,7 @@ impl Root {
         let selected = if let Some(Change::Workflow(Operation::Queue { first, .. })) = &change {
             Some(*first)
         } else {
-            t.tasks.board.items.get(t.tasks.selected).map(|x| x.id)
+            back_id.or_else(|| t.tasks.board.items.get(t.tasks.selected).map(|x| x.id))
         };
         t.busy = true;
         t.message.clear();
@@ -140,6 +176,12 @@ impl Root {
                                 t._scan = None;
                                 b.focus.focus(w);
                             }
+                            if let Some(id) = back_id
+                                && board.get(id).is_none()
+                                && bookmark.is_none()
+                            {
+                                t.message = format!("Task #{id} is no longer on this board.");
+                            }
                             let pos = if adding {
                                 board.items.len().saturating_sub(1)
                             } else {
@@ -161,6 +203,14 @@ impl Root {
                             t.tasks = Tasks {
                                 schedule_generation,
                                 schedules: schedule_index.map(|i| {
+                                    if let Some(bookmark) = bookmark {
+                                        if let Some(panel) =
+                                            schedules::Panel::restore(&board, bookmark)
+                                        {
+                                            return panel;
+                                        }
+                                        t.message = "Run no longer in history.".into();
+                                    }
                                     schedules::Panel::at(
                                         i.min(board.schedules.len().saturating_sub(1)),
                                     )
@@ -367,6 +417,7 @@ impl Root {
                 };
                 state.scroll.scroll_to_item(state.selected);
             }
+            "j" | "g" | "v" => self.open_task_link(&item, key, w, cx),
             "t" if state.board.ready(&item) => {
                 if !state.team.selected.remove(&item.id) {
                     state.team.selected.insert(item.id);
@@ -414,6 +465,18 @@ impl Root {
     }
 }
 
+fn phase_label(board: &Board, x: &Item) -> (&'static str, Rgba) {
+    use Phase::*;
+    match x.phase {
+        Queued if !board.ready(x) => ("Waiting", color::warning()),
+        Queued => ("Ready", color::accent()),
+        Running => ("Dispatched", color::accent()),
+        Review => ("Review", color::warning()),
+        Done => ("Done", color::success()),
+        Failed => ("Failed", color::warning()),
+        Cancelled => ("Cancelled", color::muted()),
+    }
+}
 fn task_preview(text: &str) -> String {
     use unicode_width::UnicodeWidthStr;
     let mut line = String::new();
@@ -485,7 +548,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 d.child(action("task-team", "Review team", "p"))
             })
             .child(muted(if s.team.selected.is_empty() {
-                "Local only · Manual launch".to_owned()
+                "Local tasks".to_owned()
             } else {
                 format!("{} selected for team", s.team.selected.len())
             })),
@@ -498,15 +561,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         return body.child(panel().child(title("Plan your next task")).child(muted("Choose New task, write a prompt and select Save task. Review saved tasks here before launching.")));
     };
     use Phase::*;
-    let phase = |x: &Item| match x.phase {
-        Queued if !s.board.ready(x) => ("Waiting", color::warning()),
-        Queued => ("Ready", color::accent()),
-        Running => ("Dispatched", color::accent()),
-        Review => ("Review", color::warning()),
-        Done => ("Done", color::success()),
-        Failed => ("Failed", color::warning()),
-        Cancelled => ("Cancelled", color::muted()),
-    };
+    let phase = |x: &Item| phase_label(&s.board, x);
     let mut list = div()
         .id("task-list")
         .track_scroll(&s.scroll)
@@ -650,7 +705,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         } else {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
-        detail = detail.child(buttons);
+        detail = links::actions(detail.child(buttons), item, cx);
     }
     body.child(
         div()
@@ -767,7 +822,22 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(tasks::load(&path).unwrap().items[0].phase, Phase::Review);
+        let reviewed = tasks::load(&path).unwrap().items[0].clone();
+        assert_eq!(reviewed.phase, Phase::Review);
+        let terminal = cx.update(|cx| tasks::live_terminal(&reviewed, cx).unwrap());
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "j");
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            assert!(r.dashboard.is_none());
+            assert_eq!(
+                crate::window_view::agent_ui_tests::pane(r, r.workspace_state.active, cx)
+                    .entity_id(),
+                terminal
+            );
+        })
+        .unwrap();
         cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
         cx.run_until_parked();
         cx.simulate_keystrokes(h.into(), "enter");

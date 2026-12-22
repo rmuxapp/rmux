@@ -2,7 +2,10 @@
 #[cfg(unix)]
 #[path = "agent_schedule_launch.rs"]
 mod launch;
+#[path = "agent_schedule_runs.rs"]
+mod runs;
 use super::*;
+pub(super) use runs::Bookmark;
 use tasks::schedules::{Operation as Op, Outcome, Source, time};
 use tasks::workflows::Workflow;
 
@@ -11,6 +14,7 @@ pub(super) struct Panel {
     pub index: usize,
     scroll: ScrollHandle,
     draft: Option<Draft>,
+    runs: Option<runs::Cursor>,
     #[cfg(unix)]
     launch: Option<launch::Review>,
 }
@@ -40,6 +44,14 @@ impl Panel {
                 ("1–3", "Limit"),
                 ("Enter", "Approve"),
                 ("Esc", "Back"),
+            ];
+        }
+        if self.runs.is_some() {
+            return &[
+                ("←→", "Run"),
+                ("↑↓", "Step"),
+                ("Enter", "Task"),
+                ("Esc", "Schedules"),
             ];
         }
         match &self.draft {
@@ -177,8 +189,11 @@ impl Root {
             return true;
         }
         #[cfg(unix)]
-        if s.launch.is_some() || key == "a" {
+        if s.launch.is_some() || (s.runs.is_none() && key == "a") {
             return self.scheduled_launch_key(key, w, cx);
+        }
+        if s.runs.is_some() || key == "h" {
+            return self.run_key(key, w, cx);
         }
         let current = board.schedules.get(s.index);
         match key {
@@ -319,6 +334,8 @@ fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
         "enter" => "Enter".into(),
         "delete" => "Del".into(),
         "up" => "↑".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
         "down" => "↓".into(),
         _ => key.to_uppercase(),
     }))
@@ -402,6 +419,9 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     #[cfg(unix)]
     if let Some(review) = &s.launch {
         return body.child(launch::editor(t, review, cx));
+    }
+    if let Some(c) = s.runs.as_ref() {
+        return body.child(runs::view(t, s, c, width, cx));
     }
     let bar = row().child(
         action(
@@ -604,7 +624,11 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         detail = detail.child(muted(current.zone.clone()));
     }
     if !current.history.is_empty() {
-        let mut history = panel().child(title("Run history").text_base());
+        let mut history = panel().child(
+            row()
+                .child(title("Run history").text_base())
+                .child(action("h", "Open history", cx).ml_auto()),
+        );
         let tasks = |id: u64| match current.flow.steps.len() {
             1 => format!("Task #{id}"),
             n => format!("Tasks #{id}–#{}", id + n as u64 - 1),
@@ -635,7 +659,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                 "Partially removed"
             }
         };
-        for event in &current.history {
+        for (i, event) in current.history.iter().take(3).enumerate() {
             let note = match event.outcome {
                 Outcome::Queued(id) => format!("{} · {}", progress(id), tasks(id)),
                 Outcome::CaughtUp(id) => format!("Caught up · {} · {}", progress(id), tasks(id)),
@@ -646,7 +670,8 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             history = history.child(
                 row()
                     .child(muted(time::display(&current.zone, event.at)).mr_2())
-                    .child(div().text_sm().child(note)),
+                    .child(div().text_sm().child(note))
+                    .child(runs::link(i, cx).ml_auto()),
             );
         }
         detail = detail.child(history);

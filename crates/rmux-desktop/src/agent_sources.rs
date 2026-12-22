@@ -89,6 +89,7 @@ impl Root {
         let t = &mut b.tools;
         t._scan = None;
         t.message.clear();
+        t.task_return = None;
         t.sources = sources;
         t.trees.clear();
         t.tree_source = None;

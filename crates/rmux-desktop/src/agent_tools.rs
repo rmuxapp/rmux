@@ -7,6 +7,8 @@ mod github;
 mod history;
 #[path = "agent_memory.rs"]
 mod memory;
+#[path = "agent_schedule_inbox.rs"]
+mod schedule_inbox;
 #[path = "agent_sources.rs"]
 mod sources;
 #[path = "agent_task_view.rs"]
@@ -112,6 +114,8 @@ pub(super) struct Tools {
     memory: memory::Memory,
     history: history::History,
     tasks: task_view::Tasks,
+    task_return: Option<task_view::ReturnTo>,
+    scheduled: schedule_inbox::Queue,
     channel_revision: u64,
     usage: bool,
     fields: Vec<Entity<TextField>>,
@@ -172,7 +176,8 @@ impl Tools {
                 0 => c.attention() && !c.snoozed,
                 1 => c.state == State::Done && !c.review,
                 3 => c.state == State::Done && c.review,
-                _ => c.attention() && c.snoozed,
+                2 => c.attention() && c.snoozed,
+                _ => false,
             }
     }
     pub(super) fn sync_inbox(&mut self, cards: &[Card], local: bool) {
@@ -443,6 +448,8 @@ impl Root {
         b.tools.memory = Default::default();
         b.tools.github = None;
         b.tools.page = Page::Cards;
+        b.tools.task_return = None;
+        b.tools.scheduled = Default::default();
         b.tools.history = history::History::default();
         b.tools.tasks = task_view::Tasks::default();
         b.tools.fields.clear();
@@ -495,6 +502,10 @@ impl Root {
         b.summary = None;
         b.pane_focused = false;
         b.feed = feed::Panel::default();
+        if key != "b" {
+            t.task_return = None;
+        }
+        t.scheduled = Default::default();
         t.tasks = task_view::Tasks::default();
         t.memory = Default::default();
         t.usage = false;
@@ -576,7 +587,9 @@ impl Root {
             .detach();
             t.fields.push(f);
         }
-        if t.page == Page::Tasks {
+        if t.page == Page::Inbox {
+            self.update_schedule_inbox(true, cx);
+        } else if t.page == Page::Tasks {
             self.task_request(None, w, cx);
         } else if t.page == Page::History {
             if crate::agent_history::active_path(cx).is_some() {
@@ -714,8 +727,8 @@ impl Root {
             return;
         }
         let key = k.key.as_str();
-        if t.handing_off(){
-            if self.handoff_key(key,w,cx){
+        if t.handing_off() {
+            if self.handoff_key(key, w, cx) {
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -766,6 +779,8 @@ impl Root {
                 t._scan = None;
                 t.message.clear();
                 t.patch = None;
+            } else if t.page == Page::Trees && t.task_return.is_some() {
+                self.show_agent_tools("b", None, w, cx);
             } else if t.page == Page::Trees && !t.sources.picking {
                 self.switch_source(w, cx);
             } else {
@@ -840,21 +855,33 @@ impl Root {
                 .map(|c| (c.id, c.revision))
                 .collect();
             match key {
-                "1" | "2" | "3" | "4" | "tab" => {
-                    let mut next = match key {
-                        "1" => 0,
-                        "2" => 1,
-                        "3" => 2,
-                        "4" => 3,
-                        _ => (t.bucket + if m.shift { 3 } else { 1 }) % 4,
+                "1" | "2" | "3" | "4" | "5" | "tab" => {
+                    let visible = |i| match i {
+                        1 | 3 => cx.global::<Preferences>().agents_completed,
+                        4 => agent_tasks::path(cx).is_some(),
+                        _ => true,
                     };
-                    if matches!(next, 1 | 3) && !cx.global::<Preferences>().agents_completed {
-                        if key != "tab" {
+                    let next = if key == "tab" {
+                        let mut next = t.bucket;
+                        loop {
+                            next = (next + if m.shift { 4 } else { 1 }) % 5;
+                            if visible(next) {
+                                break next;
+                            }
+                        }
+                    } else {
+                        let i = usize::from(key.as_bytes()[0] - b'1');
+                        if !visible(i) {
                             return;
                         }
-                        next = if t.bucket == 0 { 2 } else { 0 };
-                    }
+                        i
+                    };
                     self.change_bucket(next);
+                }
+                _ if t.bucket == 4 => {
+                    if !self.scheduled_inbox_key(key, w, cx) {
+                        return;
+                    }
                 }
                 "up" | "down" if !ids.is_empty() => {
                     let i = ids.iter().position(|&x| Some(x) == t.request).unwrap_or(0);
@@ -1248,7 +1275,7 @@ impl Root {
                 };
                 command(provider, &prompt)?
             };
-            let run = queued
+            let mut run = queued
                 .map(|(file, item, spec)| agent_tasks::Run::start(&file, item, spec))
                 .transpose()?;
             let attempt = (|| -> Result<_> {
@@ -1257,6 +1284,13 @@ impl Root {
                 } else {
                     dir.clone()
                 };
+                if let Some(run) = &mut run {
+                    match git::task_checkout(&path) {
+                        Ok(checkout) => run.bind_checkout(checkout)?,
+                        Err(e) if isolate => return Err(e),
+                        Err(_) => {} // Plain folders can still host a terminal.
+                    }
+                }
                 if let Some(note) = &attachment {
                     note.recheck(&dir, provider)?;
                 }
@@ -1515,6 +1549,12 @@ impl Root {
                                     "agents-back",
                                     if t.github.is_some() {
                                         "‹ Worktrees"
+                                    } else if let Some(back) = &t.task_return {
+                                        if t.patch.is_some() {
+                                            "‹ Worktrees"
+                                        } else {
+                                            back.label()
+                                        }
                                     } else if split_trees && !t.sources.picking {
                                         "‹ Sources"
                                     } else {
@@ -1525,6 +1565,17 @@ impl Root {
                                     |r, w, cx| {
                                         if r.tool().github.is_some() {
                                             r.github_key("escape", w, cx)
+                                        } else if r.tool().task_return.is_some()
+                                            && !r.tool().handing_off()
+                                        {
+                                            if r.tool().patch.is_some() {
+                                                let t = r.tool();
+                                                t._scan = None;
+                                                t.patch = None;
+                                                t.message.clear();
+                                            } else {
+                                                r.show_agent_tools("b", None, w, cx);
+                                            }
                                         } else if r.tool().page == Page::Trees
                                             && !r.tool().sources.picking
                                             && r.tool().patch.is_none()
@@ -1555,7 +1606,7 @@ impl Root {
                             .ml_auto(),
                         )
                     })
-                    .when(t.inbox(), |d| {
+                    .when(t.inbox() && t.bucket != 4, |d| {
                         d.child(
                             button(
                                 "inbox-scope",
@@ -1619,6 +1670,14 @@ impl Root {
                             ("X", "Stop"),
                             ("Esc", "Back"),
                         ]
+                    } else if t.inbox() && t.bucket == 4 {
+                        &[
+                            ("↑↓", "Task"),
+                            ("Tab", "Filter"),
+                            ("Enter", "Open"),
+                            ("R", "Refresh"),
+                            ("Esc", "Back"),
+                        ]
                     } else if t.inbox() {
                         &[
                             ("↑↓", "Select"),
@@ -1628,7 +1687,11 @@ impl Root {
                             ("Esc", "Back"),
                         ]
                     } else if t.handing_off() {
-                        &[("Tab","Switch focus"),("Enter","Save task"),("Esc","Review")]
+                        &[
+                            ("Tab", "Switch focus"),
+                            ("Enter", "Save task"),
+                            ("Esc", "Review"),
+                        ]
                     } else if t.patch.is_some() {
                         &[
                             ("↑↓", "File"),
@@ -1989,6 +2052,27 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
             .child(crate::keycap::cap((i + 1).to_string())),
             t.bucket == i,
         ));
+    }
+    if agent_tasks::path(cx).is_some() {
+        filters = filters.child(tab(
+            button(
+                "inbox-scheduled",
+                format!("Scheduled  {}", t.scheduled.count(cx)),
+                t.bucket == 4,
+                cx,
+                |r, _, _| r.change_bucket(4),
+            )
+            .child(crate::keycap::cap("5")),
+            t.bucket == 4,
+        ));
+    }
+    if t.bucket == 4 {
+        return div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(filters)
+            .child(schedule_inbox::view(t, width, cx));
     }
     let mut list = div()
         .id("inbox-list")

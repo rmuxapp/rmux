@@ -15,6 +15,10 @@ pub mod schedules;
 #[path = "agent_workflows.rs"]
 pub mod workflows;
 
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn revision() -> u64 {
+    REVISION.load(std::sync::atomic::Ordering::Relaxed)
+}
 const LIMIT: usize = 128;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -94,6 +98,16 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct Checkout {
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+    pub branch: String,
+    #[serde(default)]
+    pub filesystem_id: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Item {
     pub id: u64,
     pub spec: Spec,
@@ -102,6 +116,10 @@ pub struct Item {
     pub requires: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
     revision: u64,
 }
 
@@ -145,6 +163,16 @@ impl Board {
         );
         for item in &self.items {
             item.spec.check()?;
+            if let Some(target) = &item.checkout {
+                ensure!(
+                    item.attempt_id.is_some()
+                        && item.attempts > 0
+                        && target.root.is_absolute()
+                        && target.git_dir.is_absolute()
+                        && !target.branch.chars().any(char::is_control),
+                    "Invalid task checkout"
+                );
+            }
         }
         validate_graph(
             self.items.iter().map(|x| (x.id, x.requires.as_slice())),
@@ -275,6 +303,8 @@ fn mutate(
                 attempts: 0,
                 requires: vec![],
                 schedule: None,
+                attempt_id: None,
+                checkout: None,
                 revision: 0,
             });
         }
@@ -299,6 +329,11 @@ fn mutate(
                         .checked_add(1)
                         .context("Attempt limit reached")?;
                     next.spec = spec;
+                    next.attempt_id = Some(
+                        getrandom::u64()
+                            .map_err(|_| anyhow::anyhow!("Cannot identify task attempt"))?,
+                    );
+                    next.checkout = None;
                     run = Some(Run {
                         item: next.clone(),
                         path: path.to_owned(),
@@ -350,6 +385,7 @@ fn persist(path: &Path, board: &Board) -> Result<()> {
     let data = serde_json::to_vec(&board)?;
     ensure!(board.fits(data.len())?, "Task board exceeds size limit.");
     crate::snapshot::atomic_save(path, &data)?;
+    REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
@@ -391,16 +427,57 @@ impl Run {
             .1
             .context("Could not claim task")
     }
+    /// Capture the actual worktree after creation, before starting the PTY.
+    /// A stale attempt cannot rebind a retried or cancelled task.
+    pub fn bind_checkout(&mut self, checkout: Checkout) -> Result<()> {
+        let _lock =
+            Lease::acquire(self.path.clone()).context("Task board busy. Retry the launch.")?;
+        let mut board = load(&self.path)?;
+        let item = board
+            .items
+            .iter_mut()
+            .find(|item| **item == self.item && item.checkout.is_none())
+            .context("Task changed while preparing its worktree.")?;
+        item.checkout = Some(checkout);
+        let bound = item.clone();
+        persist(&self.path, &board)?;
+        self.item = bound;
+        Ok(())
+    }
     pub fn report(&self, action: Action) -> Result<()> {
         change(&self.path, Change::Edit(self.item.clone(), action))?;
         Ok(())
     }
 }
 
+// Keep a weak link separate from the mutable status reporter. A Done report
+// consumes the reporter, but the user can still visit the terminal.
+#[derive(Default)]
+struct Terminals(Vec<(PathBuf, u64, u64, gpui::WeakEntity<crate::TerminalView>)>);
+impl gpui::Global for Terminals {}
+
+pub fn live_terminal(item: &Item, cx: &gpui::App) -> Option<gpui::EntityId> {
+    let path = path(cx)?;
+    let attempt = item.attempt_id?;
+    let terminals = cx.try_global::<Terminals>()?;
+    let (_, _, _, link) = terminals
+        .0
+        .iter()
+        .find(|(p, id, a, _)| p == &path && *id == item.id && *a == attempt)?;
+    let term = link.upgrade()?;
+    (!term.read(cx).session.process_exited()).then(|| term.entity_id())
+}
+
 impl crate::TerminalView {
     pub fn track_task(&mut self, run: Run, cx: &mut gpui::Context<Self>) {
         let run = Arc::new(run);
         let shutdown = self.session.shutdown_handle();
+        if let Some(attempt) = run.item.attempt_id {
+            let link = cx.weak_entity();
+            let terminals = &mut cx.default_global::<Terminals>().0;
+            terminals.retain(|(_, _, _, link)| link.upgrade().is_some());
+            terminals.push((run.path.clone(), run.item.id, attempt, link));
+        }
         self.task_run = Some(run.clone());
         // Keep the process lease even after a review, cancellation or pane close.
         cx.spawn(async move |terminal, cx| {

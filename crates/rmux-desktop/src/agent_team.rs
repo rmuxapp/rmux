@@ -84,9 +84,9 @@ fn claim(
 }
 
 impl Assignment {
-    fn checkout(self) -> Result<Self> {
+    fn checkout(mut self) -> Result<Self> {
         let tree = &self.tree;
-        let run = &self.run;
+        let run = &mut self.run;
         let result = (|| -> Result<()> {
             tree.check()?;
             ensure!(
@@ -94,6 +94,7 @@ impl Assignment {
                 "Task was changed or cancelled."
             );
             tree.create()?;
+            run.bind_checkout(git::task_checkout(&tree.path)?)?;
             Ok(())
         })();
         if let Err(e) = result {

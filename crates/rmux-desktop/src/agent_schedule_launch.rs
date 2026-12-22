@@ -651,7 +651,7 @@ impl Review {
             .context("Scheduled terminal already active. Launch manually.")?;
         self.verify(resolve)?;
         let args = self.command(model)?;
-        let (run, claimed_schedule) = scheduler::claim_next(
+        let (mut run, claimed_schedule) = scheduler::claim_next(
             path,
             &self.schedule,
             self.step,
@@ -659,10 +659,11 @@ impl Review {
             now(),
             allowed,
         )?;
-        let prepare = || -> Result<_> {
+        let mut prepare = || -> Result<_> {
             ensure!(allowed(), "Approval expired.");
             self.tree.create()?;
             self.tree.verify_checkout()?;
+            run.bind_checkout(git::task_checkout(&self.tree.path)?)?;
             ensure!(
                 resolve(self.spec(), &self.tree)? == self.runtime,
                 "Provider settings changed."

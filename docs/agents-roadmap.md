@@ -298,3 +298,16 @@ A simulated clock drove one window timer through a single dispatch.
 An accelerated timer stopped the PTY and marked an unreported attempt
 failed. This does not establish live provider behavior, coverage of external
 plugins or managed policy, or a full wall-clock scheduling cycle.
+
+### Run history and Inbox evidence
+
+32 focused tests passed across schedules, Tasks, Inbox, worktrees, Review,
+handoff, teams and workflows. A two-step workflow fixture opened a linked
+worktree and diff after the terminal lease ended, then restored the selected
+run after a new event arrived. Git fixtures rejected a moved checkout, a
+renamed branch and a stale attempt after retry. A local PTY test followed
+the terminal after its completion report. Virtual Inbox tests covered
+scheduled failures, review and ready items, hidden completed filters, stale
+selection and privacy mode. Offscreen renders used sample data. Live
+cross-window moves, external provider sessions and optional scheduled
+notifications still need verification.

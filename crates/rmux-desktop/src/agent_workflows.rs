@@ -180,6 +180,8 @@ impl Workflow {
                     attempts: 0,
                     revision: 0,
                     schedule: None,
+                    attempt_id: None,
+                    checkout: None,
                     requires: step.requires.iter().map(|id| ids[id]).collect(),
                 })
             })
