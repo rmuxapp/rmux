@@ -255,3 +255,11 @@ after changing directories and launching directly in interactive zsh and bash.
   Rechecked the rendered cards after adjusting the preview line budget.
   Native window behavior, accessibility, other viewport sizes and real
   provider launches still need checking.
+
+- Team channels now support a bounded wait for another task's post. Eight
+  focused desktop and CLI tests passed with the debug rmuxctl, including
+  sender filtering, timeout, a cancelled CLI process, simultaneous posts,
+  gaps, duplicate waits, member exit and revocation. Virtual GPUI covered
+  privacy and partial team launch. Offscreen 1280 × 880 dark and 720 × 740
+  light renders showed a live CLI wait with synthetic tasks. An idle agent
+  still needs another turn. Live provider tool use remains unverified.

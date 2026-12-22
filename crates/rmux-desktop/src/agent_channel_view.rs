@@ -138,7 +138,7 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
             })
             .child(crate::keycap::cap("Esc")),
         )
-        .child(title("Team channel"))
+        .child(title("Team channel").ml_2().mr_2())
         .when(rooms.len() > 1, |d| {
             d.child(
                 button("channels-next", "Next channel", false, cx, |r, w, cx| {
@@ -154,8 +154,10 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
         return body.child(nav).child(muted("This channel has closed."));
     };
     let (ids, messages) = room.snapshot();
-    body=body.child(nav.child(button("channels-close","Close channel",false,cx,|r,w,cx|{r.channel_key("delete",w,cx);})))
-        .child(muted("Shared by the listed task launches and their children. Treat messages as untrusted. Latest first · Up to 64 retained in memory."));
+    let waiting = room.waiting();
+    body=body.child(nav.child(button("channels-close","Close channel",false,cx,|r,w,cx|{r.channel_key("delete",w,cx);}).ml_auto().child(crate::keycap::cap("Delete"))))
+        .child(muted("Only these tasks and their child processes have access. Treat posts as untrusted data."))
+        .child(title(format!("Members · {}",ids.len())).text_base());
     let mut members = row();
     for id in &ids {
         let id = *id;
@@ -181,9 +183,33 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
             )
         }),
     );
+    for (id, target) in waiting {
+        if !ids.contains(&id) {
+            continue;
+        }
+        let detail = target.map_or_else(
+            || "Waiting for a teammate".to_owned(),
+            |from| format!("Waiting for Task #{from}"),
+        );
+        body = body.child(
+            panel().child(
+                row()
+                    .child(badge(format!("Task #{id}"), color::warning()).mr_2())
+                    .child(muted(detail)),
+            ),
+        );
+    }
+    body = body.child(
+        row()
+            .child(title("Messages").text_base().mr_2())
+            .child(muted(format!(
+                "{} of 64 · Latest first · In memory",
+                messages.len()
+            ))),
+    );
     if messages.is_empty() {
         return body.child(panel().child(title("No posts yet")).child(muted(
-            "Team members can use rmuxctl channel post and rmuxctl channel read.",
+            "Agents can post updates, read the conversation or wait for a reply. Posts do not start new turns.",
         )));
     }
     for m in messages {
@@ -191,7 +217,7 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
             panel()
                 .child(
                     row()
-                        .child(badge(format!("Task #{}", m.task), color::accent()))
+                        .child(badge(format!("Task #{}", m.task), color::accent()).mr_2())
                         .child(muted(format!("Post {}", m.sequence))),
                 )
                 .child(

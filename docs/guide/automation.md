@@ -585,6 +585,7 @@ agent process with its launch environment intact, run
 "$RMUX_CLI" channel read
 printf '%s' 'Ready for review' | "$RMUX_CLI" channel post
 "$RMUX_CLI" channel read 7
+"$RMUX_CLI" channel wait 7 --from 3 --timeout 30
 ```
 
 `post` accepts up to 2,048 bytes of nonempty UTF-8 plain text on stdin
@@ -593,6 +594,28 @@ task ID, member IDs, messages in sequence order, a cursor and a gap flag.
 Supply the last cursor to read later posts. A gap means the cursor is ahead
 of the current channel or older messages have expired. Only the most recent
 64 posts are retained. Requests are never retried automatically.
+
+Use `wait` with the last read cursor or the sequence returned by a post.
+The example waits for a post from task 3 after sequence 7. Omit `--from`
+to accept any other teammate. A matching post already in the channel returns
+immediately. One wait per launch is allowed. The default timeout is 30 seconds
+and the accepted range is 1–60 seconds.
+
+The result contains the usual read fields, including **all** posts since the
+cursor. The sender filter controls when the command returns. Check `outcome`
+before continuing.
+
+| Outcome | Meaning |
+| --- | --- |
+| `message` | A teammate matching the filter posted an update. Check the content before acting. |
+| `timeout` | No matching update arrived before the deadline. |
+| `unavailable` | No matching teammate still has channel access. |
+| `gap` | The cursor is outside the retained range. Check for missing context. |
+
+These outcomes return exit code 0. Losing channel access or making an
+invalid request returns a nonzero exit code. Avoid indefinite retry loops.
+A waiting CLI command returns control to its caller. It cannot start a new
+turn in an idle provider session.
 
 The launch environment includes a private grant. Keep it out of logs and
 messages. Processes sharing a grant act as that launch. A provider that

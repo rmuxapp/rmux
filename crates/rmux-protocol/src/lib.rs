@@ -52,6 +52,7 @@ mod tests {
 pub const TEAM_SOCKET: &str = "RMUX_TEAM_SOCKET";
 pub const TEAM_GRANT: &str = "RMUX_TEAM_GRANT";
 pub const TEAM_PREFIX: &str = "rmux-team-";
+pub const TEAM_WAIT_SECONDS: u64 = 60;
 pub const TEAM_MESSAGE_BYTES: usize = 2048;
 
 pub fn valid_team_message(text: &str) -> bool {

@@ -674,7 +674,11 @@ grant was used. Use **↑↓** to select a member and **X** to revoke that
 grant, or **Delete** to close the whole channel. Both actions require
 confirmation and leave running agents alone.
 
-Agents explicitly [read and post messages](guide/automation.md#team-channels).
+Agents can [read, post and wait for messages](guide/automation.md#team-channels).
+For example, Task 2 can ask Task 3 to check a timeout and wait up to a minute
+for its next post. The channel shows who is waiting for whom. A post returns
+control to the waiting agent without sending keystrokes. An idle agent must
+start another turn to read updates.
 rmux keeps the latest 64 posts in memory. The channel closes when all
 members exit, when you switch profiles, when you disable Agents or when
 you enable privacy mode. Closing it clears the retained posts. An agent
