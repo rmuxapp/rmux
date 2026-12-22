@@ -108,6 +108,77 @@ struct HookEvent {
     notification_type: Option<String>,
     session_id: Option<String>,
     turn_id: Option<String>,
+    #[cfg(unix)]
+    #[serde(default, deserialize_with = "optional_text")]
+    cwd: Option<String>,
+    #[cfg(unix)]
+    #[serde(default, deserialize_with = "optional_text")]
+    transcript_path: Option<String>,
+    #[cfg(unix)]
+    #[serde(default, deserialize_with = "optional_text")]
+    agent_id: Option<String>,
+}
+
+// Ignore non-text optional recovery fields so a provider extension cannot
+// break ordinary status reporting.
+#[cfg(unix)]
+fn optional_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match <Value as serde::Deserialize>::deserialize(d)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    })
+}
+
+#[cfg(unix)]
+fn send_identity(socket: &Path, provider: Provider, event: &HookEvent) -> std::io::Result<()> {
+    use std::os::unix::{
+        fs::{FileTypeExt, MetadataExt},
+        net::UnixDatagram,
+    };
+    if event.hook_event_name != "SessionStart" || event.agent_id.is_some() {
+        return Ok(());
+    }
+    let Some(parent) = socket.parent() else {
+        return Ok(());
+    };
+    if !socket.is_absolute()
+        || socket.file_name() != Some(std::ffi::OsStr::new("r"))
+        || !parent.file_name().is_some_and(|name| {
+            name.as_encoded_bytes()
+                .starts_with(rmux_protocol::RESUME_PREFIX.as_bytes())
+        })
+    {
+        return Ok(());
+    }
+    let meta = parent.symlink_metadata()?;
+    let endpoint = socket.symlink_metadata()?;
+    // SAFETY: geteuid has no preconditions.
+    if !meta.is_dir()
+        || meta.mode() & 0o077 != 0
+        || meta.uid() != unsafe { libc::geteuid() }
+        || !endpoint.file_type().is_socket()
+        || endpoint.uid() != meta.uid()
+    {
+        return Ok(());
+    }
+    let packet = match (&event.session_id, &event.cwd, &event.transcript_path) {
+        (Some(id), Some(cwd), Some(path))
+            if rmux_protocol::valid_session_id(id)
+                && [cwd, path].iter().all(|s| {
+                    s.len() <= 2048
+                        && Path::new(s).is_absolute()
+                        && !s.chars().any(char::is_control)
+                }) =>
+        {
+            serde_json::to_vec(&(provider.names().0, id, cwd, path))?
+        }
+        // An unsupported replacement must invalidate the old target.
+        _ => vec![],
+    };
+    let sender = UnixDatagram::unbound()?;
+    sender.set_nonblocking(true)?;
+    sender.send_to(&packet, socket)?;
+    Ok(())
 }
 
 fn label(event: &HookEvent) -> Option<&'static str> {
@@ -192,7 +263,7 @@ pub fn hook(provider: Provider) -> Result<i32, String> {
     // Hook exit 2 can affect a tool decision. Status reporting is advisory,
     // including when the launcher is gone or the temporary volume is full.
     if let Some(directory) = std::env::var_os(provider.names().2).filter(|path| !path.is_empty()) {
-        let _ = publish(Path::new(&directory), std::io::stdin().lock());
+        let _ = publish(Path::new(&directory), std::io::stdin().lock(), provider);
     }
     Ok(0)
 }
@@ -203,7 +274,7 @@ fn correlation(value: Option<&str>) -> u64 {
     key.finish()
 }
 
-fn publish(directory: &Path, input: impl Read) -> std::io::Result<()> {
+fn publish(directory: &Path, input: impl Read, _provider: Provider) -> std::io::Result<()> {
     let timestamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -219,6 +290,10 @@ fn publish(directory: &Path, input: impl Read) -> std::io::Result<()> {
     let Some(label) = label(&event) else {
         return Ok(());
     };
+    #[cfg(unix)]
+    if let Some(socket) = std::env::var_os(rmux_protocol::RESUME_CHANNEL) {
+        let _ = send_identity(Path::new(&socket), _provider, &event);
+    }
     // Correlation within this launch only. This is not authentication. Never
     // put a session ID, prompt, tool input or notification body on disk.
     let session = correlation(event.session_id.as_deref());
@@ -508,6 +583,41 @@ mod tests {
         );
         assert_eq!(settings["hooks"].as_object().unwrap().len(), EVENTS.len());
     }
+    #[cfg(unix)]
+    #[test]
+    fn agent_resume_channel_only_sends_session_start_metadata() {
+        use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
+        let dir = tempfile::Builder::new()
+            .prefix(rmux_protocol::RESUME_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let path = dir.path().join("r");
+        let rx = UnixDatagram::bind(&path).unwrap();
+        rx.set_nonblocking(true).unwrap();
+        let id = "019548e5-3344-7ed9-8912-aabbccddeeff";
+        let mut event:HookEvent=serde_json::from_value(json!({"hook_event_name":"SessionStart","session_id":id,"cwd":"/work","transcript_path":"/test.jsonl","prompt":"SECRET","message":"PRIVATE"})).unwrap();
+        let mut buf = [0u8; 512];
+        send_identity(&path, Provider::Codex, &event).unwrap();
+        let n = rx.recv(&mut buf).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&buf[..n]).unwrap(),
+            json!(["codex", id, "/work", "/test.jsonl"])
+        );
+        event.agent_id = Some("child".into());
+        send_identity(&path, Provider::Claude, &event).unwrap();
+        event.agent_id = None;
+        event.hook_event_name = "Stop".into();
+        send_identity(&path, Provider::Codex, &event).unwrap();
+        assert_eq!(
+            rx.recv(&mut buf).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        event.hook_event_name = "SessionStart".into();
+        event.session_id = Some("--last".into());
+        send_identity(&path, Provider::Codex, &event).unwrap();
+        assert_eq!(rx.recv(&mut buf).unwrap(), 0);
+    }
     #[test]
     fn published_events_are_complete_and_removed() {
         let directory = tempfile::tempdir().unwrap();
@@ -516,7 +626,12 @@ mod tests {
         std::fs::write(directory.path().join("unknown.ready"), b"untrusted").unwrap();
         let mut output = Vec::new();
         let event = json!({"hook_event_name":"Notification","notification_type":"elicitation_dialog","session_id":"private","message":"secret"});
-        publish(directory.path(), event.to_string().as_bytes()).unwrap();
+        publish(
+            directory.path(),
+            event.to_string().as_bytes(),
+            Provider::Claude,
+        )
+        .unwrap();
         Reports::default()
             .drain(directory.path(), &mut output)
             .unwrap();
@@ -537,7 +652,7 @@ mod tests {
             r#"{"hook_event_name":"Stop","tool_response":"unfinished"#,
             r#"{"hook_event_name":"Stop"} trailing"#,
         ] {
-            publish(directory.path(), input.as_bytes()).unwrap();
+            publish(directory.path(), input.as_bytes(), Provider::Claude).unwrap();
         }
         assert_eq!(directory.path().read_dir().unwrap().count(), 0);
     }

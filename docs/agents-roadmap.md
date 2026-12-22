@@ -65,3 +65,9 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   tests cover window scope, replacement sessions, navigation, retention,
   filtering and both close controls across 760×520 and 1420×720 layouts.
   A real desktop visual check is deferred to avoid interrupting the user.
+- Opt-in Resume uses the provider's exact session ID and a per-launch
+  private Unix socket. The combined headless run passed 84 tests across
+  desktop, CLI and protocol. Synthetic fixtures cover duplicate launches,
+  invalid identities, changed branches, replaced files and deleted history.
+  Live provider compatibility, confirmation UI and Hibernate remain open.
+  Native window checks are deferred to avoid changing desktop focus.

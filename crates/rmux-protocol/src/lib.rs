@@ -8,3 +8,43 @@ pub const EVENT_KINDS: &[&str] = &[
     "surface.location_invalidated", "workspace.created", "workspace.closed",
     "workspace.location_invalidated", "workspace.renamed",
 ];
+
+/// Private, per-launch channel for opted-in desktop session recovery.
+/// Independent of the status spool and never passed as a provider argument.
+pub const RESUME_CHANNEL: &str = "RMUX_AGENT_RESUME_CHANNEL";
+pub const RESUME_PREFIX: &str = "rmux-resume-";
+
+/// An explicit ID is a single literal argument. Names, paths and provider
+/// shortcuts like "--last" are never valid recovery identities.
+pub fn valid_session_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+        && id.bytes().any(|b| b != b'0' && b != b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn agent_resume_ids_are_literal_and_unambiguous() {
+        assert!(super::valid_session_id(
+            "019548e5-3344-7ed9-8912-aabbccddeeff"
+        ));
+        for id in [
+            "",
+            "--last",
+            "latest",
+            "../session",
+            "00000000-0000-0000-0000-000000000000",
+            "019548e5-3344-7ed9-8912-aabbccddeeff\n",
+            "019548e5-3344-7ed9-8912-aabbccddeefg",
+        ] {
+            assert!(!super::valid_session_id(id));
+        }
+    }
+}

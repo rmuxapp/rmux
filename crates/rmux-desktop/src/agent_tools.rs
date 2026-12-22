@@ -813,12 +813,13 @@ impl Root {
         .detach();
     }
     fn launch_agent(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.launch_with(w, cx, agent_command);
+        self.launch_with(w, cx, None, agent_command);
     }
     fn launch_with(
         &mut self,
         w: &mut Window,
         cx: &mut Cx,
+        resume: Option<(PathBuf, crate::agent_history::Entry)>,
         command: impl FnOnce(usize, &str) -> Result<Vec<std::ffi::OsString>> + Send + 'static,
     ) {
         let Some(b) = &self.dashboard else { return };
@@ -834,33 +835,67 @@ impl Root {
             return;
         }
         let only = t.page == Page::Create;
-        let dir = t.repo(cx);
-        let base = t.value(1, cx);
-        let branch = t.value(2, cx);
-        let isolate = t.isolated;
-        let split = t.split && !only;
-        let provider = t.provider;
-        let task = if only { String::new() } else { t.value(3, cx) };
-        let Some(name) =
-            normalized_workspace_name(&if only { branch.clone() } else { t.value(4, cx) })
-        else {
-            self.tool().message = "Enter a valid workspace or branch name.".into();
-            return;
-        };
-        if !dir.is_absolute()
-            || (!only && (task.is_empty() || task.starts_with('-') || task.len() > 8192))
-            || (isolate && branch.is_empty())
-        {
-            self.tool().message = if !dir.is_absolute() {
-                "Choose an absolute folder path."
-            } else if isolate && branch.is_empty() {
-                "Enter a new branch name."
+        let (dir, base, branch, isolate, split, provider, task, name) =
+            if let Some((path, entry)) = &resume {
+                if !crate::agent_resume::enabled(cx)
+                    || crate::agent_history::active_path(cx).as_ref() != Some(path)
+                {
+                    return;
+                }
+                let Some(target) = entry.resume.as_ref() else {
+                    return;
+                };
+                let provider = match target.provider.as_str() {
+                    "codex" => 0,
+                    "claude" => 1,
+                    _ => return,
+                };
+                let dir = PathBuf::from(&entry.directory);
+                let name = dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(normalized_workspace_name)
+                    .unwrap_or_else(|| "Resumed agent".into());
+                (
+                    dir,
+                    String::new(),
+                    String::new(),
+                    false,
+                    false,
+                    provider,
+                    entry.task.clone(),
+                    name,
+                )
             } else {
-                "Enter a task up to 8192 bytes without a leading dash."
-            }
-            .into();
-            return;
-        }
+                let dir = t.repo(cx);
+                let base = t.value(1, cx);
+                let branch = t.value(2, cx);
+                let isolate = t.isolated;
+                let split = t.split && !only;
+                let provider = t.provider;
+                let task = if only { String::new() } else { t.value(3, cx) };
+                let Some(name) =
+                    normalized_workspace_name(&if only { branch.clone() } else { t.value(4, cx) })
+                else {
+                    self.tool().message = "Enter a valid workspace or branch name.".into();
+                    return;
+                };
+                if !dir.is_absolute()
+                    || (!only && (task.is_empty() || task.starts_with('-') || task.len() > 8192))
+                    || (isolate && branch.is_empty())
+                {
+                    self.tool().message = if !dir.is_absolute() {
+                        "Choose an absolute folder path."
+                    } else if isolate && branch.is_empty() {
+                        "Enter a new branch name."
+                    } else {
+                        "Enter a task up to 8192 bytes without a leading dash."
+                    }
+                    .into();
+                    return;
+                }
+                (dir, base, branch, isolate, split, provider, task, name)
+            };
         let prefs = cx.global::<Preferences>();
         let (scroll, colors, palette) = (
             prefs.scrollback_bytes(),
@@ -872,18 +907,34 @@ impl Root {
         self.tool().busy = true;
         focus.focus(w);
         self.tool().message = "Preparing workspace…".into();
+        let remember = !only && crate::agent_resume::enabled(cx);
         let summary = task.chars().take(160).collect::<String>();
         let job = cx.background_executor().spawn(async move {
             ensure!(dir.is_dir(), "Folder does not exist");
-            let cmd = if only {
-                vec![]
-            } else {
-                command(provider, &task)?
-            };
-            let environment = if only {
+            let mut environment = if only {
                 Vec::new()
             } else {
                 provider_environment()
+            };
+            let mut capture = if remember {
+                Some(crate::agent_resume::Capture::bind(
+                    provider,
+                    &mut environment,
+                )?)
+            } else {
+                None
+            };
+            let cmd = if let Some((archive, entry)) = resume {
+                let target = entry.checked_target(&archive)?;
+                capture
+                    .as_mut()
+                    .context("Provider recovery disabled")?
+                    .reserve(target)?;
+                target.argv(command(provider, &target.id)?)?
+            } else if only {
+                vec![]
+            } else {
+                command(provider, &task)?
             };
             let path = if isolate {
                 git::create(&dir, &base, &branch)?
@@ -923,7 +974,7 @@ impl Root {
                     path.display()
                 )
             })?;
-            Ok::<_, anyhow::Error>((path, first, second))
+            Ok::<_, anyhow::Error>((path, first, second, capture))
         });
         cx.spawn_in(w, async move |root, cx| {
             let result = job.await;
@@ -935,7 +986,7 @@ impl Root {
                         r.tool().busy = false;
                     }
                     let result = (|| -> Result<()> {
-                        let (path, first, second) = result?;
+                        let (path, first, second, capture) = result?;
                         ensure!(
                             !cx.global::<Shutdowns>().quitting
                                 && r.workspace_state.entries.len() < 64,
@@ -976,6 +1027,7 @@ impl Root {
                         if let Some(term) = tab.read(cx).active_terminal().cloned() {
                             term.update(cx, |v, _| {
                                 if !only {
+                                    v.agent_capture = capture;
                                     v.agent_directory = Some(path.clone());
                                     v.agent_task = Some(summary);
                                 }
@@ -1978,7 +2030,7 @@ mod tests {
             ] {
                 t.fields[i].update(cx, |f, cx| f.replace_draft(val, cx));
             }
-            root.launch_with(w, cx, move |provider, task| {
+            root.launch_with(w, cx, None, move |provider, task| {
                 client_command(client, provider, task)
             });
         })

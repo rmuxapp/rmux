@@ -308,6 +308,7 @@ hooks and existing CLI automation continue running.
 | `agents_completed` | true | Include completed reports on the dashboard and menu bar |
 | `agents_startup` | false | Open the dashboard on a normal launch |
 | `agents_history` | false | After saving, retain 200 local session summaries including task text, folders and branches. See [agent history](../user-guide.md#search-agent-history) |
+| `agents_resume` | false | On Unix, remember provider session IDs, paths and file identities for [conversation recovery](../user-guide.md#resume-a-saved-conversation). Requires saved local history and privacy mode off. |
 | `agents_privacy` | false | Hide terminal excerpts and saved history and pause recording |
 
 Privacy mode leaves app, workspace and tab names visible. It does not mask

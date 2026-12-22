@@ -435,6 +435,31 @@ confirmation. Active sessions can report again. Privacy mode immediately
 hides history and pauses recording. Disabling history leaves existing data
 on disk. Clear it before disabling if you want to remove it.
 
+### Resume a saved conversation
+
+On macOS and Linux, enable **Save agent history locally** and **Remember
+provider session IDs** under **Settings → Agents** and save. Both start
+off. Launch Codex or Claude Code from Agents. Recovery requires a supported
+session ID and local session file reported by the provider's SessionStart
+hook. Older history entries and arbitrary shell sessions cannot be recovered
+this way.
+
+Open **Agents → History**, select **Resume** and verify the folder, branch
+and session ID before confirming. Check that the conversation is closed in
+other apps or rmux processes. The current rmux process tracks its own open
+sessions. A new workspace opens the saved conversation using
+[Codex resume](https://developers.openai.com/codex/cli/reference/) or
+[Claude Code resume](https://code.claude.com/docs/en/cli-reference).
+The original task is never submitted again. Terminal scrollback, unsent
+input and running processes are outside the saved conversation.
+
+Recovery adds the provider session ID, local paths and filesystem identifiers
+to the same plain-text history file. rmux checks file metadata without reading
+the conversation. A missing or replaced session file, a changed folder or
+a different recorded branch blocks recovery. **Delete** removes the rmux
+record only. Disabling recovery hides the action and leaves existing records
+on disk.
+
 ### Triage requests
 
 Press **I** in Agents. Choose **1** Needs attention, **2** Completed,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod app_menu;
 mod agent_history;
+mod agent_resume;
 mod native_quit;
 mod updater;
 mod attention;
@@ -673,6 +674,7 @@ struct TerminalView {
     notifications: notifications::History,
     engine_notification_revision: u64,
     progress: Option<rmux_terminal::Progress>,
+    agent_capture: Option<agent_resume::Capture>,
     agent_history: agent_history::Session,
     agent_task: Option<String>,
     agent_review: bool,
@@ -988,6 +990,17 @@ impl TerminalView {
                         if view.process_exit.is_none() {
                             if let Some(status) = view.session.exit_status() {
                                 view.process_exit = Some(status);
+                                if view.agent_capture.is_some() {
+                                    let shutdown = view.session.shutdown_handle();
+                                    cx.spawn(async move |terminal, cx| {
+                                        shutdown.wait_output_drained().await;
+                                        let _ = terminal.update(cx, |view, _| {
+                                            if let Some(capture) = &mut view.agent_capture {
+                                                capture.release();
+                                            }
+                                        });
+                                    }).detach();
+                                }
                                 if view.session.should_close_on_exit() {
                                     let terminal = cx.entity_id();
                                     let shutdown = view.session.shutdown_handle();
@@ -1187,6 +1200,7 @@ impl TerminalView {
             notifications: Default::default(),
             engine_notification_revision: 0,
             progress: None,
+            agent_capture: None,
             agent_history: agent_history::Session::default(),
             agent_task: None,
             agent_review: false,

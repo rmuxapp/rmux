@@ -275,6 +275,7 @@ pub struct Preferences {
     pub agents_startup: bool,
     pub agents_privacy: bool,
     pub agents_history: bool,
+    pub agents_resume: bool,
     pub cursor_opacity: u8,
     pub foreground_color: Option<HexColor>,
     pub background_color: Option<HexColor>,
@@ -338,6 +339,7 @@ impl Default for Preferences {
             agents_startup: false,
             agents_privacy: false,
             agents_history: false,
+            agents_resume: false,
             cursor_opacity: 100,
             foreground_color: None,
             background_color: None,
@@ -634,6 +636,7 @@ impl Preferences {
             && self.agents_startup == other.agents_startup
             && self.agents_privacy == other.agents_privacy
             && self.agents_history == other.agents_history
+            && self.agents_resume == other.agents_resume
     }
     pub fn restore_panel(&mut self, baseline: &Self) {
         self.restore_appearance(baseline);
@@ -657,6 +660,7 @@ impl Preferences {
         self.agents_startup = baseline.agents_startup;
         self.agents_privacy = baseline.agents_privacy;
         self.agents_history = baseline.agents_history;
+        self.agents_resume = baseline.agents_resume;
     }
     pub fn edit_panel_value(&self, key: &str, value: serde_json::Value) -> Result<Self> {
         ensure!(matches!(key, "foreground_color" | "background_color" | "cursor_color" | "cursor_text"

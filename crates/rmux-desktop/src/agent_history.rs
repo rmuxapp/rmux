@@ -30,8 +30,32 @@ pub struct Entry {
     pub directory: String,
     pub status: String,
     pub elapsed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<crate::agent_resume::Target>,
 }
 impl Entry {
+    pub fn checked_target(&self, path: &Path) -> Result<&crate::agent_resume::Target> {
+        ensure!(
+            load(path)?.contains(self),
+            "This saved session changed. Refresh History."
+        );
+        let target = self.resume.as_ref().context("Missing provider session")?;
+        ensure!(
+            target.provider.eq_ignore_ascii_case(&self.provider),
+            "Provider mismatch"
+        );
+        let dir = Path::new(&self.directory);
+        target.validate(dir)?;
+        if !self.branch.is_empty() {
+            let branch = crate::git_context::git_directory(dir)
+                .and_then(|git| crate::git_context::branch_at(&git));
+            ensure!(
+                branch.as_deref() == Some(&self.branch),
+                "The project branch has changed. Restore the original branch before resuming."
+            );
+        }
+        Ok(target)
+    }
     pub fn matches(&self, query: &str) -> bool {
         let fields = [
             &self.provider,
@@ -100,6 +124,11 @@ impl TerminalView {
         }
     }
     pub fn record_agent_history(&mut self, cx: &mut gpui::Context<Self>) {
+        if !crate::agent_resume::enabled(cx)
+            && let Some(capture) = &mut self.agent_capture
+        {
+            capture.disable();
+        }
         let Some(path) = active_path(cx) else {
             self.agent_history = Session::default();
             return;
@@ -141,7 +170,16 @@ impl TerminalView {
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(&report.title);
+        let resume = self
+            .agent_capture
+            .as_mut()
+            .and_then(|c| c.read())
+            .filter(|t| {
+                report.id == format!("rmux-{}", t.provider)
+                    && report.app.eq_ignore_ascii_case(&t.provider)
+            });
         let mut entry = Entry {
+            resume,
             id,
             updated: now(),
             provider: clean(&report.app, 64),
@@ -162,6 +200,7 @@ impl TerminalView {
             }
             if !self.agent_history.retry
                 && entry.status == prev.status
+                && entry.resume == prev.resume
                 && entry.provider == prev.provider
                 && entry.task == prev.task
                 && entry.branch == prev.branch
@@ -323,7 +362,12 @@ fn update(path: &Path, op: Op) -> Response {
     let writing = matches!(op, Op::Save(_));
     let mut sessions = load(path)?;
     match op {
-        Op::Save(entry) => {
+        Op::Save(mut entry) => {
+            if let Some(target) = &mut entry.resume
+                && target.pin(Path::new(&entry.directory)).is_err()
+            {
+                entry.resume = None;
+            }
             sessions.retain(|e| e.id != entry.id);
             sessions.insert(0, entry);
             sessions.truncate(LIMIT);
@@ -357,7 +401,56 @@ mod tests {
             branch: "feat/pay".into(),
             status: "Working".into(),
             elapsed: 10,
+            resume: None,
         }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn agent_history_resume_validates_saved_identity() -> Result<()> {
+        // Isolate provider configuration without mutating a shared environment.
+        let tmp = tempfile::tempdir()?;
+        if std::env::var_os("RMUX_TEST_RECOVERY_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("RMUX_TEST_RECOVERY_CHILD", "1")
+                .env("CODEX_HOME", tmp.path())
+                .output()?;
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{log}");
+            return Ok(());
+        }
+        let project = tmp.path().join("repo");
+        fs::create_dir_all(project.join(".git"))?;
+        let head = project.join(".git/HEAD");
+        fs::write(&head, "ref: refs/heads/feat/pay\n")?;
+        let path = tmp.path().join("history.json");
+        let id = "018548e5-3344-7ed9-8912-aabbccddeeff";
+        let dir = tempfile::Builder::new().prefix("fixture").tempdir_in({
+            let root = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("sessions");
+            fs::create_dir_all(&root)?;
+            root
+        })?;
+        let file = dir.path().join(format!("rollout-test-{id}.jsonl"));
+        fs::write(&file, b"fixture")?;
+        let mut entry = sample(2);
+        entry.directory = project.to_string_lossy().into_owned();
+        entry.resume = Some(serde_json::from_value(serde_json::json!({
+            "provider":"codex", "id":id, "cwd":project, "transcript":file
+        }))?);
+        update(&path, Op::Save(entry))?;
+        let saved = load(&path)?.remove(0);
+        assert_eq!(saved.checked_target(&path)?.id, id);
+        fs::write(&head, "ref: refs/heads/main\n")?;
+        assert!(saved.checked_target(&path).is_err());
+        fs::write(&head, "ref: refs/heads/feat/pay\n")?;
+        fs::rename(&file, dir.path().join("old"))?;
+        fs::write(&file, b"new")?;
+        assert!(saved.checked_target(&path).is_err());
+        fs::rename(dir.path().join("old"), &file)?;
+        saved.checked_target(&path)?;
+        update(&path, Op::Delete(saved.id.clone()))?;
+        assert!(saved.checked_target(&path).is_err());
+        Ok(())
     }
     #[test]
     fn agent_history_order_search_retention_and_deletion() -> Result<()> {

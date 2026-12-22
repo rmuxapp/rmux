@@ -56,6 +56,63 @@ impl Root {
         }));
         cx.notify();
     }
+    fn confirm_resume(&mut self, entry: Entry, w: &mut Window, cx: &mut Cx) {
+        if !crate::agent_resume::enabled(cx) {
+            return;
+        }
+        let Some(path) = crate::agent_history::active_path(cx) else {
+            return;
+        };
+        let Some(target) = entry.resume.as_ref() else {
+            return;
+        };
+        if target.live() {
+            self.tool().message = "This session is already open in rmux.".into();
+            return;
+        }
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let title = format!("Resume {} in a new workspace?", entry.provider);
+        let detail = format!(
+            "Folder  {}\nBranch  {}\nSession  {}\n\nThis opens the provider conversation. Check that it is not running in another app. No task will be submitted.",
+            entry.directory,
+            if entry.branch.is_empty() {
+                "Unknown"
+            } else {
+                &entry.branch
+            },
+            target.id
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &["Cancel", "Resume"],
+            cx,
+        );
+        let focus = self.dashboard.as_ref().unwrap().focus.clone();
+        cx.spawn_in(w, async move |root, cx| {
+            let confirmed = matches!(answer.await, Ok(1));
+            drop(permit);
+            if !confirmed {
+                return;
+            }
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    if r.dashboard.as_ref().is_some_and(|b| {
+                        b.focus == focus
+                            && b.tools.page == Page::History
+                            && !b.tools.history.pending
+                            && b.tools.history.entries.contains(&entry)
+                    }) {
+                        r.launch_with(w, cx, Some((path, entry)), agent_command);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
     fn remove_history(&mut self, id: Option<String>, w: &mut Window, cx: &mut Cx) {
         let Some(path) = crate::agent_history::active_path(cx) else {
             return;
@@ -207,6 +264,28 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
                     row()
                         .child(badge(e.status.clone(), tint).mr_2())
                         .child(muted(detail))
+                        .when_some(
+                            e.resume
+                                .as_ref()
+                                .filter(|_| crate::agent_resume::enabled(cx)),
+                            |d, target| {
+                                if target.live() {
+                                    d.child(muted("Open in rmux").ml_auto())
+                                } else {
+                                    let entry = (*e).clone();
+                                    d.child(
+                                        button(
+                                            ("history-resume", i),
+                                            "Resume",
+                                            false,
+                                            cx,
+                                            move |r, w, cx| r.confirm_resume(entry.clone(), w, cx),
+                                        )
+                                        .ml_auto(),
+                                    )
+                                }
+                            },
+                        )
                         .child(
                             button(
                                 ("history-delete", i),
@@ -215,7 +294,10 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
                                 cx,
                                 move |r, w, cx| r.remove_history(Some(id.clone()), w, cx),
                             )
-                            .ml_auto(),
+                            .when(
+                                e.resume.is_none() || !crate::agent_resume::enabled(cx),
+                                |d| d.ml_auto(),
+                            ),
                         ),
                 )
                 .child(
