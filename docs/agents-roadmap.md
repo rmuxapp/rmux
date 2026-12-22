@@ -857,3 +857,19 @@ channels after closure. The desktop development build passed. Offscreen GPUI
 renders at 1280 × 880 dark and 760 × 820 light used local CLI clients and
 sample messages, including a teammate losing access during a wait.
 Live provider behavior remains unverified.
+
+### Phase 2 follow-up — blocked task navigation
+
+The board and schedule history distinguish waiting tasks from queued work
+blocked by a failed or cancelled prerequisite, including indirect failures.
+Host locks keep priority. B follows a direct prerequisite toward the nearest
+stopped task. Esc retraces the path after a requeue. The picker explains
+cycles before submission. Referenced tasks explain why deletion is unavailable.
+The locked board mutation still checks cycles, references and readiness.
+
+Eleven focused task, workflow and run history checks passed along with the
+desktop development build. A virtual four-task board covered cycle prevention,
+keyboard and mouse navigation past an unrelated queued prerequisite, a
+blocked delete, requeue, continued approval gating and returning two steps.
+Offscreen GPUI renders used sample tasks at 1280 × 880 dark and 760 × 820
+light. These checks did not exercise live providers or native accessibility.

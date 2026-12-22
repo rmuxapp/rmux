@@ -755,12 +755,22 @@ prompts. Each profile can have up to 128 tasks. Privacy mode hides the board
 and pauses task reporting. Disabling Agents leaves saved tasks on disk.
 
 Use **↑↓** to select a task. Press **D** to choose a prerequisite with the
-arrow keys and **Enter** to add or remove it. A waiting task becomes ready
-when all its prerequisites are approved. Cycles are rejected. Tasks always
-require a manual launch.
+arrow keys and **Enter** to add or remove it. The picker flags cycles
+before you save. A task becomes eligible for launch once all prerequisites
+are approved and the host assignment allows it. Tasks saved directly on
+the board require a manual launch.
+
+Press **B** or select **Inspect** to follow an unfinished prerequisite.
+The board prioritizes a path to a failed or cancelled task. Repeat **B**
+to go deeper and **Esc** to retrace your steps, including after requeuing
+a task. Choosing another task with the arrow keys or mouse clears that
+path. A task referenced by another task cannot be deleted until you
+remove the dependency or delete the dependent task.
 
 | State | What to do |
 | --- | --- |
+| Blocked | A direct or indirect prerequisite failed or was cancelled. Press **B** to investigate. Requeuing alone does not approve the work. |
+| Waiting | Work or approval is still pending on a prerequisite. Press **B** to inspect it. |
 | Ready | Press **Enter** to review the prompt and folder. **Launch task** saves any edits and starts the agent. |
 | Preparing | rmux has reserved a team assignment or scheduled step. Wait for worktree setup, or refresh with **R** after an interruption. |
 | Setup failed | The agent did not start. Inspect any retained worktree before using **Requeue**. |

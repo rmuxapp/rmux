@@ -48,6 +48,7 @@ pub(super) struct Tasks {
     schedules: Option<schedules::Panel>,
     selected: usize,
     dependency: Option<usize>,
+    trail: Vec<u64>,
     scroll: ScrollHandle,
 }
 
@@ -63,7 +64,108 @@ fn schedule_notice(body: Div, state: &Tasks, cx: &App) -> Div {
     }
 }
 
+// Walk outward once from stopped tasks. Each queued descendant gets the
+// next direct prerequisite on a shortest path to a failure or cancellation.
+fn blockers(board: &Board) -> std::collections::HashMap<u64, u64> {
+    use std::collections::{HashMap, VecDeque, hash_map::Entry};
+    let mut children = HashMap::<u64, Vec<u64>>::new();
+    let mut queue = VecDeque::new();
+    for item in &board.items {
+        match item.phase {
+            Phase::Failed | Phase::Cancelled => queue.push_back(item.id),
+            Phase::Queued => {
+                for &parent in &item.requires {
+                    children.entry(parent).or_default().push(item.id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut next = HashMap::new();
+    while let Some(id) = queue.pop_front() {
+        for &child in children.get(&id).into_iter().flatten() {
+            if let Entry::Vacant(entry) = next.entry(child) {
+                entry.insert(id);
+                queue.push_back(child);
+            }
+        }
+    }
+    next
+}
+
+fn prerequisite(board: &Board, item: &Item, blocker: Option<u64>) -> Option<u64> {
+    if item.phase != Phase::Queued {
+        return None;
+    }
+    blocker.or_else(|| {
+        item.requires
+            .iter()
+            .copied()
+            .find(|&id| board.get(id).is_some_and(|x| x.phase != Phase::Done))
+    })
+}
+
+fn would_cycle(board: &Board, task: u64, candidate: u64) -> bool {
+    let mut stack = vec![candidate];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = stack.pop() {
+        if id == task {
+            return true;
+        }
+        if visited.insert(id)
+            && let Some(parent) = board.get(id)
+        {
+            stack.extend(parent.requires.iter().copied());
+        }
+    }
+    false
+}
+
 impl Tasks {
+    fn dependent(&self, id: u64) -> Option<&Item> {
+        self.board.items.iter().find(|x| x.requires.contains(&id))
+    }
+
+    pub(super) fn board_guide(&self) -> &'static [(&'static str, &'static str)] {
+        let Some(item) = self.board.items.get(self.selected) else {
+            return &[("N", "New task"), ("R", "Refresh"), ("Esc", "Back")];
+        };
+        if let Some(pos) = self.dependency {
+            let dep = self.board.items.iter().filter(|x| x.id != item.id).nth(pos);
+            if dep.is_none_or(|x| would_cycle(&self.board, item.id, x.id)) {
+                return &[("↑↓", "Prerequisite"), ("Esc", "Back")];
+            }
+            return &[("↑↓", "Prerequisite"), ("Enter", "Toggle"), ("Esc", "Back")];
+        }
+        if prerequisite(&self.board, item, None).is_some() {
+            return &[
+                ("↑↓", "Select"),
+                ("B", "Inspect"),
+                ("D", "Dependencies"),
+                ("R", "Refresh"),
+                ("Esc", "Back"),
+            ];
+        }
+        if item.phase == Phase::Queued && self.board.items.len() > 1 && self.board.ready(item) {
+            return &[
+                ("↑↓", "Select"),
+                ("Enter", "Action"),
+                ("D", "Dependencies"),
+                ("R", "Refresh"),
+                ("Esc", "Back"),
+            ];
+        }
+        if primary_action(&self.board, item).is_some() {
+            return &[
+                ("↑↓", "Select"),
+                ("Enter", "Action"),
+                ("R", "Refresh"),
+                ("Esc", "Back"),
+            ];
+        }
+        &[("↑↓", "Select"), ("R", "Refresh"), ("Esc", "Back")]
+    }
+
     pub(super) fn open_schedules(&mut self) {
         self.schedules = Some(schedules::Panel::at(0));
         self.dependency = None;
@@ -74,6 +176,7 @@ impl Tasks {
             || self.schedules.is_some()
             || self.library.is_some()
             || self.dependency.is_some()
+            || !self.trail.is_empty()
     }
     pub(super) fn reading_channel(&self) -> bool {
         self.channel.is_some()
@@ -208,7 +311,18 @@ impl Root {
                             } else {
                                 None
                             };
+                            let mut trail = Vec::new();
+                            if !adding
+                                && !workflow
+                                && schedule_index.is_none()
+                                && t.tasks.source.as_ref() == Some(&path)
+                                && board.items.get(pos).is_some_and(|x| Some(x.id) == selected)
+                            {
+                                trail = std::mem::take(&mut t.tasks.trail);
+                                trail.retain(|&id| board.get(id).is_some());
+                            }
                             t.tasks = Tasks {
+                                trail,
                                 schedule_generation,
                                 schedules: schedule_index.map(|i| {
                                     if let Some(bookmark) = bookmark {
@@ -408,7 +522,9 @@ impl Root {
                 "down" => state.dependency = Some((pos + 1).min(others.len().saturating_sub(1))),
                 "enter" if pos < others.len() => {
                     let id = others[pos].id;
-                    self.task_edit(item, Action::Toggle(id), w, cx);
+                    if !would_cycle(&state.board, item.id, id) {
+                        self.task_edit(item, Action::Toggle(id), w, cx);
+                    }
                 }
                 _ => return false,
             }
@@ -417,12 +533,34 @@ impl Root {
         use Phase::*;
         match key {
             "up" | "down" => {
+                state.trail.clear();
                 state.selected = if key == "up" {
                     state.selected.saturating_sub(1)
                 } else {
                     (state.selected + 1).min(state.board.items.len() - 1)
                 };
                 state.scroll.scroll_to_item(state.selected);
+            }
+            "b" | "escape" => {
+                let target = if key == "escape" {
+                    state.trail.pop()
+                } else {
+                    prerequisite(
+                        &state.board,
+                        &item,
+                        blockers(&state.board).get(&item.id).copied(),
+                    )
+                };
+                let Some(index) = state.board.items.iter().position(|x| Some(x.id) == target)
+                else {
+                    return false;
+                };
+                if key == "b" {
+                    state.trail.push(item.id);
+                }
+                state.selected = index;
+                state.scroll.scroll_to_item(index);
+                t.message.clear();
             }
             "j" | "g" | "v" => self.open_task_link(&item, key, w, cx),
             "y" if state.board.ready(&item) => {
@@ -471,7 +609,9 @@ impl Root {
                 self.task_edit(item, Action::Fail, w, cx)
             }
             "delete" | "backspace" if matches!(item.phase, Done | Cancelled | Failed) => {
-                self.task_edit(item, Action::Delete, w, cx)
+                if state.dependent(item.id).is_none() {
+                    self.task_edit(item, Action::Delete, w, cx);
+                }
             }
             _ => return false,
         }
@@ -479,10 +619,22 @@ impl Root {
     }
 }
 
-fn phase_label(board: &Board, x: &Item) -> (&'static str, Rgba) {
+fn primary_action(board: &Board, item: &Item) -> Option<&'static str> {
+    use Phase::*;
+    match item.phase {
+        Queued if board.ready(item) => Some("Review launch"),
+        Running if !item.setup_pending => Some("Send to review"),
+        Review => Some("Approve"),
+        Cancelled | Failed if board.host_allows(item) => Some("Requeue"),
+        _ => None,
+    }
+}
+
+fn phase_label(board: &Board, x: &Item, blocked: bool) -> (&'static str, Rgba) {
     use Phase::*;
     match x.phase {
         Queued if !board.host_allows(x) => ("Host locked", color::warning()),
+        Queued if blocked => ("Blocked", color::warning()),
         Queued if !board.ready(x) => ("Waiting", color::warning()),
         Queued => ("Ready", color::accent()),
         Running if x.setup_pending => ("Preparing", color::accent()),
@@ -585,7 +737,8 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         return body.child(panel().child(title("Plan your next task")).child(muted("Choose New task, write a prompt and select Save task. Review saved tasks here before launching.")));
     };
     use Phase::*;
-    let phase = |x: &Item| phase_label(&s.board, x);
+    let blocked = blockers(&s.board);
+    let phase = |x: &Item| phase_label(&s.board, x, blocked.contains_key(&x.id));
     let mut list = div()
         .debug_selector(|| "task-list".into())
         .id("task-list")
@@ -600,6 +753,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         let (label, tint) = phase(x);
         let card = button(("task-item", i), "", i == s.selected, cx, move |r, _, _| {
             let t = r.tool();
+            t.tasks.trail.clear();
             t.tasks.selected = i;
             t.tasks.dependency = None;
             t.message.clear();
@@ -634,6 +788,13 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     let (label, tint) = phase(item);
     let mut detail = panel()
         .flex_1()
+        .when_some(s.trail.last().filter(|_| s.dependency.is_none()), |d, id| {
+            d.child(row().child(
+                button("task-return", format!("‹ Back to #{id}"), false, cx, |r, w, cx| {
+                    r.task_key("escape", w, cx);
+                }).child(crate::keycap::cap("Esc")),
+            ))
+        })
         .child(row().child(badge(label, tint)).child(muted(format!(
             "#{} · {} · Attempts {}",
             item.id,
@@ -663,14 +824,42 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 .text_color(color::foreground())
                 .child(spec.task.clone()),
         );
-    for id in &item.requires {
-        if let Some(x) = s.board.get(*id) {
-            detail = detail.child(muted(format!(
-                "Requires #{} · {} · {}",
-                id,
-                x.spec.workspace,
-                phase(x).0
+    if !item.requires.is_empty() {
+        let next = prerequisite(&s.board, item, blocked.get(&item.id).copied());
+        let approved = item
+            .requires
+            .iter()
+            .filter(|&&id| s.board.get(id).is_some_and(|x| x.phase == Done))
+            .count();
+        let header = row()
+            .child(title("Prerequisites").text_base())
+            .child(muted(format!(
+                "{approved} of {} approved",
+                item.requires.len()
             )));
+        detail = detail.child(header);
+        for &id in &item.requires {
+            if let Some(x) = s.board.get(id) {
+                let (label, tint) = phase(x);
+                detail = detail.child(
+                    row()
+                        .child(badge(label, tint).min_w(px(104.)))
+                        .child(muted(format!("#{id}")))
+                        .child(
+                            title(x.spec.workspace.clone())
+                                .text_sm()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .when(next == Some(id) && s.dependency.is_none(), |d| {
+                            d.child(
+                                action("task-blocker", "Inspect", "b")
+                                    .debug_selector(|| "task-blocker".into()),
+                            )
+                        }),
+                );
+            }
         }
     }
     if let Some(pos) = s.dependency {
@@ -681,8 +870,24 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .filter(|x| x.id != item.id)
             .collect::<Vec<_>>();
         if let Some(dep) = others.get(pos) {
+            let cycle = would_cycle(&s.board, item.id, dep.id);
+            let (label, tint) = phase(dep);
             detail = detail
-                .child(title("Choose prerequisite"))
+                .child(
+                    row()
+                        .child(title("Choose prerequisite").text_base())
+                        .child(badge(label, tint)),
+                )
+                .when(cycle, |d| {
+                    d.child(
+                        muted(format!(
+                            "Task #{} already depends on #{}. Requiring it would create a cycle.",
+                            dep.id, item.id
+                        ))
+                        .text_color(color::warning())
+                        .debug_selector(|| "task-cycle".into()),
+                    )
+                })
                 .child(muted(format!(
                     "{} of {} · #{} {}",
                     pos + 1,
@@ -695,28 +900,23 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     row()
                         .child(action("prev-dep", "↑", "up"))
                         .child(action("next-dep", "↓", "down"))
-                        .child(action(
-                            "toggle-dep",
-                            if item.requires.contains(&dep.id) {
-                                "Remove"
-                            } else {
-                                "Require"
-                            },
-                            "enter",
-                        ))
+                        .when(!cycle, |d| {
+                            d.child(action(
+                                "toggle-dep",
+                                if item.requires.contains(&dep.id) {
+                                    "Remove"
+                                } else {
+                                    "Require"
+                                },
+                                "enter",
+                            ))
+                        })
                         .child(action("back-dep", "Back", "escape")),
                 );
         }
     } else {
         let mut buttons = row();
-        let primary_label = match item.phase {
-            Queued if s.board.ready(item) => Some("Review launch"),
-            Running if !item.setup_pending => Some("Send to review"),
-            Review => Some("Approve"),
-            Cancelled | Failed if s.board.host_allows(item) => Some("Requeue"),
-            _ => None,
-        };
-        if let Some(text) = primary_label {
+        if let Some(text) = primary_action(&s.board, item) {
             buttons = buttons.child(primary(action("task-act", text, "enter")).py_1());
         }
         if s.board.ready(item) {
@@ -739,6 +939,11 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         }
         if matches!(item.phase, Queued | Running | Review) {
             buttons = buttons.child(action("task-cancel", "Cancel task", "x"));
+        } else if let Some(child) = s.dependent(item.id) {
+            detail = detail.child(muted(format!(
+                "Required by #{} · {}. Remove dependent tasks or their links before deleting this task.",
+                child.id, child.spec.workspace
+            )).debug_selector(|| "task-required".into()));
         } else {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
@@ -899,6 +1104,96 @@ mod tests {
             prefs.agents_privacy = true;
             cx.set_global(prefs);
             assert!(tasks::path(cx).is_none());
+        });
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod dependency_tests {
+    use super::{Action, Change, Phase, Spec, blockers, tasks};
+    use crate::{
+        Preferences,
+        preferences::AppearanceBaseline,
+        window_view::agent_ui_tests::{setup, workspace},
+    };
+
+    #[gpui::test]
+    fn agent_tasks_inspect_blocked_chain_and_requeue(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let file = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            tasks::path(cx).unwrap()
+        });
+        for name in ["Tests", "Build", "Package", "Publish"] {
+            tasks::change(
+                &file,
+                Change::Add(Spec {
+                    workspace: name.into(),
+                    task: name.into(),
+                    directory: dir.path().into(),
+                    provider: 0,
+                    isolated: false,
+                    base: "HEAD".into(),
+                    branch: String::new(),
+                    split: false,
+                }),
+            )
+            .unwrap();
+        }
+        let edit = |id, action| {
+            let item = tasks::load(&file).unwrap().get(id).unwrap().clone();
+            tasks::change(&file, Change::Edit(item, action)).unwrap()
+        };
+        edit(3, Action::Toggle(2));
+        edit(4, Action::Toggle(1));
+        edit(4, Action::Toggle(3));
+        let board = edit(2, Action::Cancel);
+        assert_eq!(blockers(&board)[&4], 3);
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-a b");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("d down down enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("task-cycle").is_some());
+        assert!(
+            tasks::load(&file)
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .requires
+                .is_empty()
+        );
+        cx.simulate_keystrokes("escape down down down b");
+        cx.run_until_parked();
+        let inspect = cx.debug_bounds("task-blocker").unwrap();
+        cx.simulate_click(inspect.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let state = &root.read(cx).dashboard.as_ref().unwrap().tools.tasks;
+            assert_eq!(state.selected, 1);
+            assert_eq!(state.trail, [4, 3]);
+        });
+        assert!(cx.debug_bounds("task-required").is_some());
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(cx.pending_prompt().is_none());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let board = tasks::load(&file).unwrap();
+        assert_eq!(board.get(2).unwrap().phase, Phase::Queued);
+        assert!(blockers(&board).is_empty());
+        assert!(!board.ready(board.get(4).unwrap()));
+        cx.simulate_keystrokes("escape escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let state = &root.read(cx).dashboard.as_ref().unwrap().tools.tasks;
+            assert_eq!(state.selected, 3);
+            assert!(state.trail.is_empty());
         });
     }
 }

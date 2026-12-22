@@ -187,6 +187,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
         };
         return body.child(panel().child(muted(note)));
     }
+    let blocked = blockers(board);
     let mut list = div()
         .id("schedule-run-steps")
         .track_scroll(&c.scroll)
@@ -199,7 +200,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
     for (i, step) in current.flow.steps.iter().enumerate() {
         let item = step_item(board, current, event, i);
         let (phase, tint) = item
-            .map(|item| phase_label(board, item))
+            .map(|item| phase_label(board, item, blocked.contains_key(&item.id)))
             .unwrap_or(("Removed", color::muted()));
         list = list.child(
             button(("run-step", i), "", c.step == i, cx, move |root, _, cx| {
@@ -234,7 +235,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
     }
     let mut detail = panel().flex_1().gap_3();
     if let Some(item) = step_item(board, current, event, c.step) {
-        let (phase, tint) = phase_label(board, item);
+        let (phase, tint) = phase_label(board, item, blocked.contains_key(&item.id));
         let provider = if item.spec.provider == 0 {
             "Codex"
         } else {
@@ -262,7 +263,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
                     "Requires #{} · {} · {}",
                     id,
                     dep.spec.workspace,
-                    phase_label(board, dep).0
+                    phase_label(board, dep, blocked.contains_key(&dep.id)).0
                 )));
             }
         }

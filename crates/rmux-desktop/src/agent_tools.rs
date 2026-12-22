@@ -1835,13 +1835,7 @@ impl Root {
                     } else if t.tasks.reviewing_team() {
                         &[("Enter", "Confirm team"), ("Esc", "Back")]
                     } else if t.page == Page::Tasks {
-                        &[
-                            ("↑↓", "Select"),
-                            ("Enter", "Action"),
-                            ("D", "Dependencies"),
-                            ("R", "Refresh"),
-                            ("Esc", "Back"),
-                        ]
+                        t.tasks.board_guide()
                     } else if t.page == Page::History {
                         if crate::agent_history::active_path(cx).is_none() {
                             &[("Esc", "Back")]
