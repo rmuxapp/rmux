@@ -841,3 +841,19 @@ Only the named file left the index and its working copy remained.
 The desktop development build passed. Separate offscreen GPUI renders
 showed nested names and binary changes at 1280 × 880 dark and file
 navigation at 760 × 820 light. Native accessibility remains unverified.
+
+### Phase 2 follow-up — matching team updates
+
+A successful channel wait identifies the first qualifying post by sequence
+and sender. The channel shows each current member’s latest wait and flags
+matches outside the retained history. A match verifies the sender and
+sequence only. The receiving agent must still interpret the post.
+When the displayed room closes, Next channel can reach the last open room.
+
+Ten desktop checks and three CLI and terminal checks passed, including a
+local rmuxctl round trip, identical posts from multiple senders, member exit,
+revocation, retention rollover, client cancellation, privacy and switching
+channels after closure. The desktop development build passed. Offscreen GPUI
+renders at 1280 × 880 dark and 760 × 820 light used local CLI clients and
+sample messages, including a teammate losing access during a wait.
+Live provider behavior remains unverified.

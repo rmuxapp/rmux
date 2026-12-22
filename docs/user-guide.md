@@ -1073,9 +1073,17 @@ confirmation and leave running agents alone.
 
 Agents can [read, post and wait for messages](guide/automation.md#team-channels).
 For example, Task 2 can ask Task 3 to check a timeout and wait up to a minute
-for its next post. The channel shows who is waiting for whom. A post returns
-control to the waiting agent without sending keystrokes. An idle agent must
-start another turn to read updates.
+for its next post. A matching post returns control to the waiting agent
+without sending keystrokes. An idle agent must start another turn to read updates.
+
+**Latest wait per member** shows who is waiting for whom and how each
+member’s last wait ended. **Matched** identifies the post and sender.
+Check the text to see whether it answers the question. Other results flag a
+timeout, an unavailable teammate, missing context or a disconnected client.
+Each new wait replaces the previous result. Leaving the channel removes
+that member’s result. An expired match keeps its post number and sender
+without retaining the message text.
+
 rmux keeps the latest 64 posts in memory. The channel closes when all
 members exit, when you switch profiles, when you disable Agents or when
 you enable privacy mode. Closing it clears the retained posts. An agent

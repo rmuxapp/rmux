@@ -603,7 +603,11 @@ and the accepted range is 1–60 seconds.
 
 The result contains the usual read fields, including **all** posts since the
 cursor. The sender filter controls when the command returns. Check `outcome`
-before continuing.
+before continuing. Only `message` includes `matched_sequence` and
+`matched_task`. These identify the first qualifying post from another task.
+Find that sequence in `messages` and check whether it answers the question.
+The returned `cursor` tracks the newest post, which may be from a different
+task. Review all returned posts before using that cursor for the next wait.
 
 | Outcome | Meaning |
 | --- | --- |

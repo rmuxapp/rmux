@@ -851,19 +851,19 @@ mod tests {
             );
         }
         let room = cx.update(|cx| crate::agent_channel::active(cx).remove(0));
-        assert_eq!(room.snapshot().0, vec![1, 3]);
+        assert_eq!(room.members(), vec![1, 3]);
         cx.simulate_keystrokes(h.into(), "c down x");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
-        assert_eq!(room.snapshot().0, vec![1, 3]);
+        assert_eq!(room.members(), vec![1, 3]);
         cx.simulate_keystrokes(h.into(), "x");
         cx.simulate_prompt_answer("Revoke");
         cx.run_until_parked();
-        assert_eq!(room.snapshot().0, vec![1]);
+        assert_eq!(room.members(), vec![1]);
         cx.simulate_keystrokes(h.into(), "backspace");
         cx.simulate_prompt_answer("Close channel");
         cx.run_until_parked();
-        assert!(room.snapshot().0.is_empty());
+        assert!(room.members().is_empty());
         h.update(cx, |r, _, cx| {
             for i in 2..4 {
                 assert!(
