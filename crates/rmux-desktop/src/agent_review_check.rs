@@ -43,6 +43,9 @@ fn stamp(dir: &Path) -> Result<Stamp> {
             args.extend(["--cached", "HEAD"]);
         }
         args.push("--");
+        #[cfg(unix)]
+        return git::patch_digest(dir, &args, 64 * 1024 * 1024);
+        #[cfg(not(unix))]
         Ok(digest(&git::git_bytes(dir, &args)?))
     };
     let staged = patch(true)?;
@@ -177,7 +180,7 @@ impl Plan {
         };
         let dir = &self.checkout.root;
         let before = stamp(dir)
-            .context("Cannot verify the tracked files. Check the repository and diff size.")?;
+            .context("Cannot verify tracked files. Check repository access and the 64 MiB limit per staged or unstaged diff.")?;
         let current = git::review(dir, &self.main, self.scope, self.file.as_deref())?;
         ensure!(
             !current.locked
@@ -551,18 +554,15 @@ pub(super) fn summary(r: &Review) -> Option<Div> {
         .gap_2()
         .child(
             row()
-                .child(title("Last run").text_sm().mr_2())
-                .child(
-                    badge(
-                        last.status.clone(),
-                        if last.success {
-                            color::success()
-                        } else {
-                            color::danger()
-                        },
-                    )
-                    .mr_2(),
-                )
+                .child(title("Last run").text_base())
+                .child(badge(
+                    last.status.clone(),
+                    if last.success {
+                        color::success()
+                    } else {
+                        color::danger()
+                    },
+                ))
                 .child(muted(format!(
                     "{} · HEAD {} · {:.1}s",
                     last.started,
@@ -572,6 +572,10 @@ pub(super) fn summary(r: &Review) -> Option<Div> {
         )
         .child(
             div()
+                .bg(color::background())
+                .rounded_md()
+                .px_3()
+                .py_2()
                 .font_family(FONT_FAMILY)
                 .text_sm()
                 .child(last.command.clone()),
@@ -580,9 +584,18 @@ pub(super) fn summary(r: &Review) -> Option<Div> {
         card = card.child(muted(
             "HEAD, tracked diffs and untracked paths matched at last check",
         ));
-    }
-    for change in changes {
-        card = card.child(muted(change).text_color(color::warning()));
+    } else {
+        let mut warnings = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_l_2()
+            .border_color(color::warning())
+            .pl_2();
+        for change in changes {
+            warnings = warnings.child(muted(change).text_color(color::warning()));
+        }
+        card = card.child(warnings);
     }
     if r.check.field.is_some()
         || last
@@ -742,6 +755,53 @@ mod tests {
         assert!(parse("test\nagain").is_err());
         Ok(())
     }
+    #[test]
+    fn agent_review_check_large_checkout_from_selected_file() -> Result<()> {
+        let (_d, dir) = git::fixture()?;
+        let large = dir.join("zz-large.txt");
+        std::fs::write(&large, "initial\n")?;
+        git::git(&dir, &["add", "zz-large.txt"])?;
+        std::fs::write(&large, "large change\n".repeat(360_000))?;
+        std::fs::write(dir.join("shared file"), "small change\n")?;
+        let scope = git::ReviewScope::Unstaged;
+        assert!(git::review(&dir, &dir, scope, None)?.diff.is_err());
+        let file = "shared file";
+        let data = git::review(&dir, &dir, scope, Some(file))?;
+        let plan = Plan {
+            args: parse("/bin/sh -c 'echo end >> zz-large.txt'")?,
+            checkout: data.checkout,
+            head: data.head,
+            main: dir.clone(),
+            scope,
+            file: Some(file.into()),
+            diff: data.diff?,
+        };
+        let mut result = plan.run(&AtomicBool::new(false), Duration::from_secs(5))?;
+        assert!(result.success);
+        assert_eq!(result.changes(), ["Changed during run · unstaged diff"]);
+        git::git(&dir, &["add", "zz-large.txt"])?;
+        result.current = Some(stamp(&dir)?);
+        assert_eq!(
+            result.changes()[1],
+            "Changed since run · staged diff, unstaged diff"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn agent_review_check_rejects_incomplete_git_streams() -> Result<()> {
+        let (_d, dir) = git::fixture()?;
+        let args = ["rev-parse", "HEAD"];
+        let bytes = git::git_bytes(&dir, &args)?;
+        assert_eq!(
+            git::patch_digest(&dir, &args, bytes.len())?,
+            super::digest(&bytes)
+        );
+        assert!(git::patch_digest(&dir, &args, bytes.len() - 1).is_err());
+        assert!(git::patch_digest(&dir, &["rev-parse", "HEAD", "missing-ref"], 1024).is_err());
+        Ok(())
+    }
+
     #[test]
     fn agent_review_check_separates_paths_index_and_worktree() -> Result<()> {
         let (_d, dir) = git::fixture()?;

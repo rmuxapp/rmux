@@ -1593,3 +1593,20 @@ of contact. Inspected 390 × 740 dark and 320 × 740 light captures.
 Rust tests covered peer separation, expiry, revocation, simulated outcomes,
 background launch and resume after hibernation. Physical phones, a live
 tailnet and paid provider sessions remain unverified in this check.
+
+### Phase 1 · Test evidence for large checkouts
+
+On Unix, Review reads each tracked Git diff in chunks for test verification.
+The staged and unstaged streams each have a 64 MiB limit and a 15 second
+deadline. The preview stays capped at 4 MiB. Select a smaller file and
+press **T** to check the whole worktree. The result card separates the
+command, exit status and any changes detected during or after the run.
+
+26 focused Git, Review and handoff checks and the macOS development build
+passed. A temporary checkout exceeded the combined preview limit. A local
+command appended to the large file while another file was selected. Review
+detected the edit and a subsequent index change. Separate checks exercised
+an exact byte limit, one byte over and a failed Git command with output.
+Offscreen GPUI renders at 1160 × 900 dark and 760 × 850 light used a
+temporary repository and local shell check. Native accessibility remains
+unverified.

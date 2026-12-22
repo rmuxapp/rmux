@@ -795,7 +795,13 @@ Both warnings can appear even when the command exited successfully.
 The comparison only checks the names of untracked files. Editing one
 without changing its path goes undetected. Ignored files, external
 dependencies and transient edits between samples are outside the check.
-A diff over 4 MiB can prevent verification. If Git cannot list untracked
+If the combined preview exceeds 4 MiB, select a smaller file and press
+**T**. Tests still check the whole worktree. rmux reads up to 64 MiB each
+for the staged and unstaged Git diffs, including binary patches. If either
+diff exceeds that limit, rmux stops before starting the command or marks
+the result unverified if the limit is reached at exit.
+
+If Git cannot list untracked
 paths within its limits, rmux flags that part as unverified and keeps the
 tracked results. Test summaries from other terminals remain unverified.
 

@@ -34,8 +34,7 @@ pub(super) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     git_output(dir, args, Stdio::null())
 }
 
-fn git_output(dir: &Path, args: &[&str], input: Stdio) -> Result<Vec<u8>> {
-    let mut file = tempfile::tempfile()?;
+fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
@@ -49,8 +48,6 @@ fn git_output(dir: &Path, args: &[&str], input: Stdio) -> Result<Vec<u8>> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(input)
-        .stdout(file.try_clone()?)
         .stderr(Stdio::null());
     for key in [
         "GIT_DIR",
@@ -65,7 +62,16 @@ fn git_output(dir: &Path, args: &[&str], input: Stdio) -> Result<Vec<u8>> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command.spawn().context("Cannot start Git")?;
+    command
+}
+
+fn git_output(dir: &Path, args: &[&str], input: Stdio) -> Result<Vec<u8>> {
+    let mut file = tempfile::tempfile()?;
+    let mut child = git_command(dir, args)
+        .stdin(input)
+        .stdout(file.try_clone()?)
+        .spawn()
+        .context("Cannot start Git")?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -90,6 +96,59 @@ fn git_output(dir: &Path, args: &[&str], input: Stdio) -> Result<Vec<u8>> {
     file.take(4_194_305).read_to_end(&mut data)?;
     ensure!(data.len() <= 4_194_304, "Git output too large");
     Ok(data)
+}
+
+// Review tests fingerprint the entire tracked checkout, even when the user
+// selected just one file. Keep large patches out of the preview buffer and
+// avoid writing them to disk. A partial stream must never count as evidence.
+#[cfg(unix)]
+pub(super) fn patch_digest(dir: &Path, args: &[&str], limit: usize) -> Result<[u8; 32]> {
+    use std::{io::ErrorKind, os::fd::OwnedFd, os::unix::net::UnixStream};
+    let (mut reader, writer) = UnixStream::pair()?;
+    reader.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let mut child = git_command(dir, args)
+        .stdin(Stdio::null())
+        .stdout(OwnedFd::from(writer))
+        .spawn()
+        .context("Cannot start Git")?;
+    let start = Instant::now();
+    let result = (|| {
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut remaining = limit;
+        let mut chunk = [0; 32768];
+        loop {
+            ensure!(
+                start.elapsed() < Duration::from_secs(15),
+                "Git diff timed out."
+            );
+            match reader.read(&mut chunk) {
+                Ok(0) => {
+                    if let Some(status) = child.try_wait()? {
+                        ensure!(status.success(), "Git diff failed.");
+                        return Ok(digest.finish().as_ref().try_into().unwrap());
+                    }
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+                Ok(n) => {
+                    remaining = remaining
+                        .checked_sub(n)
+                        .context("Git diff exceeds the verification limit.")?;
+                    digest.update(&chunk[..n]);
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
