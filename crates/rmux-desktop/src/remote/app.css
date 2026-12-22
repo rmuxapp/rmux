@@ -5,7 +5,13 @@ header, .row {display:flex; align-items:center; justify-content:space-between; g
 header {padding-bottom:1rem; border-bottom:1px solid #383944; color:#b7a6fa}
 header strong {font-size:1.3rem; letter-spacing:-.04em}
 header span, small, #status {font-size:.875rem; color:#b6b6c4}
-h1 {letter-spacing:-.04em; margin:1.6rem 0 0}
+.heading {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.35rem; margin-top:1.6rem}
+h1 {letter-spacing:-.04em; margin:0}
+#jump:not([hidden]) {display:flex; align-items:center; gap:.5rem; border-radius:2rem; width:auto; padding:.5rem .8rem; font-size:.875rem; font-variant-numeric:tabular-nums; color:#f7c57d; background:#32291e; border-color:#795732}
+#jump::after {content:""; width:.45rem; height:.45rem; margin-bottom:.2rem; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg)}
+@media (prefers-color-scheme:light) {
+  #jump:not([hidden]) {background:#fff6e5; color:#744600; border-color:#d4a458}
+}
 section,article {background:#1b1e26; border:1px solid #383944; border-radius:.8rem; padding:1rem; margin:1rem 0}
 p {margin:.35rem 0 1rem}
 output {display:block; color:#b7a6fa; font:bold clamp(1rem,8vw,2rem) ui-monospace,Menlo,monospace; letter-spacing:.12em; text-align:center; margin:1rem 0}
@@ -68,7 +74,7 @@ button:disabled {opacity:.65}
 #offer {border-color:#8072bb}
 #offerLabel {font-weight:600; overflow-wrap:anywhere; margin:.9rem 0 .35rem}
 #offerState {color:#b6b6c4; font-size:.9rem}
-#offerPrevious {display:block; margin-top:1rem; padding-top:.8rem; border-top:1px solid #88889a66; font-variant-numeric:tabular-nums}
+#offerPrevious:not([hidden]) {display:block; margin-top:1rem; padding-top:.8rem; border-top:1px solid #88889a66; font-variant-numeric:tabular-nums}
 #offerConfirm {margin-top:.65rem}
 @media (prefers-color-scheme:light) {
   #offer {border-color:#6397cf}
@@ -80,7 +86,7 @@ button:disabled {opacity:.65}
 #identity {display:flex; justify-content:space-between; flex-wrap:wrap; gap:.25rem .75rem; margin-top:.85rem; color:#b6b6c4; font-size:.875rem}
 #identity[hidden] {display:none}
 #identity b {font:500 .875rem ui-monospace,Menlo,monospace; color:#e5e5eb}
-#identity:not([hidden]) + h1 {margin-top:1rem}
+#identity:not([hidden]) + .heading {margin-top:1rem}
 #connection {display:flex; align-items:center; gap:.45rem; font-weight:600}
 #connection[data-state]::before {content:""; width:.5rem; height:.5rem; border-radius:50%; background:currentColor}
 #connection[data-state=online] {color:#96d8a5}

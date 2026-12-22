@@ -859,6 +859,10 @@ mod tests {
                     state: ["Working", "Blocked"][index],
                     progress: (index == 0).then_some(51),
                 }];
+                if index == 0 && dir.path().join("blocked").exists() {
+                    reports[0].state = "Blocked";
+                    reports[0].progress = None;
+                }
                 if index == 1
                     && let Ok(mode) = std::fs::read_to_string(dir.path().join("swarm"))
                 {

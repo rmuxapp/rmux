@@ -88,7 +88,7 @@ async function capture(name) {
 }
 const online = "document.querySelectorAll('article').length === 1 && el('connection').textContent === 'Connected'";
 const hiddenText = "el('output').hidden && !el('output').textContent";
-const empty = "!document.querySelector('article') && el('offer').hidden && !el('offerTitle').textContent && !el('offerPrevious').textContent && el('filters').hidden && !el('attentionCount').textContent && !el('total').textContent && el('caughtUp').hidden && " + hiddenText;
+const empty = "el('jump').hidden && !el('jump').textContent && !document.querySelector('article') && el('offer').hidden && !el('offerTitle').textContent && !el('offerPrevious').textContent && el('filters').hidden && !el('attentionCount').textContent && !el('total').textContent && el('caughtUp').hidden && " + hiddenText;
 async function openScreen() {
     await until("!el('screen').hidden && " + hiddenText);
     await evaluate("el('read').click()");
@@ -284,8 +284,22 @@ try {
         !el("answer").value && !draftTicket && !el("replyTarget").textContent && el("reply").hidden && ` + empty));
     await network(true);
     await until("el('connection').textContent === 'Reconnecting' && " + empty);
+    // An agent needs attention while the device is disconnected.
+    writeFileSync(join(dir, "blocked"), "");
     await network(false);
     await until(online);
+    await until("!el('jump').hidden");
+    assert(await evaluate(`el("jump").textContent === "1 needs attention" &&
+        el("output").hidden && !reading && !draftTicket`));
+    await evaluate("scrollTo(0,0)");
+    await capture("mobile-reconnected-jump");
+    assert(await evaluate(`el("jump").click();
+        document.activeElement === el("attention") && session.attentionOnly &&
+        el("attention").getBoundingClientRect().bottom <= innerHeight &&
+        !reading && el("output").hidden && !draftTicket`));
+    unlinkSync(join(dir, "blocked"));
+    await until("el('jump').hidden && !el('jump').textContent && !el('caughtUp').hidden");
+    await evaluate("el('allAgents').click(); scrollTo(0,0)");
     await openScreen();
     // Delay a pre-send status and the draft response independently. Hide
     // and reopen the same screen while the submitted draft is in flight.
@@ -401,6 +415,7 @@ try {
     const swarm = join(dir, "swarm");
     writeFileSync(swarm, "active");
     await until("el('total').textContent === '6' && el('attentionCount').textContent === '3'");
+    assert(await evaluate("el('jump').hidden && !el('jump').textContent"));
     await capture("mobile-all-light");
     await evaluate("el('attention').focus(); el('attention').click()");
     const visibleStates = "Array.from(document.querySelectorAll('article:not([hidden])'), a => a.dataset.state)";
@@ -439,9 +454,16 @@ try {
     await evaluate("el('offerAction').click(); el('offerAction').click()");
     assert(await evaluate("!el('offerConfirm').hidden && document.activeElement === el('offerBack')"));
     assert.equal(await evaluate("el('offerHost').textContent"), "Host " + hosts[1]);
+    assert(await evaluate("!el('jump').hidden && el('jump').textContent === '1 needs attention'"));
+    assert(await evaluate("!el('offerPrevious').getClientRects().length"));
     await capture("mobile-offer-light");
+    assert(await evaluate(`el("jump").click();
+        !el("offerConfirm").hidden && document.activeElement === el("attention") &&
+        document.querySelector("article").getBoundingClientRect().bottom <= innerHeight`));
+    await capture("mobile-jump-filtered");
+    await evaluate("el('allAgents').click(); scrollTo(0,0)");
     assert(await evaluate(`window.dispatchEvent(new Event("offline"));
-        el("offer").hidden && !el("offerHost").textContent && !el("offerLabel").textContent`));
+        el("jump").hidden && !el("jump").textContent && el("offer").hidden && !el("offerHost").textContent && !el("offerLabel").textContent`));
     await evaluate('window.dispatchEvent(new Event("online"))');
     await until("!el('offerAction').hidden");
     assert(await evaluate("el('offerConfirm').hidden && !el('offerAction').hidden"));
@@ -504,6 +526,7 @@ try {
     writeFileSync(join(dir, "offer"), "");
     await until("!el('offerAction').hidden");
     assert.equal(await evaluate("el('offerPrevious').textContent"), "Launch #1 · Cancelled");
+    assert(await evaluate("el('offerPrevious').getClientRects().length > 0"));
     assert.equal(await evaluate("el('offerTitle').textContent"), "Launch request #2");
     // Lose the response after the host has accepted the request. Reconnect
     // to the pending request without sending it again.

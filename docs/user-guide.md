@@ -415,6 +415,10 @@ approval. A device cannot supply a command or send keystrokes.
 
 On the phone, tap **Needs attention** to see only blocked, quiet and
 failed agents in the shared window. The counts update as reports arrive.
+When a shared terminal or a desktop request appears above the list,
+an amber count beside **Agents** lets you jump to the agents that need
+attention. After a reconnect, this jump leaves terminal text hidden.
+Tap **View terminal** separately when you're ready to read it.
 If the last issue clears, the filter stays selected so new issues appear
 automatically. Tap **All** to restore the full list. The choice belongs
 to this tab and survives reconnecting with the same grant. A fresh pairing

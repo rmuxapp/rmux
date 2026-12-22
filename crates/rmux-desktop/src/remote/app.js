@@ -216,6 +216,7 @@ function clearScreen() {
     grantUntil = undefined;
     el("remaining").textContent = "";
     el("screen").hidden = true;
+    updateJump();
     el("screenTarget").textContent = "";
     el("screenHint").textContent = "";
 }
@@ -242,6 +243,7 @@ function showScreen(info, start, version = replyVersion) {
     else if (draftId) replyPanel(reply);
     screenGrant = {...info, reply};
     el("screen").hidden = false;
+    updateJump();
     el("screenTarget").textContent = info.label;
     countdown("remaining", remaining);
     if (!reading) el("screenHint").textContent = "Visible text only. Check your surroundings before opening.";
@@ -323,6 +325,7 @@ function showOffer(next, start) {
 function renderOffer() {
     const next = offer;
     el("offer").hidden = !next;
+    updateJump();
     el("offerLabel").textContent = next?.label || "";
     el("offerLabel").hidden = !next?.label;
     countdown("offerTime", timeLeft(next?.until));
@@ -447,6 +450,7 @@ function clearView(message) {
     el("agents").replaceChildren();
     el("filters").hidden = el("caughtUp").hidden = true;
     el("total").textContent = el("attentionCount").textContent = "";
+    updateJump();
     clearCode();
 }
 function reset(message) {
@@ -489,16 +493,33 @@ function applyFilter() {
     const total = list.childElementCount;
     el("filters").hidden = !total && !only;
     el("total").textContent = total;
-    el("attentionCount").textContent = count;
+    const badge = el("attentionCount");
+    if (badge.textContent !== String(count)) badge.textContent = count;
+    updateJump();
     el("caughtUp").hidden = !only || count !== 0;
     const message = (total || "No") + (total === 1 ? " live agent" : " live agents") +
         " · " + (only ? count + " shown" : "This window");
     if (el("status").textContent !== message) el("status").textContent = message;
 }
+// Offers and shared terminals can push the entire list below the fold.
+// Only a deliberate tap should move focus, even as new reports arrive.
+function updateJump() {
+    const count = Number(el("attentionCount").textContent);
+    const jump = el("jump");
+    jump.hidden = !count || (el("screen").hidden && el("offer").hidden);
+    const text = jump.hidden ? "" : count + (count === 1 ? " needs attention" : " need attention");
+    if (jump.textContent !== text) jump.textContent = text;
+}
+el("jump").onclick = () => {
+    if (el("jump").hidden || !filterAgents(true)) return;
+    el("attention").focus({preventScroll: true});
+    el("filters").scrollIntoView({block: "start"});
+};
 function filterAgents(only) {
     if (!session || document.hidden || !snapshot || !checkStatus()) return;
     session.attentionOnly = only;
     applyFilter();
+    return true;
 }
 el("allAgents").onclick = () => filterAgents(false);
 el("attention").onclick = () => filterAgents(true);

@@ -1874,3 +1874,23 @@ macOS development build passed after the spacing and wording edits.
 Offscreen GPUI renders covered the locked state at 1160 × 810 in dark
 mode and both states at 740 × 860 in light mode. Separate physical hosts
 and live provider sessions remain unverified for these races.
+
+### Phase 4 · Find blocked agents after a disconnect
+
+When a terminal or request is above the agent list, an amber count beside
+Agents jumps to the Needs attention filter. New reports update the count
+without moving focus. Clearing the last issue removes the shortcut and
+keeps the filter selected. Losing status clears the count.
+
+The two-host browser check changes a synthetic Codex report from Working
+to Blocked during a network outage. After reconnect, the jump focuses
+the filter while terminal text and the reply editor stay closed. On the
+second host the jump keeps an unsubmitted launch confirmation intact.
+The browser checks that the selected card fits in view and that a previous
+request receipt takes up space only when present.
+
+All 22 focused device and remote checks passed. The separate browser
+test passed over two local OpenSSH forwards on one Mac, followed by the
+macOS development build. Headless Chrome captured 390 × 740 dark and
+320 × 740 light views. Physical phones, assistive technology, a live
+tailnet and separate computers remain unverified for this change.

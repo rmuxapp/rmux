@@ -12,7 +12,10 @@
 <span>Host <b id="host"></b></span><span id="deviceLabel" hidden>Device <b id="device"></b></span>
 <span id="access" hidden></span>
 </div>
+<div class="heading">
 <h1>Agents</h1>
+<button id="jump" type="button" aria-controls="filters agents" hidden></button>
+</div>
 <p id="status" role="status">Connecting to rmux…</p>
 <section id="expired" hidden>
 <strong>Connect again</strong>
@@ -69,7 +72,7 @@
 </section>
 <div id="filters" role="group" aria-label="Filter agents" hidden>
 <button id="allAgents" type="button" aria-pressed="true" aria-controls="agents">All <b id="total"></b></button>
-<button id="attention" type="button" aria-pressed="false" aria-controls="agents">Needs attention <b id="attentionCount"></b></button>
+<button id="attention" type="button" aria-live="polite" aria-atomic="true" aria-pressed="false" aria-controls="agents">Needs attention <b id="attentionCount"></b></button>
 </div>
 <p id="caughtUp" role="status" hidden>No agents need attention.</p>
 <div id="agents"></div>
