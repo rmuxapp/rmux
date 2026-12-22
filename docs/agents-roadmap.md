@@ -70,6 +70,9 @@ control routes and privacy shutdown. A temporary headless Chrome run at
 displayed three agents and cleared cards after revocation. Offscreen GPUI
 renders cover the approval flow. Physical mobile devices, SSH forwarding,
 multiple machines and independent security review remain unverified.
+The loopback mode rejects simulated Tailscale Serve pairing requests with
+either a preserved or rewritten Host. An opt-in HTTPS origin and separate
+device authorization are still needed for phone access without SSH.
 Push delivery, terminal access, launch and resume remain open.
 
 GitHub in Worktrees previews origin locally, then requests an explicit read

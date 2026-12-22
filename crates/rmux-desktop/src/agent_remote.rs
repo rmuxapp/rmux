@@ -362,6 +362,22 @@ mod tests {
             .unwrap()
     }
     #[test]
+    fn agent_remote_local_mode_rejects_tailnet_proxy() {
+        let shared = Arc::new(Mutex::new(State::fresh(Instant::now()).unwrap()));
+        // Neither a preserved Host nor a rewritten loopback Host grants proxy access.
+        for host in ["desktop.example.ts.net", "127.0.0.1:4593"] {
+            let mut req = post("/pair", "");
+            let headers = req.headers_mut();
+            headers.insert("host", host.parse().unwrap());
+            headers.insert("origin", "https://desktop.example.ts.net".parse().unwrap());
+            headers.insert("tailscale-user-login", "test@example.org".parse().unwrap());
+            headers.insert("x-forwarded-proto", "https".parse().unwrap());
+            assert_eq!(route(req, 4593, &shared).status(), 403);
+        }
+        assert_eq!(route(post("/pair", ""), 4593, &shared).status(), 200);
+    }
+
+    #[test]
     fn agent_remote_boundaries_and_revocation() {
         let now = Instant::now();
         let shared = Arc::new(Mutex::new(State::fresh(now).unwrap()));
