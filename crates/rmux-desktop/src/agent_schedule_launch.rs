@@ -4,6 +4,8 @@
 mod chain;
 #[path = "agent_schedule_policy.rs"]
 mod policy;
+#[path = "agent_schedule_runtime.rs"]
+mod runtime_limit;
 use super::*;
 use std::{
     ffi::OsString,
@@ -395,6 +397,7 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
             .child(crate::keycap::cap((i + 1).to_string())),
         );
     }
+    let limits = limits.child(muted("Includes sleep"));
     if r.deadline.is_some() {
         return r.chain_editor(t, limits, cx);
     }
@@ -655,7 +658,7 @@ impl Root {
                         )
                     };
                     let note = format!(
-                        "Send this prompt to {} {scope}. Stop each terminal after {} minutes, even if waiting for input. CLI permissions and charges apply. Later runs require fresh approval.",
+                        "Send this prompt to {} {scope}. Stop each terminal after {} minutes, including sleep and time waiting for input. CLI permissions and charges apply. Later runs require fresh approval.",
                         if model.is_empty() {
                             "the provider default"
                         } else {
@@ -668,7 +671,7 @@ impl Root {
                             "Approve this workflow once?",
                             "Approve workflow",
                             format!(
-                                "Start {} reviewed steps in order. Approve each result and close the terminal before continuing. Launches expire {}. Each terminal stops after {} minutes. CLI permissions and charges apply.",
+                                "Start {} reviewed steps in order. Approve each result and close the terminal before continuing. Launches expire {}. Each terminal stops after {} minutes, including sleep. CLI permissions and charges apply.",
                                 review.remaining(),
                                 time::display(&review.schedule.zone, end),
                                 review.minutes
@@ -1055,11 +1058,13 @@ impl Review {
             })?;
             ensure!(allowed(), "Approval expired.");
             let env = [("PATH".into(), self.runtime.search.clone())];
-            Ok(settings
+            let timer = runtime_limit::timer(&executor, self.minutes);
+            let first = settings
                 .prepare(&self.tree.path, &args, &env, false, false)?
-                .0)
+                .0;
+            Ok((first, timer))
         };
-        let first = match prepare() {
+        let (first, timer) = match prepare() {
             Ok(first) => first,
             Err(e) => {
                 tasks::scheduled_stop(&run.path, &run.item, tasks::ScheduledStop::Setup)
@@ -1069,7 +1074,6 @@ impl Review {
         };
         let shutdown = first.session.shutdown_handle();
         let minutes = self.minutes;
-        let timer = executor.timer(Duration::from_secs(minutes * 60));
         let worker = executor.clone();
         let file = run.path.clone();
         let item = run.item.clone();
@@ -1582,6 +1586,66 @@ exec /bin/cat
         assert_eq!(b.schedules[0].history.len(), 3);
         assert!(b.schedules[0].next.is_some());
         assert_eq!(b.items.iter().filter(|i| i.phase == Phase::Done).count(), 3);
+    }
+
+    #[gpui::test]
+    fn agent_schedule_missed_approval_stays_expired_after_clock_rollback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::atomic::AtomicI64;
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        let clock = Arc::new(AtomicI64::new(at - 5));
+        let now = clock.clone();
+        let mut review = Review::build(schedule.clone(), fake).unwrap();
+        review.repeat = true;
+        let tree = review.tree.path.clone();
+        let h = cx.add_window(workspace);
+        h.update(cx, |r, w, cx| {
+            r.arm_next(
+                review,
+                vec![String::new()],
+                path.clone(),
+                w,
+                cx,
+                fake,
+                move || now.load(Ordering::Acquire),
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(active(cx).unwrap().remaining, 3));
+
+        // The ordinary scheduler observes a multi-day sleep before the
+        // approving window resumes. Even later reviewed dates are expired.
+        let wake = at + 2 * 86400 + 61;
+        clock.store(wake, Ordering::Release);
+        scheduler::ensure_queued(&path, wake, || true).unwrap();
+        cx.background_executor.advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(active(cx).is_none());
+            assert!(cx.global::<Approval>().note.contains("expired"));
+        });
+        clock.store(at, Ordering::Release);
+        cx.background_executor
+            .advance_clock(Duration::from_secs(15));
+        cx.run_until_parked();
+        scheduler::ensure_queued(&path, at, || true).unwrap();
+        let b = tasks::load(&path).unwrap();
+        assert_eq!(b.items.len(), 1);
+        let s = &b.schedules[0];
+        assert_eq!(s.missed, Some(at));
+        assert_eq!(s.history.len(), 1);
+        assert_eq!(s.history[0].outcome, scheduler::Outcome::Missed);
+        assert_eq!(s.next, Some(at + 3 * 86400));
+        let catch = || Change::Schedule(Box::new(Op::CatchUp(s.clone())));
+        let queued = tasks::change(&path, catch()).unwrap();
+        assert!(tasks::change(&path, catch()).is_err());
+        assert_eq!(queued.items.len(), 2);
+        assert_eq!(queued.items[1].phase, Phase::Queued);
+        assert!(queued.schedules[0].missed.is_none());
+        assert!(!tree.exists());
     }
 
     #[gpui::test]

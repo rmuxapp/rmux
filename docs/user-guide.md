@@ -955,10 +955,16 @@ The scheduled terminal opens in a background workspace without a shell split.
 
 Use **Tab** to enter a model ID or leave it blank for the provider default.
 Choose **1**, **2** or **3** for a 15, 30 or 60 minute limit. Press **Enter**
-outside the field and confirm **Approve once**. The timer stops the terminal
-even if the agent is waiting for input. CLI permissions, hooks and charges
-apply. rmux cannot enforce a spending limit. Only approve trusted repositories
-and provider installations.
+outside the field and confirm **Approve once**. The limit includes time
+waiting for input and time asleep. If it expires during sleep, rmux requests
+a stop on its next check after wake. It checks every five seconds while the
+terminal is running. If the system cannot provide a sleep-aware clock at
+launch, the regular timer still runs but may miss time asleep.
+
+A missed start ends automatic approval for the remaining dates. Use **C**
+in Schedules to queue one missed run for manual review. CLI permissions,
+hooks and charges apply. rmux cannot enforce a spending limit. Only approve
+trusted repositories and provider installations.
 
 For a recurring single task, press **R** outside the model field to switch
 between one launch and the next three. The option appears when rmux can

@@ -770,3 +770,23 @@ desktop UI, machine sleep and live provider behavior remain unverified.
 Offscreen GPUI renders used synthetic tasks in dark and light themes.
 The narrow Scheduled Inbox now places the status after the task name
 so longer labels have room.
+
+### Phase 5 follow-up — sleep and clock changes
+
+The runtime limit starts at terminal setup. While a scheduled terminal
+runs, rmux checks elapsed time every five seconds using a clock that
+counts sleep on [macOS](https://github.com/apple-oss-distributions/Libc/blob/main/gen/clock_gettime.3)
+and [Linux](https://man7.org/linux/man-pages/man3/clock_gettime.3.html).
+The ordinary executor timer remains armed in parallel. A missing initial
+clock reading leaves only that timer. A later failed reading is retried.
+Stop requests after wake depend on the app getting CPU time.
+
+32 scheduling tests passed. A simulated multi-day sleep expired a
+three-date approval. Moving civil time back to the original minute
+didn't revive it. One manual catch-up succeeded and a duplicate failed.
+A separate test advanced elapsed time independently of the executor,
+including a transient clock failure. Three focused checks passed after
+refinement, including a real local fixture PTY with a virtual timeout.
+The desktop development build passed. Offscreen GPUI showed the sleep
+rule in both approval editors at 1280 × 880 dark and 760 × 820 light.
+Physical suspend, live providers and Linux runtime remain unverified.
