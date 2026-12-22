@@ -62,6 +62,13 @@ impl Inspector {
         };
         tab.or(self.split.then_some(Tab::Summary))
     }
+    fn next_tab(&self) -> Option<Tab> {
+        match self.current() {
+            Some(Tab::Summary) => Some(Tab::Activity),
+            Some(Tab::Activity) if !self.split => None,
+            _ => Some(Tab::Summary),
+        }
+    }
     fn set_tab(&mut self, next: Option<Tab>) {
         if self.dedicated() {
             self.detail_tab = next
@@ -249,6 +256,10 @@ impl WorkspaceWindow {
         } else {
             Some(tab)
         };
+        self.show_inspector_tab(next, w, cx);
+    }
+    fn show_inspector_tab(&mut self, next: Option<Tab>, w: &mut Window, cx: &mut Context<Self>) {
+        let b = self.dashboard.as_mut().unwrap();
         b.inspector.set_tab(next);
         if b.inspector.dedicated()
             && (next.is_none() || b.inspector.split)
@@ -384,13 +395,19 @@ fn tabs(b: &Dashboard, cx: &Context<WorkspaceWindow>) -> Div {
         .when(b.inspector.split, |d| d.w(px(feed::PANEL)))
         .when(!b.inspector.split, |d| d.w_full());
     for (tab, name, key) in [
-        (Tab::Summary, "Summary", "S"),
-        (Tab::Activity, "Activity", "F"),
+        (None, "Terminal", "Terminal"),
+        (Some(Tab::Summary), "Summary", "S"),
+        (Some(Tab::Activity), "Activity", "F"),
     ] {
-        let active = b.inspector.current() == Some(tab);
+        if tab.is_none() && (!b.inspector.dedicated() || b.inspector.split) {
+            continue;
+        }
+        let active = b.inspector.current() == tab;
+        let cycle = b.inspector.dedicated() && b.inspector.next_tab() == tab;
         strip = strip.child(
             div()
                 .id(("inspect-tab", key.as_bytes()[0] as usize))
+                .debug_selector(move || format!("inspect-{name}"))
                 .flex()
                 .flex_1()
                 .h_full()
@@ -412,9 +429,23 @@ fn tabs(b: &Dashboard, cx: &Context<WorkspaceWindow>) -> Div {
                 })
                 .child(name)
                 .when(!b.inspector.dedicated(), |d| d.child(cap(key)))
+                .when(cycle, |d| {
+                    d.child(
+                        cap(if cfg!(target_os = "macos") {
+                            "⇧⌘J"
+                        } else {
+                            "Ctrl Alt Shift J"
+                        })
+                        .debug_selector(|| "inspect-cycle".into()),
+                    )
+                })
                 .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                     if e.standard_click() {
-                        r.inspector_tab(tab, w, cx)
+                        if r.agent_detail_open() {
+                            r.show_inspector_tab(tab, w, cx)
+                        } else if let Some(tab) = tab {
+                            r.inspector_tab(tab, w, cx)
+                        }
                     }
                 })),
         );
@@ -673,15 +704,6 @@ impl WorkspaceWindow {
             self.dashboard.as_mut().unwrap().inspector.set_tab(tab);
         }
     }
-    fn cycle_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let b = self.dashboard.as_ref().unwrap();
-        let next = match b.inspector.current() {
-            Some(Tab::Summary) => Tab::Activity,
-            Some(Tab::Activity) if !b.inspector.split => Tab::Activity,
-            _ => Tab::Summary,
-        };
-        self.inspector_tab(next, w, cx)
-    }
     fn detail_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.dashboard.as_ref() else {
             return;
@@ -714,7 +736,7 @@ impl WorkspaceWindow {
         } else if combo && k.key == "k" {
             self.detail_repository(false, w, cx);
         } else if combo && k.key == "j" {
-            self.cycle_detail(w, cx);
+            self.show_inspector_tab(b.inspector.next_tab(), w, cx);
         } else if combo && k.key == "y" {
             self.leave_dashboard(w, cx);
         } else if b.focus.is_focused(w) && !b.inspector.split && !m.modified() && k.key == "escape"
@@ -788,10 +810,6 @@ impl WorkspaceWindow {
                     r.leave_dashboard(w, cx)
                 })
                 .child(cap(if mac { "⇧⌘Y" } else { "Ctrl Alt Shift Y" })),
-            )
-            .child(
-                tools::button("agent-focus-cycle", "Pane", false, cx, Self::cycle_detail)
-                    .child(cap(if mac { "⇧⌘J" } else { "Ctrl Alt Shift J" })),
             );
         let header = div()
             .flex()
@@ -955,6 +973,16 @@ mod tests {
             assert!(board.inspector.dedicated() && !board.tools.active());
             assert!(board.inspector.current() == Some(Tab::Summary));
         });
+        let verify_hint = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            cx.run_until_parked();
+            let tab = cx.debug_bounds(selector).unwrap();
+            let key = cx.debug_bounds("inspect-cycle").unwrap();
+            assert!(
+                key.left() >= tab.left() && key.right() <= tab.right(),
+                "{selector}: {tab:?}, {key:?}"
+            );
+        };
+        verify_hint(cx, "inspect-Activity");
         let cycle = if cfg!(target_os = "macos") {
             "cmd-shift-j"
         } else {
@@ -972,10 +1000,16 @@ mod tests {
                     == Some(Tab::Activity)
             )
         });
+        verify_hint(cx, "inspect-Summary");
         cx.simulate_resize(gpui::size(px(720.), px(650.)));
         cx.run_until_parked();
         cx.simulate_keystrokes(cycle);
         cx.update(|w, cx| assert!(!b.read(cx).focus.is_focused(w)));
+        cx.simulate_keystrokes(cycle);
+        verify_hint(cx, "inspect-Terminal");
+        cx.simulate_keystrokes(cycle);
+        cx.update(|w, cx| assert!(b.read(cx).focus.is_focused(w)));
+        cx.simulate_keystrokes(cycle);
         cx.simulate_keystrokes("escape ctrl-alt-a");
         cx.update(|w, cx| {
             let board = root.read(cx).dashboard.as_ref().unwrap();

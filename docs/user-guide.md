@@ -458,7 +458,8 @@ when it has focus. Use these shortcuts for the surrounding view.
 | Worktrees | ⌘⇧K | Ctrl+Alt+Shift+K |
 | Review branch diff | ⌘⇧E | Ctrl+Alt+Shift+E |
 
-In a narrow window the cycle includes a terminal-only view. **Esc** closes
+The shortcut appears on the tab it opens next. In a narrow window the cycle
+includes a terminal-only view. **Esc** closes
 a full-width side pane. If the reporting session disappears, return to
 the cards and choose a new target.
 
