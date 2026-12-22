@@ -805,7 +805,7 @@ impl Root {
         let b = self.dashboard.as_mut().unwrap();
         let t = &mut b.tools;
         if t.page == Page::Tasks
-            && t.tasks.workflow_guide().is_some()
+            && t.tasks.workflow_guide(cx).is_some()
             && !b.focus.is_focused(w)
             && key != "tab"
         {
@@ -1833,7 +1833,7 @@ impl Root {
                             ("R", "Refresh"),
                             ("Esc", "Worktrees"),
                         ]
-                    } else if let Some(guide) = t.tasks.workflow_guide() {
+                    } else if let Some(guide) = t.tasks.workflow_guide(cx) {
                         guide
                     } else if t.tasks.reading_channel() {
                         &[

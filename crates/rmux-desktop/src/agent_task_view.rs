@@ -185,10 +185,10 @@ impl Tasks {
         let panel = self.schedules.as_ref()?;
         Some(panel.review_scroll.as_ref().unwrap_or(&panel.page_scroll))
     }
-    pub(super) fn workflow_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
+    pub(super) fn workflow_guide(&self, cx: &App) -> Option<&'static [(&'static str, &'static str)]> {
         self.schedules
             .as_ref()
-            .map(|s| s.guide())
+            .map(|s| s.guide(&self.board, cx))
             .or_else(|| self.library.as_ref().map(|lib| lib.guide()))
     }
     pub(super) fn reviewing_team(&self) -> bool {

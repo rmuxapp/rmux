@@ -874,9 +874,18 @@ if **Check timing** appears after time-zone rules change.
 
 Use **R** to refresh and **Enter** on a schedule to jump to its latest
 remaining task. Each of up to 32 schedules keeps the last 24 events.
-If rmux misses the scheduled minute, **C** offers to queue one copy
-without replaying the backlog. Runs skipped because the board was full
-or a previous run was still open are listed separately.
+When rmux misses a scheduled minute, the **Missed run** card shows the
+date, time and zone. In Schedules or on the matching Run history entry,
+press **C** to queue one copy for manual launch or **D** to dismiss the
+offer. Both actions ask for confirmation. Dismiss keeps the history and
+future dates unchanged. Only one catch-up is available per schedule.
+After several missed times, rmux records the first missed minute it
+observes and skips the backlog. A later missed period replaces the offer.
+
+Use the assigned host. If automatic approval is active, wait for it to
+end or revoke it with **A** in Schedules before resolving the missed run.
+Runs skipped because the board was full or a previous run was still open
+are listed separately.
 
 #### Assign a schedule to one computer
 

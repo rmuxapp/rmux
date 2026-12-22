@@ -65,6 +65,7 @@ pub enum Operation {
     Toggle(Schedule),
     Remove(Schedule),
     CatchUp(Schedule),
+    DismissMissed(Schedule),
 }
 impl Source {
     pub fn snapshot(&self, b: &Board) -> Result<Workflow> {
@@ -241,6 +242,7 @@ impl Board {
             Operation::Host(ref expected)
             | Operation::Toggle(ref expected)
             | Operation::Remove(ref expected)
+            | Operation::DismissMissed(ref expected)
             | Operation::CatchUp(ref expected) => {
                 let index = self
                     .schedules
@@ -279,6 +281,16 @@ impl Board {
                             .revision
                             .checked_add(1)
                             .context("Schedule revision exhausted")?;
+                    }
+                    Operation::DismissMissed(_) => {
+                        let s = &mut self.schedules[index];
+                        ensure!(s.on_host(), "Schedule requires its assigned host.");
+                        ensure!(s.missed.is_some(), "No missed run available.");
+                        s.revision = s
+                            .revision
+                            .checked_add(1)
+                            .context("Schedule revision exhausted")?;
+                        s.missed = None;
                     }
                     Operation::CatchUp(_) => {
                         let at = expected.missed.context("No missed run available.")?;
@@ -753,6 +765,39 @@ mod tests {
         Ok(b)
     }
     #[test]
+    fn agent_schedule_stale_dismissal_after_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        seed(&path)?;
+        assert!(tick(&path, AT + 120, || true)?);
+        let old = load(&path)?.schedules.remove(0);
+        let dismiss = |s| {
+            change(
+                &path,
+                Change::Schedule(Box::new(Operation::DismissMissed(s))),
+            )
+        };
+        assert!(tick(&path, AT + 300, || true)?);
+        assert!(dismiss(old).is_err());
+        let current = load(&path)?.schedules.remove(0);
+        assert_eq!(current.missed, Some(AT + 180));
+        dismiss(current.clone())?;
+        assert!(dismiss(current.clone()).is_err());
+        assert!(
+            change(
+                &path,
+                Change::Schedule(Box::new(Operation::CatchUp(current.clone())))
+            )
+            .is_err()
+        );
+        let saved = load(&path)?;
+        assert_eq!(saved.schedules[0].history, current.history);
+        assert_eq!(saved.schedules[0].missed, None);
+        assert!(tick(&path, AT + 360, || true)?);
+        assert_eq!(load(&path)?.items.len(), 4);
+        Ok(())
+    }
+    #[test]
     fn agent_schedule_atomic_restart_overlap_and_catchup() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("board");
@@ -1008,6 +1053,13 @@ mod tests {
         };
         computer(Some(2));
         assert!(catch().is_err());
+        assert!(
+            change(
+                &path,
+                Change::Schedule(Box::new(Operation::DismissMissed(s.clone())))
+            )
+            .is_err()
+        );
         computer(Some(1));
         let b = catch()?;
         assert!(catch().is_err());

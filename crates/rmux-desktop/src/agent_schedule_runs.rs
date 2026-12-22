@@ -4,7 +4,7 @@ use tasks::schedules::{Event, Schedule};
 
 #[derive(Default)]
 pub(super) struct Cursor {
-    event: usize,
+    pub(super) event: usize,
     step: usize,
     scroll: ScrollHandle,
 }
@@ -25,6 +25,15 @@ pub(crate) struct Bookmark {
     step: usize,
 }
 impl Panel {
+    pub(super) fn selected_miss(&self, schedule: &Schedule, cx: &App) -> bool {
+        can_resolve_missed(schedule, cx)
+            && self.runs.as_ref().is_none_or(|cursor| {
+                schedule.history.get(cursor.event).is_some_and(|event| {
+                    event.outcome == Outcome::Missed && Some(event.at) == schedule.missed
+                })
+            })
+    }
+
     pub(in super::super) fn bookmark(&self, board: &Board) -> Option<Bookmark> {
         let cursor = self.runs.as_ref()?;
         let schedule = board.schedules.get(self.index)?;
@@ -47,7 +56,7 @@ impl Panel {
     }
 }
 
-fn first(event: &Event) -> Option<u64> {
+pub(super) fn first(event: &Event) -> Option<u64> {
     match event.outcome {
         Outcome::Queued(id) | Outcome::CaughtUp(id) => Some(id),
         _ => None,
@@ -162,6 +171,10 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
     if c.event + 1 < current.history.len() {
         nav = nav.child(action("right", "Older", cx));
     }
+    let recover = event.outcome == Outcome::Missed
+        && current.missed == Some(event.at)
+        && current.on_host()
+        && !current.needs_review;
     body = body.child(
         panel()
             .child(
@@ -169,17 +182,28 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
                     .child(title(current.flow.name.clone()).mr_2())
                     .when(current.history.len() > 1, |r| r.child(nav.ml_auto())),
             )
-            .child(muted(format!(
-                "{} · {}",
-                time::display(&current.zone, event.at),
-                current.zone
-            ))),
+            .when(!recover, |d| {
+                d.child(muted(format!(
+                    "{} · {}",
+                    time::display(&current.zone, event.at),
+                    current.zone
+                )))
+            }),
     );
+    if recover {
+        return body.child(missed_panel(current, event.at, cx));
+    }
     if first(event).is_none() {
         let note = match event.outcome {
-            Outcome::Missed => {
-                "Missed the scheduled minute. Return to Schedules to check for a catch-up run."
+            Outcome::Missed
+                if current
+                    .history
+                    .iter()
+                    .any(|e| e.at == event.at && matches!(e.outcome, Outcome::CaughtUp(_))) =>
+            {
+                "Missed the scheduled minute. A catch-up copy was queued for manual launch."
             }
+            Outcome::Missed => "Missed the scheduled minute. No catch-up is available here.",
             Outcome::Overlap => {
                 "Skipped because a previous run still had an open task or terminal."
             }

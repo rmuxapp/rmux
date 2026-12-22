@@ -304,6 +304,9 @@ fn active(cx: &App) -> Option<&Approval> {
 fn approval_for<'a>(current: &Schedule, cx: &'a App) -> Option<&'a Approval> {
     active(cx).filter(|a| a.id == current.id && Some(&a.path) == tasks::path(cx).as_ref())
 }
+pub(super) fn has_approval(current: &Schedule, cx: &App) -> bool {
+    approval_for(current, cx).is_some()
+}
 pub(super) fn outdated(current: &Schedule, cx: &App) -> bool {
     approval_for(current, cx).is_some_and(|a| a.expected.as_ref() != Some(current))
 }
@@ -1877,6 +1880,58 @@ exec /bin/cat
         assert_eq!(stopped.stop_reason(), Some(tasks::ScheduledStop::Setup));
         assert!(next.tree.path.is_dir());
         assert!(!next.tree.path.join("received").exists());
+    }
+
+    #[gpui::test]
+    fn agent_schedule_missed_keyboard_resolution(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        let wake =
+            |days: i64| scheduler::ensure_queued(&path, at + days * 86400 + 61, || true).unwrap();
+        wake(2);
+        let before = tasks::load(&path).unwrap();
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        let confirm = |cx: &mut gpui::TestAppContext, answer: &str| {
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l");
+        keys(cx, "d");
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert!(title.contains("Dismiss"));
+        assert!(detail.contains(&time::display("UTC", at)) && detail.contains("UTC"));
+        confirm(cx, "Cancel");
+        assert_eq!(tasks::load(&path).unwrap().schedules, before.schedules);
+        keys(cx, "h d");
+        confirm(cx, "Dismiss");
+        let dismissed = tasks::load(&path).unwrap();
+        assert_eq!(dismissed.items, before.items);
+        let s = &dismissed.schedules[0];
+        assert_eq!(s.missed, None);
+        assert_eq!(s.history, before.schedules[0].history);
+        assert_eq!(s.next, before.schedules[0].next);
+        keys(cx, "c d");
+        assert!(cx.pending_prompt().is_none());
+        keys(cx, "escape");
+        wake(4);
+        keys(cx, "r");
+        keys(cx, "h right c d");
+        assert!(cx.pending_prompt().is_none());
+        keys(cx, "left c");
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert!(detail.contains(&time::display("UTC", at + 3 * 86400)));
+        confirm(cx, "Queue once");
+        let queued = tasks::load(&path).unwrap();
+        assert_eq!(queued.items.len(), 2);
+        assert_eq!(queued.items[1].phase, Phase::Queued);
+        assert_eq!(queued.schedules[0].missed, None);
+        keys(cx, "c d");
+        assert!(cx.pending_prompt().is_none());
     }
 
     #[gpui::test]

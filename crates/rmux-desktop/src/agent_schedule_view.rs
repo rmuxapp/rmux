@@ -42,7 +42,7 @@ impl Panel {
         panel.scroll.scroll_to_item(index);
         panel
     }
-    pub fn guide(&self) -> &'static [(&'static str, &'static str)] {
+    pub fn guide(&self, board: &Board, cx: &App) -> &'static [(&'static str, &'static str)] {
         #[cfg(unix)]
         if self.inputs.is_some() {
             return &[("←→", "Page"), ("Esc", "Review")];
@@ -57,7 +57,25 @@ impl Panel {
                 ("Esc", "Back"),
             ];
         }
-        if self.runs.is_some() {
+        if let Some(cursor) = &self.runs {
+            if let Some(current) = board.schedules.get(self.index) {
+                if self.selected_miss(current, cx) {
+                    return &[
+                        ("←→", "Run"),
+                        ("C", "Catch up"),
+                        ("D", "Dismiss"),
+                        ("Esc", "Schedules"),
+                    ];
+                }
+                if current
+                    .history
+                    .get(cursor.event)
+                    .and_then(runs::first)
+                    .is_none()
+                {
+                    return &[("←→", "Run"), ("R", "Refresh"), ("Esc", "Schedules")];
+                }
+            }
             return &[
                 ("←→", "Run"),
                 ("↑↓", "Step"),
@@ -228,6 +246,21 @@ impl Root {
         if s.launch.is_some() || (s.runs.is_none() && matches!(key, "a" | "w")) {
             return self.scheduled_launch_key(key, w, cx);
         }
+        if matches!(key, "c" | "d") {
+            let Some(current) = board.schedules.get(s.index) else {
+                return false;
+            };
+            if !s.selected_miss(current, cx) {
+                return false;
+            }
+            let op = if key == "c" {
+                Op::CatchUp(current.clone())
+            } else {
+                Op::DismissMissed(current.clone())
+            };
+            self.confirm_schedule(op, w, cx);
+            return true;
+        }
         if s.runs.is_some() || key == "h" {
             return self.run_key(key, w, cx);
         }
@@ -258,12 +291,6 @@ impl Root {
             }
             "delete" | "backspace" if current.is_some() => {
                 let op = Op::Remove(current.unwrap().clone());
-                self.confirm_schedule(op, w, cx)
-            }
-            "c" if current
-                .is_some_and(|v| v.on_host() && !v.needs_review && v.missed.is_some()) =>
-            {
-                let op = Op::CatchUp(current.unwrap().clone());
                 self.confirm_schedule(op, w, cx)
             }
             "enter" if current.is_some() => {
@@ -305,6 +332,7 @@ impl Root {
         let Some(permit) = cx.global::<PromptGate>().acquire() else {
             return;
         };
+        let recovery_note;
         let (verb, name, note) = match &op {
             Op::Create { flow, .. } => (
                 "Save schedule",
@@ -341,11 +369,22 @@ impl Root {
                 &s.flow.name,
                 "Delete this schedule, its copy of the prompts and its history. Existing tasks and terminals stay open.",
             ),
-            Op::CatchUp(s) => (
-                "Queue once",
-                &s.flow.name,
-                "Queue one copy for manual launch. Other missed times will not be replayed.",
-            ),
+            Op::CatchUp(s) | Op::DismissMissed(s) => {
+                let Some(at) = s.missed else { return };
+                let (verb, detail) = if matches!(&op, Op::CatchUp(_)) {
+                    (
+                        "Queue once",
+                        "Queue one copy for manual launch. Other missed times will not be replayed.",
+                    )
+                } else {
+                    (
+                        "Dismiss",
+                        "Clear this catch-up option without queuing work. Run history and future dates stay unchanged.",
+                    )
+                };
+                recovery_note = format!("{} · {}\n\n{detail}", time::display(&s.zone, at), s.zone);
+                (verb, &s.flow.name, recovery_note.as_str())
+            }
         };
         let answer = w.prompt(
             PromptLevel::Warning,
@@ -375,7 +414,12 @@ impl Root {
                     };
                     let same = match &op {
                         Op::Create { .. } => b.tools.create_schedule(cx).ok().as_ref() == Some(&op),
-                        Op::Host(v) | Op::Toggle(v) | Op::Remove(v) | Op::CatchUp(v) => {
+                        Op::CatchUp(v) | Op::DismissMissed(v) => {
+                            s.draft.is_none()
+                                && b.tools.tasks.board.schedules.get(s.index) == Some(v)
+                                && s.selected_miss(v, cx)
+                        }
+                        Op::Host(v) | Op::Toggle(v) | Op::Remove(v) => {
                             s.draft.is_none()
                                 && b.tools.tasks.board.schedules.get(s.index) == Some(v)
                         }
@@ -393,6 +437,37 @@ impl Root {
         .detach();
     }
 }
+fn can_resolve_missed(schedule: &tasks::schedules::Schedule, cx: &App) -> bool {
+    #[cfg(unix)]
+    if launch::has_approval(schedule, cx) {
+        return false;
+    }
+    #[cfg(not(unix))]
+    let _ = cx;
+    schedule.on_host() && !schedule.needs_review && schedule.missed.is_some()
+}
+
+fn missed_panel(schedule: &tasks::schedules::Schedule, at: i64, cx: &Cx) -> Div {
+    let card = panel()
+        .child(
+            row()
+                .child(badge("Missed run", color::warning()))
+                .child(muted(schedule.zone.clone())),
+        )
+        .child(title(time::display(&schedule.zone, at)).text_base());
+    if !can_resolve_missed(schedule, cx) {
+        return card.child(muted("Wait for automatic approval to end or revoke it in Schedules before resolving this run."));
+    }
+    card.child(muted(
+        "Queue one copy for manual launch. Other missed times stay skipped.",
+    ))
+    .child(
+        row()
+            .child(primary(action("c", "Catch up", cx)).py_1())
+            .child(action("d", "Dismiss", cx)),
+    )
+}
+
 fn can_assign(s: &tasks::schedules::Schedule) -> bool {
     s.owner.pinned()
         || (cfg!(any(target_os = "macos", target_os = "linux"))
@@ -504,8 +579,16 @@ fn steps(flow: &Workflow, approved: &[ApprovedStep]) -> Div {
                 .child(muted(spec.directory.display().to_string()).font_family(FONT_FAMILY))
                 .when_some(plan, |d, target| {
                     d.child(
-                        muted(format!("{} · {}", if spec.review_source.is_some() { "Reviewed commit" } else { &target.base }, target.commit))
-                            .font_family(FONT_FAMILY),
+                        muted(format!(
+                            "{} · {}",
+                            if spec.review_source.is_some() {
+                                "Reviewed commit"
+                            } else {
+                                &target.base
+                            },
+                            target.commit
+                        ))
+                        .font_family(FONT_FAMILY),
                     )
                     .child(muted(format!(
                         "Worktree · {}",
@@ -682,6 +765,8 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             ("Check timing", color::warning())
         } else if !entry.on_host() {
             (entry.host_label(), color::warning())
+        } else if entry.missed.is_some() && !entry.paused {
+            ("Missed run", color::warning())
         } else if entry.paused {
             ("Paused", color::muted())
         } else if entry.next.is_none() {
@@ -757,10 +842,6 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                     },
                 )
                 .when(
-                    current.on_host() && !current.needs_review && current.missed.is_some(),
-                    |r| r.child(action("c", "Catch up", cx)),
-                )
-                .when(
                     pending.is_some()
                         || !outdated
                             && board
@@ -781,6 +862,12 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                 )
                 .child(action("delete", "Delete", cx)),
         );
+    if let Some(at) = current.missed
+        && current.on_host()
+        && !current.needs_review
+    {
+        detail = detail.child(missed_panel(current, at, cx));
+    }
     if current.owner.released() {
         detail = detail.child(
             muted("Paused · Assign a computer, then resume to queue future runs.")

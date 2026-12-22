@@ -981,3 +981,20 @@ reset to a desktop monitor. Two Claude status line fixtures verified the
 numeric datagrams and CLI output for 89.99%, 90%, USD 0.000001 and missing
 cost. Offscreen GPUI renders at 1280 × 880 dark and 660 × 780 light used
 synthetic reports. Live provider delivery and billing remain unverified.
+
+### Phase 5 follow-up — missed run recovery
+
+Schedules and the matching Run history entry offer one manual catch-up
+or dismissal with the scheduled date and time zone in the confirmation.
+Dismissal clears the pending offer and keeps the event, tasks and future
+dates intact. Both actions compare the selected schedule with the stored
+revision under the board lock. Recovery controls wait for any active
+automatic approval in the app to end.
+
+42 focused tests passed on macOS. Simulated wake times covered cancellation,
+historical selection, stale confirmations, duplicate attempts, an unassigned
+computer, dismissal across board reloads and the next scheduled occurrence.
+The scheduled PTY test used rmuxctl and fixture providers. Offscreen GPUI
+rendered the schedule at 1280 × 880 dark and 760 × 820 light and the
+history controls at 760 × 820 light. Physical sleep and cross-machine
+timing remain unverified.
