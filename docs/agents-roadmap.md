@@ -1536,3 +1536,19 @@ terminal status but no rmux hook events, usage or recovery identity.
 This server did not inherit the launching terminal's environment. The
 macOS sandbox blocked automatic daemon management at the process check,
 so default daemon behavior is still unverified.
+
+### Agent View across turns
+
+Focusing a completed result in Agent View keeps its report available.
+The inspector follows the same terminal and reporting program across
+turns. Elapsed time, activity and checkout data still track each turn.
+An unrelated replacement program returns the user to the dashboard.
+Dashboard and inspector badges use the same colors. A usage-enabled Codex
+launch reporting only native status now shows missing-data guidance and
+withholds previous measurements.
+
+Four terminal focus tests and 13 desktop tests passed along with the
+macOS development build. A local PTY replay covered a completed native
+report, late hook, follow-up turn and a replacement program. Offscreen
+GPUI captures showed the guidance at 1190 × 820 dark and 720 × 650 light
+and the follow-up at 1190 × 820 light. These checks use synthetic reports.

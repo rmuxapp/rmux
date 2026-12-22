@@ -84,6 +84,7 @@ impl Filter {
 #[derive(PartialEq)]
 struct Card {
     id: EntityId,
+    generation: u64,
     started: std::time::Instant,
     workspace: EntityId,
     window: Option<AnyWindowHandle>,
@@ -125,6 +126,17 @@ impl Card {
         self.branch = None;
         self.directory = None;
         self.usage = None;
+    }
+    fn status_tint(&self) -> gpui::Rgba {
+        match self.state {
+            State::Working if self.quiet => color::warning(),
+            State::Blocked => color::warning(),
+            State::Error => color::danger(),
+            State::Done => color::success(),
+            State::Idle => color::muted(),
+            State::Working if color::background().g < 0.5 => rgb(0x86b8f5),
+            State::Working => rgb(0x245f99),
+        }
     }
     fn attention(&self) -> bool {
         self.quiet || needs_attention(self.state)
@@ -329,6 +341,7 @@ impl WorkspaceWindow {
                 let quiet = view.agent_quiet();
                 let mut card = Card {
                     id,
+                    generation: view.agent_generation,
                     started:view.agent_started,
                     workspace: entry.workspace.entity_id(),
                     window: destination,
@@ -336,10 +349,10 @@ impl WorkspaceWindow {
                     private_provider: private_agent_provider(&record.id),
                     numbers: (index + 1, position + 1, tab_no + 1, pane_no + 1),
                     location,
-                    app: if record.app.is_empty() {
-                        "Program".into()
-                    } else {
-                        record.app.clone()
+                    app: match record.app.as_str() {
+                        "" => "Program".into(),
+                        "codex" if record.id.is_empty() => "Codex".into(),
+                        _ => record.app.clone(),
                     },
                     badge: if quiet { "Quiet" } else { badge },
                     quiet,
@@ -347,7 +360,7 @@ impl WorkspaceWindow {
                     state: record.state,
                     progress: record.progress,
                     usage: if summary.count == 1 && crate::agent_usage::allowed(cx) {
-                        view.agent_usage.as_ref().and_then(|m| m.reading(&record.id))
+                        view.agent_usage.as_ref().and_then(|m| m.dashboard_reading(&record.id, &record.app))
                     } else {
                         None
                     },
@@ -846,20 +859,7 @@ impl WorkspaceWindow {
             for c in group {
                 let selected = Some(c.id) == board.selected;
                 let id = c.id;
-                let tint = match c.state {
-                    State::Working if c.quiet => color::warning(),
-                    State::Blocked => color::warning(),
-                    State::Error => color::danger(),
-                    State::Done => color::success(),
-                    State::Idle => color::muted(),
-                    State::Working => {
-                        if color::background().g < 0.5 {
-                            rgb(0x86b8f5)
-                        } else {
-                            rgb(0x245f99)
-                        }
-                    }
-                };
+                let tint = c.status_tint();
                 let status = if let Some(p) = c.progress {
                     format!("{} {p}%", c.badge)
                 } else {

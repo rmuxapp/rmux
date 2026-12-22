@@ -15,19 +15,19 @@ pub(super) enum Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Target {
     id: EntityId,
-    started: Instant,
+    generation: u64,
 }
 impl Card {
     fn target(&self) -> Target {
         Target {
             id: self.id,
-            started: self.started,
+            generation: self.generation,
         }
     }
     fn live(&self, cx: &App) -> Option<Entity<TerminalView>> {
         let terminal = self.terminal.upgrade()?;
         let v = terminal.read(cx);
-        (v.agent_started == self.started
+        (v.agent_generation == self.generation
             && v.program_status.is_some()
             && !v.session.process_exited())
         .then_some(terminal)
@@ -35,6 +35,7 @@ impl Card {
 }
 struct Facts {
     target: Target,
+    turn: Instant,
     path: PathBuf,
     at: Instant,
     data: Option<(Vec<git::FileChange>, git::Changes)>,
@@ -91,6 +92,12 @@ impl Dashboard {
     }
 }
 impl WorkspaceWindow {
+    pub(crate) fn inspecting_terminal(&self, id: EntityId) -> bool {
+        self.dashboard
+            .as_ref()
+            .and_then(|b| b.inspector.live)
+            .is_some_and(|target| target.id == id)
+    }
     pub(in crate::window_view) fn agent_detail_open(&self) -> bool {
         self.dashboard
             .as_ref()
@@ -108,9 +115,9 @@ impl WorkspaceWindow {
         let board = self.dashboard.as_mut().unwrap();
         let source = board
             .inspected()
-            .and_then(|c| Some((c.target(), c.directory.clone()?)));
+            .and_then(|c| Some((c.target(), c.started, c.directory.clone()?)));
         let state = &mut board.inspector;
-        let Some((target, path)) = source.filter(|_| {
+        let Some((target, turn, path)) = source.filter(|_| {
             !cx.global::<Preferences>().agents_privacy && (state.single || state.dedicated())
         }) else {
             state.facts = None;
@@ -119,7 +126,7 @@ impl WorkspaceWindow {
         if state
             .facts
             .as_ref()
-            .is_some_and(|f| f.target != target || f.path != path)
+            .is_some_and(|f| f.target != target || f.turn != turn || f.path != path)
         {
             state.facts = None;
             state.scroll = ScrollHandle::new();
@@ -151,7 +158,7 @@ impl WorkspaceWindow {
                     .dashboard
                     .as_mut()
                     .and_then(|b| b.inspector.facts.as_mut())
-                    .filter(|f| f.target == target)
+                    .filter(|f| f.target == target && f.turn == turn)
                 else {
                     return;
                 };
@@ -164,6 +171,7 @@ impl WorkspaceWindow {
         let data = state.facts.take().and_then(|f| f.data);
         state.facts = Some(Facts {
             target,
+            turn,
             path,
             at: Instant::now(),
             job: Some(job),
@@ -487,6 +495,12 @@ fn usage_panel(reading: crate::agent_usage::Reading) -> Div {
         .border_1()
         .border_color(color::border());
     if !reading.has_data() {
+        if !claude {
+            return panel
+                .debug_selector(|| "codex-usage-help".into())
+                .child(tools::title("No request data yet").text_sm())
+                .child(label("Check /hooks in Codex for PostModelRequest. A separate server may not send usage to this terminal."));
+        }
         let (source, help) = reading.lines();
         return panel
             .child(div().text_sm().child(source))
@@ -497,7 +511,7 @@ fn usage_panel(reading: crate::agent_usage::Reading) -> Div {
     } else {
         "Latest model request"
     };
-    panel = panel.child(
+    panel = panel.debug_selector(|| "agent-usage-metrics".into()).child(
         row()
             .flex_wrap()
             .justify_between()
@@ -581,14 +595,7 @@ fn pane(b: &Dashboard, c: &Card, cx: &Context<WorkspaceWindow>) -> Div {
         .child(
             row()
                 .child(label(c.app.clone()).flex_1().min_w_0().truncate())
-                .child(tools::badge(
-                    c.badge,
-                    if c.attention() {
-                        color::warning()
-                    } else {
-                        color::accent()
-                    },
-                )),
+                .child(tools::badge(c.badge, c.status_tint())),
         )
         .child(
             tools::title(if c.task.is_empty() {
@@ -1052,6 +1059,114 @@ mod tests {
             assert_eq!(cards[0].usage.unwrap().packet, packet);
         })
         .unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
+    fn agent_dashboard_focus_survives_followup_turn(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.simulate_resize(gpui::size(px(1190.), px(820.)));
+        cx.run_until_parked();
+        let term = cx.update(|_, cx| {
+            let term = pane(root.read(cx), 1, cx);
+            term.update(cx, |v, cx| {
+                let monitor =
+                    crate::agent_usage::Monitor::bind(0, &mut vec![], cx.background_executor())
+                        .unwrap();
+                monitor.test_sample(
+                    (
+                        rmux_protocol::USAGE_CODEX,
+                        Some(120),
+                        Some(8),
+                        None,
+                        None,
+                        None,
+                    ),
+                    0,
+                );
+                v.agent_usage = Some(monitor);
+            });
+            term
+        });
+        let send = |cx: &mut gpui::VisualTestContext, text: &str, state: State, id: &str| {
+            let line = format!("\x1b[2J\x1b[H{text}\n");
+            cx.update(|_, cx| term.read(cx).session.input(line.as_bytes()).unwrap());
+            for _ in 0..200 {
+                cx.background_executor
+                    .advance_clock(std::time::Duration::from_millis(20));
+                cx.run_until_parked();
+                if cx.update(|_, cx| {
+                    term.read(cx)
+                        .program_status
+                        .as_ref()
+                        .is_some_and(|s| s.record.state == state && s.record.id == id)
+                }) {
+                    cx.background_executor
+                        .advance_clock(std::time::Duration::from_millis(550));
+                    cx.run_until_parked();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("Missing {state:?} report for {id}");
+        };
+        send(
+            cx,
+            "Local fixture completed.\x1b]7501;state=done:app=codex\x1b\\",
+            State::Done,
+            "",
+        );
+        cx.simulate_keystrokes("ctrl-alt-a v");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("codex-usage-help").is_some());
+        cx.update(|w, cx| {
+            assert!(term.read(cx).focus.is_focused(w));
+            let board = root.read(cx).dashboard.as_ref().unwrap();
+            assert_eq!(board.inspected().unwrap().app, "Codex");
+            assert!(!board.inspected().unwrap().usage.unwrap().has_data());
+        });
+        send(
+            cx,
+            "Local fixture completed.\x1b]7501;state=done:id=rmux-codex:app=Codex\x07",
+            State::Done,
+            "rmux-codex",
+        );
+        cx.update(|_, cx| {
+            assert_eq!(
+                root.read(cx)
+                    .dashboard
+                    .as_ref()
+                    .unwrap()
+                    .inspected()
+                    .unwrap()
+                    .usage
+                    .unwrap()
+                    .packet
+                    .1,
+                Some(120)
+            )
+        });
+        assert!(cx.debug_bounds("agent-usage-metrics").is_some());
+        let first = cx.update(|_, cx| term.read(cx).agent_started);
+        send(
+            cx,
+            "Checking the follow-up.\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=working:id=rmux-codex:app=Codex\x07",
+            State::Working,
+            "rmux-codex",
+        );
+        cx.update(|w, cx| {
+            assert!(term.read(cx).focus.is_focused(w));
+            assert_ne!(term.read(cx).agent_started, first);
+            assert!(root.read(cx).agent_detail_open());
+        });
+        send(
+            cx,
+            "Different program.\x1b]7501;state=clear\x07\x1b]7501;state=working:id=build:app=build\x07",
+            State::Working,
+            "build",
+        );
+        cx.update(|_, cx| assert!(!root.read(cx).agent_detail_open()));
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -626,7 +626,10 @@ On the dashboard, **Enter** jumps to the original pane and **Space** expands
 a preview when previews are enabled. **V** gives the selected session the
 whole window with a Summary and Activity pane. It focuses the existing
 terminal in its owning window and makes that workspace active. No new
-process starts. The sidebar returns when you leave this view.
+process starts. You can open a completed turn, read its summary and send
+a follow-up without leaving Agent View. The elapsed timer restarts for
+the new turn. If another program takes over the terminal, rmux returns
+to the dashboard. The sidebar returns when you leave this view.
 
 **T** switches between **All agents** and **Selected agent** on the dashboard
 when Summary is available. **W** changes the dashboard’s window filter.
@@ -1335,6 +1338,12 @@ percentage leaves the bar hidden.
   preview `rmuxctl codex-hooks --usage` and review the additional
   `codex-usage` command. Put `--usage` before `--check`, `--merge` or
   `--remove` in the hook setup instructions to include that group.
+  If Summary shows **No request data yet**, check `/hooks` in Codex.
+  A separate app server can show terminal status without sending the
+  launcher's usage or session reports. On a CLI that lists `--no-daemon`
+  in `codex --help`, try `rmuxctl codex --no-daemon` in an rmux terminal
+  to check local status hooks. Token counts require a launch with
+  **Usage on**.
 - **Claude Code** replaces the [status line](https://code.claude.com/docs/en/statusline)
   for this launch. It can report context utilization, window capacity,
   token counts and the provider's estimated session cost in USD.

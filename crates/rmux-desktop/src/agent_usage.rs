@@ -295,7 +295,19 @@ impl Monitor {
             .as_ref()?
             .changed
     }
-    pub fn reading(&self, id: &str) -> Option<Reading> {
+    pub fn dashboard_reading(&self, id: &str, app: &str) -> Option<Reading> {
+        // Native Codex can report status without inheriting our hooks. Show
+        // the missing data without attaching a previous turn's measurements.
+        if self.provider == USAGE_CODEX && id.is_empty() && app == "codex" {
+            return Some(Reading {
+                packet: (USAGE_CODEX, None, None, None, None, None),
+                received: Age(None),
+                requests: 0,
+            });
+        }
+        self.reading(id)
+    }
+    fn reading(&self, id: &str) -> Option<Reading> {
         if !self.matches(id) {
             return None;
         }

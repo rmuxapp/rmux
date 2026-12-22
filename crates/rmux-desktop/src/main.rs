@@ -691,6 +691,9 @@ struct TerminalView {
     task_run: Option<Arc<agent_tasks::Run>>,
     team_membership: Option<agent_channel::Membership>,
     agent_review: bool,
+    // A new turn resets its timer and history, but the same running agent
+    // can stay mounted in Agent View across many turns.
+    agent_generation: u64,
     agent_started: std::time::Instant,
     agent_elapsed: Option<std::time::Duration>,
     agent_directory: Option<std::path::PathBuf>,
@@ -743,6 +746,20 @@ struct PreparedTerminal {
 }
 struct TabMetadataChanged;
 impl EventEmitter<TabMetadataChanged> for TerminalView {}
+fn agent_focus_continues(
+    previous: &rmux_terminal::program_status::Record,
+    next: &rmux_terminal::program_status::Record,
+) -> bool {
+    if previous.id == next.id && previous.app == next.app {
+        return true;
+    }
+    // Codex reports the same turn natively and via launch-scoped hooks.
+    let codex = |r: &rmux_terminal::program_status::Record| {
+        matches!((r.id.as_str(), r.app.as_str()), ("", "codex") | ("rmux-codex", "Codex"))
+    };
+    codex(previous) && codex(next)
+}
+
 impl TerminalView {
     fn send_shortcut_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
@@ -898,16 +915,16 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> (FocusHandle, Vec<Subscription>) {
         let focus = cx.focus_handle();
-        let blur = cx.on_blur(&focus, window, |view, _, cx| {
-            view.set_input_focus(false, cx);
+        let blur = cx.on_blur(&focus, window, |view, window, cx| {
+            view.set_input_focus(false, window, cx);
         });
         let focus_in = cx.on_focus(&focus, window, |view, window, cx| {
-            view.set_input_focus(window.is_window_active(), cx);
+            view.set_input_focus(window.is_window_active(), window, cx);
         });
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.set_input_focus(
                 window.is_window_active() && view.focus.is_focused(window),
-                cx,
+                window, cx,
             );
             cx.emit(TabMetadataChanged);
         });
@@ -950,7 +967,7 @@ impl TerminalView {
     fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         events::publish("surface.location_invalidated", cx.entity_id(), None, cx);
         self.clear_link_hover(cx);
-        self.set_input_focus(false, cx);
+        self.set_input_focus(false, window, cx);
         self.terminal_menu = None;
         self.terminal_menu_blur = None;
         self.ports = Default::default();
@@ -1065,6 +1082,11 @@ impl TerminalView {
                                 view.attention.status();
                             }
                             if let Some(next) = &status {
+                                if view.program_status.as_ref().is_none_or(|prev| {
+                                    !agent_focus_continues(&prev.record, &next.record)
+                                }) {
+                                    view.agent_generation = revision;
+                                }
                                 if view.program_status.as_ref().is_none_or(|prev| prev.record.id != next.record.id ||
                                     (matches!(prev.record.state, State::Done | State::Error | State::Idle) && next.record.state == State::Working)) {
                                     view.agent_history = agent_history::Session::default();
@@ -1232,6 +1254,7 @@ impl TerminalView {
             task_run: None,
             team_membership: None,
             agent_review: false,
+            agent_generation: 0,
             agent_started: std::time::Instant::now(),
             agent_elapsed: None,
             agent_directory: None,
@@ -1385,7 +1408,7 @@ impl TerminalView {
             cx.notify();
         }
     }
-    fn set_input_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
+    fn set_input_focus(&mut self, focused: bool, window: &Window, cx: &mut Context<Self>) {
         if focused {
             self.compression_task = None;
         }
@@ -1411,7 +1434,12 @@ impl TerminalView {
         // Retain held keys on queue rejection. Focus gain also retries cleanup
         // left over from a rejected focus loss, before reporting focus gained.
         let session = &self.session;
-        if let Err(error) = self.pressed_keys.try_release_all(|releases| session.queue_focus_with_releases(focused, releases)) {
+        let inspecting = focused && window.root::<window_view::WorkspaceWindow>().flatten()
+            .is_some_and(|root| root.read(cx).inspecting_terminal(cx.entity_id()));
+        if let Err(error) = self.pressed_keys.try_release_all(|releases| {
+            if inspecting { session.queue_inspector_focus(releases) }
+            else { session.queue_focus_with_releases(focused, releases) }
+        }) {
             self.error = Some(error.to_string());
         }
         // The writer wakes the existing nonblocking metadata observer after
