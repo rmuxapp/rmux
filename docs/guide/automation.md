@@ -601,8 +601,28 @@ to accept any other teammate. A matching post already in the channel returns
 immediately. One wait per launch is allowed. The default timeout is 30 seconds
 and the accepted range is 1–60 seconds.
 
+For a specific question, use the sequence number returned by `post`.
+For example, if Task 2 asks a question and receives sequence 7, it can
+wait for an explicit reply from Task 3.
+
+```sh
+# Task 2
+"$RMUX_CLI" channel wait 7 --reply-to 7 --from 3 --timeout 60
+
+# Task 3, after reading Post 7
+printf '%s' 'The timeout test passed offline.' | "$RMUX_CLI" channel reply 7
+```
+
+A reply is visible to the whole team. It has its own sequence and a
+`reply_to` field pointing to the original post. Use a cursor at or after
+the original sequence. Ordinary posts, replies to other questions and
+posts from a different task cannot satisfy both filters. Without
+`--from`, a reply from any other teammate qualifies. If the original
+expires, a filtered wait returns `gap` and a new reply is rejected.
+Read the channel again before deciding how to proceed.
+
 The result contains the usual read fields, including **all** posts since the
-cursor. The sender filter controls when the command returns. Check `outcome`
+cursor. The filters control when the command returns. Check `outcome`
 before continuing. Only `message` includes `matched_sequence` and
 `matched_task`. These identify the first qualifying post from another task.
 Find that sequence in `messages` and check whether it answers the question.
@@ -614,7 +634,7 @@ task. Review all returned posts before using that cursor for the next wait.
 | `message` | A teammate matching the filter posted an update. Check the content before acting. |
 | `timeout` | No matching update arrived before the deadline. |
 | `unavailable` | No matching teammate still has channel access. |
-| `gap` | The cursor is outside the retained range. Check for missing context. |
+| `gap` | The cursor or original post is outside the retained range. Check for missing context. |
 
 These outcomes return exit code 0. Losing channel access or making an
 invalid request returns a nonzero exit code. Avoid indefinite retry loops.

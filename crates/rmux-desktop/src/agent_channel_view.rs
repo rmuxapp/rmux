@@ -105,6 +105,12 @@ impl Root {
         }
         if let Some(sequence) = reader.post {
             let next = match key {
+                "o" => room
+                    .snapshot()
+                    .messages
+                    .iter()
+                    .find(|m| m.sequence == sequence)
+                    .and_then(|m| m.reply_to),
                 "left" => sequence.checked_sub(1),
                 "right" => sequence.checked_add(1),
                 _ => return false,
@@ -230,6 +236,15 @@ fn inspect_button(reader: &Reader, sequence: u64, waiter: Option<u64>, cx: &Cx) 
     .ml_auto()
 }
 
+fn preview(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut preview = chars.by_ref().take(140).collect::<String>();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &Cx) -> Div {
     let control = |key: &'static str, label, cap| {
         button(key, label, false, cx, move |r, w, cx| {
@@ -261,9 +276,36 @@ fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &
     body = body.child(
         nav.when(older, |d| d.child(control("left", "Older", "←").ml_auto()))
             .when(newer, |d| {
-                d.child(control("right", "Newer", "→").when(!older, |b| b.ml_auto()))
+                d.child(
+                    control("right", "Newer", "→")
+                        .when(!older, |b| b.ml_auto())
+                        .when(older, |b| b.ml_2()),
+                )
             }),
     );
+    if let Some(parent) = message.reply_to {
+        body = body.child(
+            if let Some(original) = snapshot.messages.iter().find(|m| m.sequence == parent) {
+                panel()
+                    .debug_selector(|| "channel-original".into())
+                    .child(
+                        row()
+                            .child(
+                                title(format!(
+                                    "In reply to Post {parent} · Task #{}",
+                                    original.task
+                                ))
+                                .text_sm(),
+                            )
+                            .child(control("o", "Original", "O").ml_auto()),
+                    )
+                    .child(muted(preview(&original.text)))
+            } else {
+                muted(format!("In reply to Post {parent} · Expired"))
+                    .debug_selector(|| "channel-original-expired".into())
+            },
+        );
+    }
     let mut header = row().child(badge(format!("Task #{}", message.task), color::accent()));
     if !snapshot.members.contains(&message.task) {
         header = header.child(muted("Left channel"));
@@ -287,27 +329,25 @@ fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &
                         .child(message.text.clone()),
                 ),
         )
-        .child(muted(
-            "Check the content before acting. A matching post may be unrelated to the request.",
-        ));
-    if older || newer {
+        .child(muted(if message.reply_to.is_some() {
+            "Check the reply before acting. Everyone in this channel can read it."
+        } else {
+            "Check the content before acting. A matching post may be unrelated to the request."
+        }));
+    let mut nearby = snapshot
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.sequence.abs_diff(sequence) == 1 && Some(m.sequence) != message.reply_to)
+        .peekable();
+    if nearby.peek().is_some() {
         body = body.child(title("Nearby posts").text_base());
-        for adjacent in snapshot
-            .messages
-            .iter()
-            .rev()
-            .filter(|m| m.sequence.abs_diff(sequence) == 1)
-        {
+        for adjacent in nearby {
             let label = if adjacent.sequence < sequence {
                 "Earlier"
             } else {
                 "Later"
             };
-            let mut chars = adjacent.text.chars();
-            let mut preview = chars.by_ref().take(140).collect::<String>();
-            if chars.next().is_some() {
-                preview.push('…');
-            }
             body = body.child(
                 panel()
                     .child(
@@ -318,9 +358,7 @@ fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &
                             .child(muted(format!("{label} · Post {}", adjacent.sequence)))
                             .child(inspect_button(reader, adjacent.sequence, None, cx)),
                     )
-                    .child(muted(
-                        preview.split_whitespace().collect::<Vec<_>>().join(" "),
-                    )),
+                    .child(muted(preview(&adjacent.text))),
             );
         }
     }
@@ -412,9 +450,14 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                 )
             };
             let (label, tint, detail) = match wait {
-                WaitStatus::Waiting(from) => {
-                    ("Waiting", color::warning(), format!("For {}", target(from)))
-                }
+                WaitStatus::Waiting { from, reply_to } => (
+                    "Waiting",
+                    color::warning(),
+                    match reply_to {
+                        Some(post) => format!("Reply to Post {post} from {}", target(from)),
+                        None => format!("For {}", target(from)),
+                    },
+                ),
                 WaitStatus::Matched { task, sequence } => (
                     "Matched",
                     color::success(),
@@ -424,10 +467,13 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                         format!("Post {sequence} from Task #{task} · Expired")
                     },
                 ),
-                WaitStatus::Timeout(from) => (
+                WaitStatus::Timeout { from, reply_to } => (
                     "Timed out",
                     color::warning(),
-                    format!("No post from {}", target(from)),
+                    match reply_to {
+                        Some(post) => format!("No reply to Post {post} from {}", target(from)),
+                        None => format!("No post from {}", target(from)),
+                    },
                 ),
                 WaitStatus::Unavailable(from) => (
                     "Unavailable",
@@ -440,7 +486,7 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                 WaitStatus::Gap => (
                     "Missing context",
                     color::warning(),
-                    "Cursor outside retained posts".into(),
+                    "Cursor or original post outside retained history".into(),
                 ),
                 WaitStatus::Disconnected => (
                     "Disconnected",
@@ -495,7 +541,10 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                 .child(
                     row()
                         .child(badge(format!("Task #{}", m.task), color::accent()).mr_2())
-                        .child(muted(format!("Post {}", m.sequence)))
+                        .child(muted(match m.reply_to {
+                            Some(parent) => format!("Post {} · Reply to Post {parent}", m.sequence),
+                            None => format!("Post {}", m.sequence),
+                        }))
                         .child(
                             inspect_button(reader, m.sequence, None, cx)
                                 .when(Some(m.sequence) == latest, |d| {
@@ -566,10 +615,9 @@ mod ui_tests {
         let room = &members[0].room;
         let post = |i: usize, text: &str| members[i].test_request(json!({"post":text}));
         post(0, "Can you check whether the checkout retry is safe?");
-        post(
-            1,
-            "The retry keeps the same payment ID. Both duplicate request tests passed. I’m checking the timeout path next.",
-        );
+        members[1].test_request(json!({"reply":{"reply_to":1,"text":
+            "The retry keeps the same payment ID. Both duplicate request tests passed. I’m checking the timeout path next."
+        }}));
         post(
             2,
             "Updated the checkout copy and verified the narrow layout.",
@@ -591,6 +639,7 @@ mod ui_tests {
         cx.simulate_click(matched.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("channel-inspected-post").is_some());
+        assert!(cx.debug_bounds("channel-original").is_some());
         let selected = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {
                 root.read(cx)
@@ -606,6 +655,8 @@ mod ui_tests {
             })
         };
         for (key, expected) in [
+            ("o", Some(1)),
+            ("right", Some(2)),
             ("escape", None),
             ("enter", Some(2)),
             ("right", Some(3)),
@@ -621,9 +672,26 @@ mod ui_tests {
         assert_eq!(selected(cx), Some(2));
         cx.simulate_keystrokes("delete x");
         assert!(cx.pending_prompt().is_none());
-        for _ in 0..62 {
+        for _ in 0..61 {
             post(0, "Later");
         }
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("channel-original-expired").is_some());
+        // The frame cache can retain old debug bounds. Check the actual
+        // source for the preview, including the retained reply.
+        let snapshot = room.snapshot();
+        assert_eq!(snapshot.messages.last().unwrap().sequence, 2);
+        assert_eq!(snapshot.messages.last().unwrap().reply_to, Some(1));
+        assert!(
+            snapshot
+                .messages
+                .iter()
+                .all(|m| !m.text.contains("Can you check"))
+        );
+        cx.simulate_keystrokes("o");
+        assert_eq!(selected(cx), Some(2));
+        post(0, "Later");
         cx.update(|w, _| w.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("channel-expired").is_some());

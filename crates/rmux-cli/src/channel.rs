@@ -9,45 +9,82 @@ pub fn run(_: &[OsString]) -> Result<i32, String> {
 fn operation(args: &[OsString], input: impl std::io::Read) -> Result<serde_json::Value, String> {
     use serde_json::json;
     use std::io::Read;
+    let number = |v: &OsString| v.to_str().and_then(|s| s.parse::<u64>().ok());
+    let post_id = |v: &OsString| {
+        number(v)
+            .filter(|n| *n > 0)
+            .ok_or("Expected a positive post number.")
+    };
+    let message = || -> Result<String, String> {
+        let mut text = String::new();
+        input
+            .take(rmux_protocol::TEAM_MESSAGE_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| "Expected UTF-8 text on stdin.")?;
+        if !rmux_protocol::valid_team_message(&text) {
+            return Err("Provide nonempty plain text up to 2048 bytes on stdin.".into());
+        }
+        Ok(text)
+    };
     match args {
-        [cmd] if cmd == "post" => {
-            let mut text = String::new();
-            input
-                .take(rmux_protocol::TEAM_MESSAGE_BYTES as u64 + 1)
-                .read_to_string(&mut text)
-                .map_err(|_| "Expected UTF-8 text on stdin.")?;
-            if !rmux_protocol::valid_team_message(&text) {
-                return Err("Provide nonempty plain text up to 2048 bytes on stdin.".into());
-            }
-            Ok(json!({"post":text}))
+        [cmd] if cmd == "post" => Ok(json!({"post":message()?})),
+        [cmd, post] if cmd == "reply" => {
+            let sequence = post_id(post)?;
+            Ok(json!({"reply":{"reply_to":sequence,"text":message()?}}))
         }
         [cmd] if cmd == "read" => Ok(json!({"read":0})),
         [cmd, cursor] if cmd == "read" => {
-            let after = cursor
-                .to_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .ok_or("Expected a numeric cursor.")?;
+            let after = number(cursor).ok_or("Expected a numeric cursor.")?;
             Ok(json!({"read":after}))
         }
-        [cmd, cursor, flags @ ..] if cmd=="wait" => {
-            let number=|v:&OsString| v.to_str().and_then(|s|s.parse::<u64>().ok());
-            let after=number(cursor).ok_or("Expected a numeric cursor.")?;
-            let mut seconds=None;
-            let mut from=None;
+        [cmd, cursor, flags @ ..] if cmd == "wait" => {
+            let after = number(cursor).ok_or("Expected a numeric cursor.")?;
+            let mut seconds = None;
+            let mut from = None;
+            let mut reply_to = None;
             for pair in flags.chunks(2) {
                 match pair {
-                    [name,v] if name=="--from" && from.is_none() => {
-                        from=Some(number(v).filter(|n|*n>0).ok_or("Expected a positive task ID.")?);
+                    [name, v] if name == "--reply-to" && reply_to.is_none() => {
+                        let post = post_id(v)?;
+                        if post > after {
+                            return Err("The cursor must include the original post.".into());
+                        }
+                        reply_to = Some(post);
                     }
-                    [name,v] if name=="--timeout" && seconds.is_none() => {
-                        seconds=Some(number(v).filter(|n|(1..=rmux_protocol::TEAM_WAIT_SECONDS).contains(n)).ok_or("Timeout must be 1 to 60 seconds.")?);
+                    [name, v] if name == "--from" && from.is_none() => {
+                        from = Some(
+                            number(v)
+                                .filter(|n| *n > 0)
+                                .ok_or("Expected a positive task ID.")?,
+                        );
                     }
-                    _=>return Err("Expected --from TASK or --timeout SECONDS once each.".into()),
+                    [name, v] if name == "--timeout" && seconds.is_none() => {
+                        seconds = Some(
+                            number(v)
+                                .filter(|n| (1..=rmux_protocol::TEAM_WAIT_SECONDS).contains(n))
+                                .ok_or("Timeout must be 1 to 60 seconds.")?,
+                        );
+                    }
+                    _ => {
+                        return Err(
+                            "Expected --from TASK, --reply-to POST or --timeout SECONDS once each."
+                                .into(),
+                        );
+                    }
                 }
             }
-            Ok(json!({"wait":{"after":after,"from":from,"seconds":seconds.unwrap_or(30)}}))
+            let mut wait = json!({"after":after,"from":from,"seconds":seconds.unwrap_or(30)});
+            if let Some(post) = reply_to {
+                wait["reply_to"] = json!(post);
+            }
+            Ok(json!({"wait":wait}))
         }
-        _ => Err("Usage: rmuxctl channel read [CURSOR] | channel post < message.txt | channel wait CURSOR [--from TASK] [--timeout SECONDS]".into()),
+        _ => Err(concat!(
+            "Usage: rmuxctl channel read [CURSOR] | channel post < message.txt | ",
+            "channel reply POST < message.txt | ",
+            "channel wait CURSOR [--reply-to POST] [--from TASK] [--timeout SECONDS]"
+        )
+        .into()),
     }
 }
 
@@ -141,7 +178,14 @@ mod tests {
             parse("wait 9 --timeout 60 --from 3").unwrap(),
             serde_json::json!({"wait":{"after":9,"seconds":60,"from":3}})
         );
+        assert_eq!(
+            parse("wait 9 --reply-to 7 --from 3").unwrap(),
+            serde_json::json!({"wait":{"after":9,"seconds":30,"from":3,"reply_to":7}})
+        );
         for invalid in [
+            "wait 3 --reply-to 0",
+            "wait 3 --reply-to 4",
+            "wait 3 --reply-to 2 --reply-to 2",
             "wait",
             "wait -1",
             "wait 1 --timeout 61",
@@ -156,6 +200,13 @@ mod tests {
     }
     #[test]
     fn agent_channel_only_accepts_bounded_literal_stdin() {
+        let reply = |id: &str| operation(&["reply".into(), id.into()], b"ready".as_slice());
+        assert_eq!(
+            reply("7").unwrap(),
+            serde_json::json!({"reply":{"reply_to":7,"text":"ready"}})
+        );
+        assert!(reply("0").is_err());
+        assert!(reply("-1").is_err());
         let post = ["post".into()];
         assert_eq!(
             operation(&post, b"$(false)\n".as_slice()).unwrap()["post"],

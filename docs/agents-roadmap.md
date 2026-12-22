@@ -1188,3 +1188,19 @@ a manual launch with a local PTY and fixture client. Offscreen GPUI
 captures used sample data at 1180 × 800 dark and 740 × 790 light.
 These checks do not establish the state of an external provider after
 rmux exits or guarantee that a provider process exited with its terminal.
+
+### Phase 2 follow-up — replies to specific channel posts
+
+Team members can use `channel reply POST` and filter a wait with
+`--reply-to POST` and an optional sender. The reader previews the original
+and opens it with O. Only its sequence number is stored with a reply.
+Once the original leaves the shared 64-post buffer, filtered waits report
+a gap and the channel rejects new replies to that post.
+
+Two CLI and twelve desktop checks passed on macOS. Real rmuxctl processes
+used a local team socket to wait through an unrelated post and receive
+the linked answer. Additional fixtures covered wrong senders, different
+questions, spoofed attribution, access loss, expiry and keyboard navigation.
+Offscreen GPUI renders at 1160 × 840 dark and 740 × 790 light show sample
+messages. Live provider use of the commands remains unverified. Replying
+cannot wake an idle provider or type into its terminal.

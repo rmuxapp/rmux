@@ -5,7 +5,8 @@ use std::io::Read;
 
 pub const HELP: &str = "Commands (JSON output except default pipe-pane; explicit opaque IDs required):
   channel read [CURSOR] | channel post < message.txt
-  channel wait CURSOR [--from TASK] [--timeout SECONDS]
+  channel reply POST < message.txt
+  channel wait CURSOR [--reply-to POST] [--from TASK] [--timeout SECONDS]
   set-buffer [--name NAME] [TEXT|-] | list-buffers
   rename-buffer [--name NAME] NEW_NAME
   paste-buffer --surface ID [--name NAME] [--bracketed]

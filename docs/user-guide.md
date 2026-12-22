@@ -1176,15 +1176,19 @@ confirmation and leave running agents alone.
 
 Agents can [read, post and wait for messages](guide/automation.md#team-channels).
 For example, Task 2 can ask Task 3 to check a timeout and wait up to a minute
-for its next post. A matching post returns control to the waiting agent
-without sending keystrokes. An idle agent must start another turn to read updates.
+for an explicit reply to that question. Task 3 can post other updates
+without ending the wait. Replies stay visible to everyone in the channel.
+A matching reply returns control to the waiting agent without sending
+keystrokes. An idle agent must start another turn to read updates.
 
 **Latest wait per member** shows who is waiting for whom and how each
 member’s last wait ended. **Matched** identifies the post and sender.
 Select a member with **↑↓** and press **Enter** or click **View match**.
 The reader shows the exact post, which members matched it in their latest
-waits and the neighboring posts. Check whether the message answers the
-question before acting. **M** opens the latest post. Use **←→** for older
+waits and the neighboring posts. Replies preview the original post.
+Press **O** to read it in full while it is still available. Once it expires,
+only its post number remains. Check the answer before acting.
+**M** opens the latest post. Use **←→** for older
 and newer posts, **Page Up/Down** to scroll, **Home/End** to jump to the
 top or bottom and **Esc** to return to the channel.
 
