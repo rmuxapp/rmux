@@ -747,3 +747,26 @@ a lease after Git checkout to simulate interruption and checked that late
 reports leave retries and reviewed tasks alone. Offscreen GPUI rendered
 synthetic failures at 1280 × 880 dark and 760 × 820 light. Actual process
 crashes, overnight sleep and live provider timing remain unverified.
+
+### Phase 5 follow-up — recovery across process death
+
+Tasks, run history and the Scheduled Inbox now flag **Check result**
+when a scheduled step may have started but its run lock is free on the
+assigned host. This observation is local and transient. Reading the Inbox
+doesn't change a task or initiate a retry. Setup recovery also checks host
+ownership before changing a task.
+
+Two macOS tests killed a disposable test process with SIGKILL and started
+a fresh process against the same board. Both verified that a concurrent
+refresh left the live owner alone and a stale claim could not replay the
+occurrence. Interruption after binding a real Git worktree during setup
+preserved that worktree and recovered to Failed. Interruption after a
+local fixture client wrote its marker kept the task open and blocked the
+next occurrence as an overlap. The clock was supplied by the test.
+These checks cover the scheduler process boundary. A crash of the full
+desktop UI, machine sleep and live provider behavior remain unverified.
+
+43 focused tests passed and the desktop development build succeeded.
+Offscreen GPUI renders used synthetic tasks in dark and light themes.
+The narrow Scheduled Inbox now places the status after the task name
+so longer labels have room.

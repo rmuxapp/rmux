@@ -190,6 +190,9 @@ pub struct Board {
     version: u8,
     next: u64,
     pub items: Vec<Item>,
+    // Local ownership is a point-in-time observation, never durable task state.
+    #[serde(skip)]
+    unconfirmed: Vec<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflows: Vec<workflows::Workflow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -201,6 +204,7 @@ impl Default for Board {
             version: 1,
             next: 1,
             items: vec![],
+            unconfirmed: vec![],
             workflows: vec![],
             schedules: vec![],
         }
@@ -210,6 +214,26 @@ impl Board {
     pub fn get(&self, id: u64) -> Option<&Item> {
         self.items.iter().find(|x| x.id == id)
     }
+    pub fn needs_result_check(&self, item: &Item) -> bool {
+        item.phase == Phase::Running && self.unconfirmed.contains(&item.id)
+    }
+
+    pub fn check_ownership(mut self, path: &Path) -> Self {
+        self.unconfirmed = self
+            .items
+            .iter()
+            .filter(|item| {
+                item.phase == Phase::Running
+                    && !item.setup_pending
+                    && item.schedule.is_some()
+                    && self.host_allows(item)
+                    && run_lock(path, item.id).is_ok()
+            })
+            .map(|item| item.id)
+            .collect();
+        self
+    }
+
     pub fn scheduled_decision(&self, item: &Item) -> bool {
         item.schedule.is_some()
             && (matches!(item.phase, Phase::Failed | Phase::Review) || self.ready(item))
@@ -528,6 +552,10 @@ pub fn claim_team(path: &Path, members: Vec<(Item, Spec)>) -> Result<Vec<Run>> {
 /// A process lock is the proof of ownership, not terminal visibility. Never
 /// infer failure for an attempt which could have reached the provider.
 pub fn refresh(path: &Path) -> Result<Board> {
+    Ok(recover_setup(path)?.check_ownership(path))
+}
+
+fn recover_setup(path: &Path) -> Result<Board> {
     let board = load(path)?;
     let preparing = |item: &Item| item.phase == Phase::Running && item.setup_pending;
     if !board.items.iter().any(preparing) {
@@ -536,11 +564,14 @@ pub fn refresh(path: &Path) -> Result<Board> {
     let _lock = board_lock(path).context("Board is busy. Refresh again.")?;
     let mut board = load(path)?;
     let mut guards = Vec::new();
-    for item in &mut board.items {
+    for index in 0..board.items.len() {
+        let item = &board.items[index];
         if preparing(item)
+            && board.host_allows(item)
             && let Ok(guard) = run_lock(path, item.id)
         {
             guards.push(guard);
+            let item = &mut board.items[index];
             item.phase = Phase::Failed;
             item.revision = item
                 .revision

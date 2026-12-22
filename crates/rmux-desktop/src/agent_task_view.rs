@@ -154,7 +154,7 @@ impl Root {
         let file = path.clone();
         let job = cx.background_executor().spawn(async move {
             match change {
-                Some(change) => tasks::change(&file, change),
+                Some(change) => tasks::change(&file, change).map(|b| b.check_ownership(&file)),
                 None => tasks::refresh(&file),
             }
         });
@@ -487,12 +487,19 @@ fn phase_label(board: &Board, x: &Item) -> (&'static str, Rgba) {
         Queued => ("Ready", color::accent()),
         Running if x.setup_pending => ("Preparing", color::accent()),
         Failed if x.setup_pending => ("Setup failed", color::warning()),
+        Running if board.needs_result_check(x) => ("Check result", color::warning()),
         Running => ("Dispatched", color::accent()),
         Review => ("Review", color::warning()),
         Done => ("Done", color::success()),
         Failed => ("Failed", color::warning()),
         Cancelled => ("Cancelled", color::muted()),
     }
+}
+fn result_notice() -> Div {
+    scheduled_notice(
+        "Agent result unknown",
+        "rmux lost track of this run. Check the agent and worktree before sending it to review or marking it failed. It won’t retry automatically.",
+    )
 }
 fn task_preview(text: &str) -> String {
     use unicode_width::UnicodeWidthStr;
@@ -638,6 +645,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             item.attempts
         ))).when(item.schedule.is_some(), |d| d.child(muted("Scheduled"))))
         .child(title(spec.workspace.clone()))
+        .when(s.board.needs_result_check(item), |d| d.child(result_notice()))
         .when_some(item.stop_reason(), |d, reason| {
             d.child(scheduled_stop_notice(reason, item.phase != Failed))
         })

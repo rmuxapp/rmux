@@ -393,6 +393,9 @@ fn scheduled_stop_notice(reason: agent_tasks::ScheduledStop, previous: bool) -> 
     } else {
         reason.label().to_string()
     };
+    scheduled_notice(label, reason.detail())
+}
+fn scheduled_notice(label: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
     div()
         .debug_selector(|| "scheduled-stop".into())
         .flex()
@@ -402,7 +405,7 @@ fn scheduled_stop_notice(reason: agent_tasks::ScheduledStop, previous: bool) -> 
         .border_l_2()
         .border_color(color::warning())
         .child(title(label).text_sm().text_color(color::warning()))
-        .child(muted(reason.detail()))
+        .child(muted(detail))
 }
 fn panel() -> Div {
     div()

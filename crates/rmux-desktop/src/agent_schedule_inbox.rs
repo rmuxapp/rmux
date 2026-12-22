@@ -34,12 +34,12 @@ impl Queue {
         }
     }
     fn read(file: &Path) -> Result<Vec<Entry>> {
-        let board = tasks::load(file)?;
+        let board = tasks::load(file)?.check_ownership(file);
         let mut entries = board
             .items
             .iter()
             .rev()
-            .filter(|item| board.scheduled_decision(item))
+            .filter(|item| board.scheduled_decision(item) || board.needs_result_check(item))
             .map(|item| Entry {
                 id: item.id,
                 attempt: item.attempt_id,
@@ -50,7 +50,7 @@ impl Queue {
             })
             .collect::<Vec<_>>();
         entries.sort_by_key(|e| match e.phase {
-            Phase::Failed => 0,
+            Phase::Failed | Phase::Running => 0,
             Phase::Review => 1,
             _ => 2,
         });
@@ -156,6 +156,11 @@ impl Root {
 
 fn status(e: &Entry) -> (&'static str, Rgba, &'static str) {
     match e.phase {
+        Phase::Running => (
+            "Check result",
+            color::warning(),
+            "rmux lost track of this run. Check the agent and worktree in Tasks before deciding what to do. It won’t retry automatically.",
+        ),
         Phase::Failed => (
             "Failed",
             color::danger(),
@@ -244,7 +249,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .when(!narrow, |d| d.flex_col().items_start().p_3())
             .when(narrow, |d| d.px_3().py_2())
             .gap_2()
-            .child(badge(label, tint).when(narrow, |d| d.w(px(75.))))
+            .when(!narrow, |d| d.child(badge(label, tint)))
             .child(
                 title(name(e))
                     .text_base()
@@ -252,7 +257,8 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     .min_w_0()
                     .when(!narrow, |d| d.w_full())
                     .when(narrow, |d| d.flex_1()),
-            ),
+            )
+            .when(narrow, |d| d.child(badge(label, tint))),
         );
     }
     let (label, tint, note) = status(entry);
@@ -320,7 +326,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
 
 #[cfg(all(test, unix, feature = "ui-tests"))]
 mod tests {
-    use super::{Page, Phase, Preferences, tasks};
+    use super::{Page, Phase, Preferences, Queue, status, tasks};
     use crate::{
         preferences::AppearanceBaseline,
         window_view::agent_ui_tests::{setup, workspace},
@@ -483,5 +489,17 @@ mod tests {
         cx.run_until_parked();
         h.update(cx, |r, _, cx| assert_eq!(r.tool().scheduled.count(cx), 0))
             .unwrap();
+
+        let item = tasks::load(&path).unwrap().get(6).unwrap().clone();
+        let run = Run::start(&path, item.clone(), item.spec).unwrap();
+        assert!(Queue::read(&path).unwrap().iter().all(|e| e.id != 6));
+        drop(run);
+        let entries = Queue::read(&path).unwrap();
+        assert_eq!(entries[0].id, 6);
+        assert_eq!(status(&entries[0]).0, "Check result");
+        assert_eq!(
+            tasks::load(&path).unwrap().get(6).unwrap().phase,
+            Phase::Running
+        );
     }
 }

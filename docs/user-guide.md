@@ -756,9 +756,10 @@ require a manual launch.
 | State | What to do |
 | --- | --- |
 | Ready | Press **Enter** to review the prompt and folder. **Launch task** saves any edits and starts the agent. |
-| Preparing | rmux has reserved the team assignment. Wait for worktree setup, or refresh with **R** after an interruption. |
+| Preparing | rmux has reserved a team assignment or scheduled step. Wait for worktree setup, or refresh with **R** after an interruption. |
 | Setup failed | The agent did not start. Inspect any retained worktree before using **Requeue**. |
 | Dispatched | Check the terminal. A completion report sends work to Review. If no report arrives, use **Send to review** or **Mark failed** manually. |
+| Check result | rmux can no longer confirm who is running this scheduled step. Check the agent and worktree before using **Send to review** or **Mark failed**. |
 | Review | Check the work and confirm **Approve** to mark it Done. Use **M** to mark it failed if it needs another attempt. |
 | Failed or Cancelled | Close the old terminal before using **Requeue**. For isolated retries, check the new branch suggestion in **Review launch**. The previous worktree stays on disk. |
 | Done | Dependent tasks can proceed once their other prerequisites are satisfied. |
@@ -887,8 +888,13 @@ until the new attempt starts.
 If rmux quits during automatic worktree setup, open or refresh Tasks.
 rmux can mark the interrupted attempt failed once its process lease is
 free and setup is known to have stopped before launch. Inspect any
-partial worktree before requeuing. If the agent could already have
-started, check the terminal and files before changing the task status.
+partial worktree before requeuing.
+
+If the agent could already have started and rmux no longer holds the
+run lock on this host, Tasks, run history and the Scheduled Inbox show
+**Check result**. Press **R** to check again. The agent may still be
+working. The task stays open and blocks overlapping runs until you
+resolve it or a result arrives. rmux never retries that attempt automatically.
 
 From either run history or a task, **J** jumps to the live terminal for
 that attempt. After the terminal closes, **G** opens its recorded Git

@@ -1808,6 +1808,161 @@ exec /bin/cat
         assert!(failed.checkout.is_some());
     }
 
+    const CRASH_BOARD: &str = "RMUX_TEST_CRASH_BOARD";
+
+    // The pipe also closes if the parent test fails, so the helper cannot hang.
+    fn await_interrupt(path: &Path) -> Result<()> {
+        fs::write(path.with_extension("ready"), [])?;
+        std::io::stdin().read_line(&mut String::new())?;
+        anyhow::bail!("Test parent exited before interruption")
+    }
+
+    fn interrupt_setup(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
+        let runtime = fake(spec, tree)?;
+        if tree.path.is_dir() {
+            await_interrupt(&PathBuf::from(std::env::var_os(CRASH_BOARD).unwrap()))?;
+        }
+        Ok(runtime)
+    }
+
+    fn crash_worker(cx: &mut gpui::TestAppContext, path: &Path, dispatched: bool) -> Result<()> {
+        let schedule: Schedule =
+            serde_json::from_slice(&fs::read(path.with_extension("original"))?)?;
+        let at = schedule.next.unwrap();
+        if std::env::var_os("RMUX_TEST_CRASH_RESTART").is_some() {
+            let board = tasks::refresh(path)?;
+            let item = &board.items[1];
+            assert_eq!(board.needs_result_check(item), dispatched);
+            assert_eq!(
+                item.phase,
+                if dispatched {
+                    Phase::Running
+                } else {
+                    Phase::Failed
+                }
+            );
+            let root = &item.checkout.as_ref().unwrap().root;
+            assert!(root.is_dir());
+            let received = root.join("received");
+            assert_eq!(received.exists(), dispatched);
+            scheduler::ensure_queued(path, at + 1, || true)?;
+            assert!(
+                scheduler::claim_next(path, &schedule, 0, "rmux/replay", None, &[], at + 1, || {
+                    true
+                })
+                .is_err()
+            );
+            let reread = tasks::load(path)?;
+            assert_eq!(reread.items, board.items);
+            assert_eq!(reread.schedules[0].history.len(), 1);
+            assert!(!reread.needs_result_check(item));
+            if dispatched {
+                scheduler::ensure_queued(path, reread.schedules[0].next.unwrap(), || true)?;
+                let later = tasks::refresh(path)?;
+                assert_eq!(later.items, board.items);
+                assert!(
+                    later.schedules[0]
+                        .history
+                        .iter()
+                        .any(|e| e.outcome == scheduler::Outcome::Overlap)
+                );
+                assert_eq!(fs::read_to_string(received)?, "started\n");
+            }
+            fs::write(path.with_extension("recovered"), [])?;
+            return Ok(());
+        }
+        let review = Review::build(schedule, fake)?;
+        let settings = LaunchSettings {
+            scroll: 4096,
+            colors: [None; 3],
+            palette: None,
+        };
+        let _launch = review.launch(
+            path,
+            "test-model",
+            settings,
+            if dispatched { fake } else { interrupt_setup },
+            &AtomicBool::new(true),
+            cx.background_executor.clone(),
+            || at,
+        )?;
+        assert!(dispatched);
+        let received = review.tree.path.join("received");
+        for _ in 0..500 {
+            if fs::read_to_string(&received).is_ok_and(|s| s == "started\n") {
+                return await_interrupt(path);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        anyhow::bail!("Fixture client never started")
+    }
+
+    fn crash_recovery(cx: &mut gpui::TestAppContext, name: &str, dispatched: bool) -> Result<()> {
+        use std::{
+            os::unix::process::ExitStatusExt,
+            process::{Command, Stdio},
+        };
+        if let Some(path) = std::env::var_os(CRASH_BOARD) {
+            return crash_worker(cx, &PathBuf::from(path), dispatched);
+        }
+        let (dir, path, schedule) = fixture(cx)?;
+        fs::write(
+            dir.path().join("client"),
+            "#!/bin/sh\necho started >> received\n",
+        )?;
+        fs::write(
+            path.with_extension("original"),
+            serde_json::to_vec(&schedule)?,
+        )?;
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args([name, "--test-threads=1", "--nocapture"])
+            .env(CRASH_BOARD, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let marker = path.with_extension("ready");
+        for _ in 0..1000 {
+            if marker.exists() || child.try_wait()?.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !marker.exists() {
+            let _ = child.kill();
+            anyhow::bail!(
+                "Worker did not reach interruption point: {:?}",
+                child.wait_with_output()?
+            );
+        }
+        let live = tasks::refresh(&path)?;
+        assert_eq!(live.items.len(), 2);
+        let item = &live.items[1];
+        assert!(item.checkout.is_some());
+        assert_eq!(item.phase, Phase::Running);
+        assert_eq!(item.setup_pending, !dispatched);
+        assert!(!live.needs_result_check(item));
+        child.kill()?;
+        assert_eq!(child.wait()?.signal(), Some(libc::SIGKILL));
+        let restart = command.env("RMUX_TEST_CRASH_RESTART", "1").output()?;
+        assert!(
+            restart.status.success() && path.with_extension("recovered").exists(),
+            "{restart:?}"
+        );
+        Ok(())
+    }
+
+    #[gpui::test]
+    fn agent_schedule_crash_during_setup(cx: &mut gpui::TestAppContext) {
+        crash_recovery(cx, "agent_schedule_crash_during_setup", false).unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_schedule_crash_after_dispatch(cx: &mut gpui::TestAppContext) {
+        crash_recovery(cx, "agent_schedule_crash_after_dispatch", true).unwrap();
+    }
+
     #[gpui::test]
     fn agent_schedule_interrupted_setup_is_recoverable(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = fixture(cx).unwrap();
