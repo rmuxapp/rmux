@@ -1430,3 +1430,21 @@ the absence of an index prompt for a staged fixture. Offscreen GPUI
 renders at 1280 × 880 dark and 740 × 850 light showed the jump to line
 159 of 192. The fixture's staged bytes were unchanged. This check covers
 specific controls and clipping, not all visually similar Unicode text.
+
+### Phase 5 follow-up — recovery after releasing a host
+
+When an assignment ends, Tasks can reconcile interrupted setup once its
+run lock is free. A potentially dispatched attempt stays open for manual
+verification. Tasks, Run history and the Scheduled Inbox explain why the
+old step cannot restart. A foreign or unavailable machine ID alone does
+not permit recovery of an active assignment.
+
+67 focused tests and the macOS development build passed. Two subprocess
+tests released a pinned schedule while a worker held the run lock, killed
+that worker during setup or after dispatch, then checked the persisted
+board from a fresh process. The fixture provider recorded zero and one
+starts respectively. Temporary boards also covered deletion, stale retry
+requests and simulated foreign and unavailable system IDs. Offscreen
+1220 × 830 dark and 740 × 850 light renders showed the setup failure.
+This was one Mac with local locks and a stand-in provider. Shared storage
+across separate computers and live providers remain unverified.

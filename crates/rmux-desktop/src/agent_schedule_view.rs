@@ -410,7 +410,7 @@ impl Root {
             Op::Host(s) if s.owner.pinned() => (
                 "Release host",
                 &s.flow.name,
-                "Pause scheduling and revoke this assignment. Unclaimed steps and retries from this assignment will stay locked, even after reassignment. The missed run option will clear. Already claimed work can continue.",
+                "Pause scheduling and revoke this assignment. Unclaimed steps and retries from this assignment will stay locked, even after reassignment. The missed run option will clear. Agents already started can continue. Steps still preparing cannot start.",
             ),
             Op::Host(s) => (
                 "Assign this computer",

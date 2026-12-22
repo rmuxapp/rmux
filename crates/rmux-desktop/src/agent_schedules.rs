@@ -1121,6 +1121,41 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn agent_schedule_recover_only_retired_or_owned_setup() -> Result<()> {
+        let _reset = SimulatedHost;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        computer(Some(1));
+        owner_op(&path, &seed(&path)?.schedules[0])?;
+        assert!(tick(&path, AT, || true)?);
+        let board = load(&path)?;
+        let item = board.get(3).unwrap().clone();
+        let run = super::super::Run::start(&path, item.clone(), item.spec)?;
+        let preparing = run.item.clone();
+        drop(run);
+        for other in [Some(2), None] {
+            computer(other);
+            let foreign = super::super::refresh(&path)?;
+            assert_eq!(foreign.get(3), Some(&preparing));
+            assert!(!foreign.assignment_retired(&preparing));
+            assert!(!foreign.host_allows(&preparing));
+        }
+        computer(Some(2));
+        change(
+            &path,
+            Change::Schedule(Box::new(Operation::Remove(board.schedules[0].clone()))),
+        )?;
+        let recovered = super::super::refresh(&path)?;
+        let failed = recovered.get(3).unwrap();
+        assert!(recovered.assignment_retired(failed));
+        assert!(!recovered.host_allows(failed));
+        assert_eq!(failed.phase, Phase::Failed);
+        assert!(failed.setup_pending);
+        assert!(change(&path, Change::Edit(failed.clone(), Action::Retry)).is_err());
+        assert_eq!(super::super::refresh(&path)?.items, recovered.items);
+        Ok(())
+    }
+    #[test]
     fn agent_schedule_offline_owner_and_catch_up() -> Result<()> {
         let _reset = SimulatedHost;
         let dir = tempfile::tempdir()?;

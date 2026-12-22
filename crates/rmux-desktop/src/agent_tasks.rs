@@ -256,7 +256,7 @@ impl Board {
             .filter(|item| {
                 item.phase == Phase::Running
                     && !item.setup_pending
-                    && self.host_allows(item)
+                    && (self.host_allows(item) || self.assignment_retired(item))
                     && run_lock(path, item.id).is_ok()
             })
             .map(|item| item.id)
@@ -602,7 +602,7 @@ fn recover_setup(path: &Path) -> Result<Board> {
     for index in 0..board.items.len() {
         let item = &board.items[index];
         if preparing(item)
-            && board.host_allows(item)
+            && (board.host_allows(item) || board.assignment_retired(item))
             && let Ok(guard) = run_lock(path, item.id)
         {
             guards.push(guard);

@@ -352,19 +352,31 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
         } else {
             format!("{provider} · Task #{} · Attempt {}", item.id, item.attempts)
         };
+        let retired = board.assignment_retired(item);
         detail = detail
             .child(row().child(badge(phase, tint).mr_2()).child(muted(info)))
             .child(title(item.spec.workspace.clone()))
-            .when(board.needs_result_check(item), |d| d.child(result_notice()))
-            .when_some(item.stop_reason(), |d, reason| {
-                d.child(scheduled_stop_notice(reason, item.phase != Phase::Failed))
-            });
+            .when(retired && item.phase != Phase::Done, |d| {
+                d.child(retired_host_notice(
+                    item.phase,
+                    item.setup_pending,
+                    board.needs_result_check(item),
+                ))
+            })
+            .when(!retired && board.needs_result_check(item), |d| {
+                d.child(result_notice())
+            })
+            .when_some(
+                item.stop_reason()
+                    .filter(|_| !retired || !item.setup_pending),
+                |d, reason| d.child(scheduled_stop_notice(reason, item.phase != Phase::Failed)),
+            );
         let retry = can_requeue(board, item);
         if retry {
             detail = detail.child(muted(
                 "Requeue keeps finished work. Launch this step separately from Tasks.",
             ));
-        } else if matches!(item.phase, Phase::Failed | Phase::Cancelled) {
+        } else if !retired && matches!(item.phase, Phase::Failed | Phase::Cancelled) {
             detail = detail.child(
                 muted("Requeue requires the original schedule host assignment.")
                     .text_color(color::warning()),

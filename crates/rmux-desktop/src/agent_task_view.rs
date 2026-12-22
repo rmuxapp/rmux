@@ -840,6 +840,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     }
     let spec = &item.spec;
     let (label, tint) = phase(item);
+    let retired = s.board.assignment_retired(item);
     let mut detail = panel()
         .flex_1()
         .when_some(s.trail.last().filter(|_| s.dependency.is_none()), |d, id| {
@@ -860,7 +861,10 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             item.attempts
         ))).when(item.schedule.is_some(), |d| d.child(muted("Scheduled"))))
         .child(title(spec.workspace.clone()))
-        .when(s.board.needs_result_check(item), |d| d.child(result_notice()))
+        .when(retired && item.phase != Done, |d| d.child(
+            retired_host_notice(item.phase, item.setup_pending, s.board.needs_result_check(item))
+        ))
+        .when(s.board.needs_result_check(item) && !retired, |d| d.child(result_notice()))
         .when(item.setup_pending && item.phase == Failed && item.schedule.is_none(), |d| {
             let detail = if spec.isolated {
                 "Check for a partial worktree before requeuing. Existing files will be kept."
@@ -869,10 +873,10 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             };
             d.child(scheduled_notice("Agent did not start", detail))
         })
-        .when_some(item.stop_reason(), |d, reason| {
+        .when_some(item.stop_reason().filter(|_| !item.setup_pending || !retired), |d, reason| {
             d.child(scheduled_stop_notice(reason, item.phase != Failed))
         })
-        .when(!s.board.host_allows(item) && matches!(item.phase,Queued|Failed|Cancelled), |d| d.child(
+        .when(!retired && !s.board.host_allows(item) && matches!(item.phase,Queued|Failed|Cancelled), |d| d.child(
             muted("Launch requires the original host assignment. Released steps cannot be reassigned.").text_color(color::warning())
         ))
         .when_some(spec.review_source.as_ref(), |d, source| {

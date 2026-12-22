@@ -2400,7 +2400,20 @@ exec /bin/cat
             assert_eq!(reread.items, board.items);
             assert_eq!(reread.schedules[0].history.len(), 1);
             assert!(!reread.needs_result_check(item));
-            if dispatched {
+            if schedule.owner.pinned() {
+                assert!(reread.assignment_retired(item));
+                assert!(!reread.host_allows(item));
+                assert!(reread.schedules[0].paused);
+                scheduler::ensure_queued(path, reread.schedules[0].next.unwrap(), || true)?;
+                assert_eq!(tasks::refresh(path)?.items, board.items);
+                if dispatched {
+                    assert_eq!(fs::read_to_string(received)?, "started\n");
+                } else {
+                    assert!(
+                        tasks::change(path, Change::Edit(item.clone(), Action::Retry)).is_err()
+                    );
+                }
+            } else if dispatched {
                 scheduler::ensure_queued(path, reread.schedules[0].next.unwrap(), || true)?;
                 let later = tasks::refresh(path)?;
                 assert_eq!(later.items, board.items);
@@ -2441,7 +2454,12 @@ exec /bin/cat
         anyhow::bail!("Fixture client never started")
     }
 
-    fn crash_recovery(cx: &mut gpui::TestAppContext, name: &str, dispatched: bool) -> Result<()> {
+    fn crash_recovery(
+        cx: &mut gpui::TestAppContext,
+        name: &str,
+        dispatched: bool,
+        release: bool,
+    ) -> Result<()> {
         use std::{
             os::unix::process::ExitStatusExt,
             process::{Command, Stdio},
@@ -2450,6 +2468,13 @@ exec /bin/cat
             return crash_worker(cx, &PathBuf::from(path), dispatched);
         }
         let (dir, path, schedule) = fixture(cx)?;
+        let schedule = if release {
+            tasks::change(&path, Change::Schedule(Box::new(Op::Host(schedule))))?
+                .schedules
+                .remove(0)
+        } else {
+            schedule
+        };
         fs::write(
             dir.path().join("client"),
             "#!/bin/sh\necho started >> received\n",
@@ -2487,6 +2512,16 @@ exec /bin/cat
         assert_eq!(item.phase, Phase::Running);
         assert_eq!(item.setup_pending, !dispatched);
         assert!(!live.needs_result_check(item));
+        if release {
+            let released = tasks::change(
+                &path,
+                Change::Schedule(Box::new(Op::Host(live.schedules[0].clone()))),
+            )?;
+            assert!(released.assignment_retired(item));
+            let held = tasks::refresh(&path)?;
+            assert_eq!(&held.items[1], item);
+            assert!(!held.needs_result_check(item));
+        }
         child.kill()?;
         assert_eq!(child.wait()?.signal(), Some(libc::SIGKILL));
         let restart = command.env("RMUX_TEST_CRASH_RESTART", "1").output()?;
@@ -2499,12 +2534,72 @@ exec /bin/cat
 
     #[gpui::test]
     fn agent_schedule_crash_during_setup(cx: &mut gpui::TestAppContext) {
-        crash_recovery(cx, "agent_schedule_crash_during_setup", false).unwrap();
+        crash_recovery(cx, "agent_schedule_crash_during_setup", false, false).unwrap();
     }
 
     #[gpui::test]
     fn agent_schedule_crash_after_dispatch(cx: &mut gpui::TestAppContext) {
-        crash_recovery(cx, "agent_schedule_crash_after_dispatch", true).unwrap();
+        crash_recovery(cx, "agent_schedule_crash_after_dispatch", true, false).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
+    fn agent_schedule_released_setup_crash(cx: &mut gpui::TestAppContext) {
+        crash_recovery(cx, "agent_schedule_released_setup_crash", false, true).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
+    fn agent_schedule_released_dispatch_crash(cx: &mut gpui::TestAppContext) {
+        crash_recovery(cx, "agent_schedule_released_dispatch_crash", true, true).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
+    fn agent_schedule_released_task_recovery(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let pinned = tasks::change(&path, Change::Schedule(Box::new(Op::Host(schedule)))).unwrap();
+        let at = pinned.schedules[0].next.unwrap();
+        scheduler::ensure_queued(&path, at, || true).unwrap();
+        let board = tasks::load(&path).unwrap();
+        let item = board.items[1].clone();
+        let mut run = tasks::Run::start(&path, item.clone(), item.spec).unwrap();
+        let released = tasks::change(
+            &path,
+            Change::Schedule(Box::new(Op::Host(board.schedules[0].clone()))),
+        )
+        .unwrap();
+        assert!(run.finish_setup().is_err());
+        drop(run);
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(1220.), gpui::px(830.)));
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l h");
+        keys(cx, "q");
+        assert!(cx.pending_prompt().is_none());
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        assert!(visual.debug_bounds("scheduled-retired").is_some());
+        keys(cx, "enter");
+        keys(cx, "enter");
+        assert!(cx.pending_prompt().is_none());
+        assert!(visual.debug_bounds("scheduled-retired").is_some());
+        let board = tasks::load(&path).unwrap();
+        let task = &board.items[1];
+        assert_eq!(task.phase, Phase::Failed);
+        assert!(task.setup_pending);
+        assert!(!board.host_allows(task));
+        let removed = tasks::change(
+            &path,
+            Change::Schedule(Box::new(Op::Remove(released.schedules[0].clone()))),
+        )
+        .unwrap();
+        assert!(removed.assignment_retired(task));
+        assert!(!removed.host_allows(task));
+        assert!(tasks::change(&path, Change::Edit(task.clone(), Action::Retry)).is_err());
     }
 
     #[gpui::test]

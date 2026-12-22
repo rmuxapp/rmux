@@ -402,6 +402,20 @@ pub(super) fn counts(changes: git::Changes) -> Div {
                 .child(format!("−{}", changes.removed)),
         )
 }
+fn retired_host_notice(phase: agent_tasks::Phase, setup: bool, unknown: bool) -> Div {
+    use agent_tasks::Phase::*;
+    let detail = match phase {
+        Running if unknown => "Check the original computer and worktree before resolving this task. An agent may still be running. This step cannot restart.",
+        Running if setup => "Launch is blocked. Refresh Tasks after setup stops to check for a partial worktree.",
+        Running => "The original agent can keep working. This step cannot restart.",
+        Failed if setup => "The agent did not start. Check the original computer for a partial worktree. This step cannot be requeued.",
+        Queued => "This step cannot start. Cancel it in Tasks before assigning another computer.",
+        Review => "Review the existing work. Approval cannot start other steps from this assignment.",
+        _ => "Check the original computer for saved changes. This step cannot be requeued.",
+    };
+    scheduled_notice("Host assignment ended", detail)
+        .debug_selector(|| "scheduled-retired".into())
+}
 fn scheduled_stop_notice(reason: agent_tasks::ScheduledStop, previous: bool) -> Div {
     let label = if previous {
         format!("Previous attempt · {}", reason.label())

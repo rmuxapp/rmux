@@ -32,6 +32,8 @@ impl Bookmark {
 struct Entry {
     id: u64,
     attempt: Option<u64>,
+    retired: bool,
+    setup: bool,
     stop: Option<tasks::ScheduledStop>,
     phase: Phase,
     name: String,
@@ -74,6 +76,8 @@ impl Queue {
             .map(|item| Entry {
                 id: item.id,
                 attempt: item.attempt_id,
+                retired: board.assignment_retired(item),
+                setup: item.setup_pending,
                 stop: item.stop_reason(),
                 phase: item.phase,
                 name: item.spec.workspace.clone(),
@@ -330,12 +334,17 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 .child(muted(format!("{provider} · #{}", entry.id))),
         )
         .child(title(name(entry)))
-        .when_some(entry.stop, |d, reason| {
-            d.child(scheduled_stop_notice(reason, entry.phase != Phase::Failed))
+        .when(entry.retired, |d| {
+            d.child(retired_host_notice(entry.phase, entry.setup, true))
         })
-        .when(entry.stop.is_none() || entry.phase != Phase::Failed, |d| {
-            d.child(muted(note))
-        });
+        .when_some(
+            entry.stop.filter(|_| !entry.retired || !entry.setup),
+            |d, reason| d.child(scheduled_stop_notice(reason, entry.phase != Phase::Failed)),
+        )
+        .when(
+            !entry.retired && (entry.stop.is_none() || entry.phase != Phase::Failed),
+            |d| d.child(muted(note)),
+        );
     if q.changed {
         detail = detail.child(
             muted("Selection changed. Check this task before continuing.")
@@ -443,6 +452,11 @@ mod tests {
                 })),
             )
             .unwrap();
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let schedule = tasks::load(&path).unwrap().schedules.remove(2);
+            tasks::change(&path, Change::Schedule(Box::new(Operation::Host(schedule)))).unwrap();
         }
         schedules::ensure_queued(&path, first, || true).unwrap();
         for (id, action) in [(4, Action::Fail), (5, Action::Submit)] {
@@ -595,6 +609,11 @@ mod tests {
         let item = tasks::load(&path).unwrap().get(6).unwrap().clone();
         let mut run = Run::start(&path, item.clone(), item.spec).unwrap();
         drop(run.finish_setup().unwrap());
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let schedule = tasks::load(&path).unwrap().schedules.remove(2);
+            tasks::change(&path, Change::Schedule(Box::new(Operation::Host(schedule)))).unwrap();
+        }
         assert!(Queue::read(&path).unwrap().iter().all(|e| e.id != 6));
         drop(run);
         // Manual tasks can also have an unknown outcome. The Scheduled
@@ -606,6 +625,8 @@ mod tests {
         let entries = Queue::read(&path).unwrap();
         assert!(entries.iter().all(|e| e.id != 1));
         assert_eq!(entries[0].id, 6);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert!(entries[0].retired);
         assert_eq!(status(&entries[0]).0, "Check result");
         assert_eq!(
             tasks::load(&path).unwrap().get(6).unwrap().phase,

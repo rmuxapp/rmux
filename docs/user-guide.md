@@ -1011,9 +1011,10 @@ execution.
 - **P** pauses future scheduling while keeping the host and existing tasks.
 - **O** on an assigned schedule offers **Release host**. This pauses
   scheduling, clears the missed run option and invalidates outstanding
-  approvals. Work that was already claimed can continue. Unclaimed steps
-  from the released assignment remain visible and locked against launch
-  and retry, including after deleting the schedule.
+  approvals. Agents that have already started can continue. Steps still
+  preparing cannot start. Tasks from the released assignment remain
+  visible and locked against launch and retry, even if you later delete
+  the schedule.
 - To change computers, release the old assignment, finish or cancel its
   remaining steps and close their terminals. On the new host, open the
   same board, check the paths, press **O** to assign it, then **P** to
@@ -1061,6 +1062,14 @@ run lock on this host, Tasks, run history and the Scheduled Inbox show
 **Check result**. Press **R** to check again. The agent may still be
 working. The task stays open and blocks overlapping runs until you
 resolve it or a result arrives. rmux never retries that attempt automatically.
+
+If you see **Host assignment ended**, check the original computer for
+partial worktrees or a still-running agent. Open Tasks and press **R**.
+Once the run lock is free, interrupted setup appears as **Setup failed**.
+If the agent might have started, **Check result** stays open for your
+decision. You can resolve the old task but cannot requeue it. A computer
+that simply cannot read its system ID cannot take over another host's
+active assignment.
 
 From either run history or a task, **J** jumps to the live terminal for
 that attempt. After the terminal closes, **G** opens its recorded Git

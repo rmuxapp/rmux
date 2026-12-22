@@ -117,6 +117,16 @@ impl Board {
             None => item.host_epoch.is_none(),
         }
     }
+    // Only a retired epoch can be reconciled away from the assigned host.
+    // A missing machine ID or an active assignment on another computer is
+    // not evidence of retirement. This never authorizes launch or retry.
+    pub fn assignment_retired(&self, item: &super::super::Item) -> bool {
+        item.host_epoch.is_some()
+            && !self.schedules.iter().any(|schedule| {
+                Some(schedule.id) == item.schedule && schedule.owner.epoch() == item.host_epoch
+            })
+    }
+
     pub(super) fn change_owner(&mut self, path: &Path, index: usize) -> Result<()> {
         let s = &self.schedules[index];
         let next = if s.owner.pinned() {
