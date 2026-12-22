@@ -2873,6 +2873,63 @@ exec /bin/cat
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[gpui::test]
+    fn agent_schedule_peer_release_during_setup(cx: &mut gpui::TestAppContext) {
+        fn release(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
+            if tree.path.exists() {
+                let file = spec
+                    .directory
+                    .parent()
+                    .unwrap()
+                    .join("config.agents.tasks.json");
+                let current = tasks::refresh(&file)?;
+                let step = &current.items[1];
+                assert!(step.setup_pending && step.checkout.is_some());
+                let peer = std::process::Command::new(std::env::current_exe()?)
+                    .args([
+                        "agent_schedule_peer_releases_pending_approval",
+                        "--test-threads=1",
+                    ])
+                    .env("RMUX_TEST_RELEASE_PENDING_BOARD", &file)
+                    .output()?;
+                assert!(peer.status.success(), "{peer:?}");
+                let released = tasks::refresh(&file)?;
+                assert!(released.assignment_retired(step));
+                assert_eq!(released.get(step.id), Some(step));
+            }
+            fake(spec, tree)
+        }
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let pinned = tasks::change(&path, Change::Schedule(Box::new(Op::Host(schedule)))).unwrap();
+        let review = Review::build(pinned.schedules[0].clone(), fake).unwrap();
+        let at = review.schedule.next.unwrap();
+        let launch = review.launch(
+            &path,
+            "",
+            LaunchSettings {
+                scroll: 4096,
+                colors: [None; 3],
+                palette: None,
+            },
+            release,
+            &AtomicBool::new(true),
+            cx.background_executor.clone(),
+            || at,
+        );
+        assert!(launch.is_err());
+        let board = tasks::refresh(&path).unwrap();
+        let item = &board.items[1];
+        assert!(board.assignment_retired(item));
+        assert_eq!(item.phase, Phase::Failed);
+        assert!(item.setup_incomplete() && !item.setup_pending);
+        assert!(review.tree.path.is_dir());
+        assert!(!review.tree.path.join("received").exists());
+        assert!(tasks::change(&path, Change::Edit(item.clone(), Action::Retry)).is_err());
+        scheduler::ensure_queued(&path, at + 1, || true).unwrap();
+        assert_eq!(tasks::load(&path).unwrap().items, board.items);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
     fn agent_schedule_released_task_recovery(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = fixture(cx).unwrap();
         let pinned = tasks::change(&path, Change::Schedule(Box::new(Op::Host(schedule)))).unwrap();

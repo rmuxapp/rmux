@@ -143,7 +143,16 @@ impl Panel {
                         ("Esc", "Schedules"),
                     ];
                 };
-                if runs::can_requeue(board, item) {
+                if held_by_terminal(item, cx) || board.attempt_locked(item) {
+                    return &[
+                        ("←→", "Run"),
+                        ("↑↓", "Step"),
+                        ("R", "Refresh"),
+                        ("Enter", "Task"),
+                        ("Esc", "Schedules"),
+                    ];
+                }
+                if runs::can_requeue(board, item, cx) {
                     return &[
                         ("←→", "Run"),
                         ("↑↓", "Step"),
@@ -356,6 +365,7 @@ impl Root {
             if key == "b" {
                 if let Some(i) = board.items.iter().position(|item| {
                     matches!(item.phase, Phase::Done | Phase::Cancelled | Phase::Failed)
+                        && !board.attempt_locked(item)
                         && tasks::live_terminal(item, cx).is_none()
                         && !board
                             .items

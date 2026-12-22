@@ -1132,6 +1132,13 @@ must still allow retries. This keeps completed steps intact and starts
 nothing. Press **Enter** to open the task, then review the new launch
 and branch in Tasks. Dependent steps wait for approval of the new result.
 
+**Attempt locked** means rmux could not acquire the previous attempt's
+lock. Run history hides **Q** and Tasks hides retry and delete while the
+lock is held. Check other rmux windows for the task. If you see **Terminal
+still open**, press **J** to inspect it. Close the terminal when ready,
+then press **R** to refresh. rmux checks the lock again before making a
+change.
+
 For failed attempts, check the reason in run history, Tasks or the
 Scheduled Inbox. **Time limit** includes the configured runtime.
 **No result** means a scheduled terminal closed without a final result.

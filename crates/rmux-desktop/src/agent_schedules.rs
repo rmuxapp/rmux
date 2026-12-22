@@ -583,7 +583,7 @@ pub fn claim_next(
         !expected.needs_review && !expected.paused && (at..end).contains(&now) && allowed(),
         "Approval expired."
     );
-    let _guard = Lease::acquire(path.to_owned()).context("Board busy. Launch manually.")?;
+    let _guard = super::board_lock(path).context("Board busy. Launch manually.")?;
     let mut board = load(path)?;
     let (reviewed, items) = checked_occurrence(&board, expected)?;
     ensure!(

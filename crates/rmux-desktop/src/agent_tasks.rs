@@ -198,6 +198,10 @@ impl Item {
             self.scheduled_stop
         }
     }
+    pub fn setup_incomplete(&self) -> bool {
+        self.setup_pending
+            || (self.phase == Phase::Failed && self.scheduled_stop == Some(ScheduledStop::Setup))
+    }
     pub fn fresh_branch(&self) -> String {
         let branch = format!("rmux/task-{}-{}", self.id, u64::from(self.attempts) + 1);
         // A user may have chosen the generated name on the previous attempt.
@@ -224,6 +228,8 @@ pub struct Board {
     // Local ownership is a point-in-time observation, never durable task state.
     #[serde(skip)]
     unconfirmed: Vec<u64>,
+    #[serde(skip)]
+    locked: Vec<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflows: Vec<workflows::Workflow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -236,6 +242,7 @@ impl Default for Board {
             next: 1,
             items: vec![],
             unconfirmed: vec![],
+            locked: vec![],
             workflows: vec![],
             schedules: vec![],
         }
@@ -247,6 +254,29 @@ impl Board {
     }
     pub fn needs_result_check(&self, item: &Item) -> bool {
         item.phase == Phase::Running && self.unconfirmed.contains(&item.id)
+    }
+
+    pub fn attempt_locked(&self, item: &Item) -> bool {
+        self.locked.contains(&item.id)
+    }
+
+    // Explicit board reads only. Keep the advisory lock probes out of
+    // rendering and background Inbox polls. Serialize with claims so a
+    // probe cannot cause a competing launch or retry to fail.
+    pub fn check_controls(mut self, path: &Path) -> Self {
+        if let Ok(_guard) = Lease::acquire(path.to_owned()) {
+            self.locked = self
+                .items
+                .iter()
+                .filter(|item| {
+                    item.attempts > 0
+                        && matches!(item.phase, Phase::Failed | Phase::Cancelled | Phase::Done)
+                        && run_lock(path, item.id).is_err()
+                })
+                .map(|item| item.id)
+                .collect();
+        }
+        self.check_ownership(path)
     }
 
     pub fn check_ownership(mut self, path: &Path) -> Self {
@@ -587,7 +617,7 @@ pub fn claim_team(path: &Path, members: Vec<(Item, Spec)>) -> Result<Vec<Run>> {
 /// A process lock is the proof of ownership, not terminal visibility. Never
 /// infer failure for an attempt which could have reached the provider.
 pub fn refresh(path: &Path) -> Result<Board> {
-    Ok(recover_setup(path)?.check_ownership(path))
+    Ok(recover_setup(path)?.check_controls(path))
 }
 
 fn recover_setup(path: &Path) -> Result<Board> {

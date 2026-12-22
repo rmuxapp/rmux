@@ -408,7 +408,7 @@ fn retired_host_notice(phase: agent_tasks::Phase, setup: bool, unknown: bool) ->
         Running if unknown => "Check the original computer and worktree before resolving this task. An agent may still be running. This step cannot restart.",
         Running if setup => "Launch is blocked. Refresh Tasks after setup stops to check for a partial worktree.",
         Running => "The original agent can keep working. This step cannot restart.",
-        Failed if setup => "The agent did not start. Check the original computer for a partial worktree. This step cannot be requeued.",
+        Failed if setup => "Setup stopped. Check the original computer for a partial worktree or a running agent. This step cannot be requeued.",
         Queued => "This step cannot start. Cancel it in Tasks before assigning another computer.",
         Review => "Review the existing work. Approval cannot start other steps from this assignment.",
         _ => "Check the original computer for saved changes. This step cannot be requeued.",

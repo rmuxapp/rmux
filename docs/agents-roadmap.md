@@ -1855,3 +1855,22 @@ pull requests, missing checks, malformed IDs, duplicate numbers, denied
 access, changed origins and checkout replacement. Offscreen GPUI renders
 covered 1150 × 830 dark and 720 × 740 light. Authenticated GitHub requests
 and browser navigation outside the test environment remain unverified.
+
+### Phase 5 · Retry and host release across processes
+
+Tasks and Run history check for locks held by another process when the
+board loads or refreshes. The observation stays in memory. The underlying
+mutation still checks the lock if ownership changes after refresh.
+
+On one Mac, a second process reported a workflow step as failed while
+holding its lock. Requeue stayed unavailable and a direct retry failed.
+After the process exited, **R** restored **Q** and only that step returned
+to the queue. A separate test released the designated host after checkout
+creation. The checkout survived, the fixture provider never started and
+the retired assignment could not retry the step.
+
+All 69 scheduling and task tests passed. Seven focused checks and the
+macOS development build passed after the spacing and wording edits.
+Offscreen GPUI renders covered the locked state at 1160 × 810 in dark
+mode and both states at 740 × 860 in light mode. Separate physical hosts
+and live provider sessions remain unverified for these races.

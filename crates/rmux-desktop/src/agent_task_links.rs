@@ -16,7 +16,7 @@ pub(super) fn actions(mut body: Div, item: &Item, displayed_branch: Option<&str>
     if tasks::live_terminal(item, cx).is_some() {
         bar = bar.child(button_for("task-terminal", "Terminal", "j"));
     } else if !item.setup_pending {
-        bar = bar.child(muted("Terminal offline"));
+        bar = bar.child(muted("No local terminal"));
     }
     if let Some(target) = &item.checkout {
         let section = div()

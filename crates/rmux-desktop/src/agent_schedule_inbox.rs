@@ -77,7 +77,7 @@ impl Queue {
                 id: item.id,
                 attempt: item.attempt_id,
                 retired: board.assignment_retired(item),
-                setup: item.setup_pending,
+                setup: item.setup_incomplete(),
                 stop: item.stop_reason(),
                 phase: item.phase,
                 name: item.spec.workspace.clone(),

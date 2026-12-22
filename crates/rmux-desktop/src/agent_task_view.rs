@@ -163,6 +163,9 @@ impl Tasks {
                 ("Esc", "Back"),
             ];
         }
+        if self.board.attempt_locked(item) {
+            return &[("↑↓", "Select"), ("R", "Refresh"), ("Esc", "Back")];
+        }
         if primary_action(&self.board, item).is_some() {
             return &[
                 ("↑↓", "Select"),
@@ -293,7 +296,7 @@ impl Root {
         let file = path.clone();
         let job = cx.background_executor().spawn(async move {
             match change {
-                Some(change) => tasks::change(&file, change).map(|b| b.check_ownership(&file)),
+                Some(change) => tasks::change(&file, change).map(|b| b.check_controls(&file)),
                 None => tasks::refresh(&file),
             }
         });
@@ -621,7 +624,9 @@ impl Root {
                 state.scroll.scroll_to_item(index);
                 t.message.clear();
             }
-            "enter" | "delete" | "backspace" if held_by_terminal(&item, cx) => {
+            "enter" | "delete" | "backspace"
+                if held_by_terminal(&item, cx) || state.board.attempt_locked(&item) =>
+            {
                 return true;
             }
             "j" | "g" | "v" => self.open_task_link(&item, key, w, cx),
@@ -684,6 +689,14 @@ impl Root {
 fn held_by_terminal(item: &Item, cx: &App) -> bool {
     matches!(item.phase, Phase::Failed | Phase::Cancelled | Phase::Done)
         && tasks::live_terminal(item, cx).is_some()
+}
+
+fn locked_notice() -> Div {
+    scheduled_notice(
+        "Attempt locked",
+        "Check other rmux windows for this task. Close its terminal when ready, then refresh.",
+    )
+    .debug_selector(|| "attempt-locked".into())
 }
 
 fn primary_action(board: &Board, item: &Item) -> Option<&'static str> {
@@ -878,7 +891,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         ))).when(item.schedule.is_some(), |d| d.child(muted("Scheduled"))))
         .child(title(spec.workspace.clone()))
         .when(retired && item.phase != Done, |d| d.child(
-            retired_host_notice(item.phase, item.setup_pending, s.board.needs_result_check(item))
+            retired_host_notice(item.phase, item.setup_incomplete(), s.board.needs_result_check(item))
         ))
         .when(s.board.needs_result_check(item) && !retired, |d| d.child(result_notice()))
         .when(item.setup_pending && item.phase == Failed && item.schedule.is_none(), |d| {
@@ -889,7 +902,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             };
             d.child(scheduled_notice("Agent did not start", detail))
         })
-        .when_some(item.stop_reason().filter(|_| !item.setup_pending || !retired), |d, reason| {
+        .when_some(item.stop_reason().filter(|_| !item.setup_incomplete() || !retired), |d, reason| {
             d.child(scheduled_stop_notice(reason, item.phase != Failed))
         })
         .when(!retired && !s.board.host_allows(item) && matches!(item.phase,Queued|Failed|Cancelled), |d| d.child(
@@ -1003,14 +1016,17 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         if item.phase == Review && schedules::awaiting_review(&s.board, item, cx) {
             detail = detail.child(scheduled_notice("Auto-start is waiting", AUTO_REVIEW));
         }
-        let held = held_by_terminal(item, cx);
-        if held {
+        let local = held_by_terminal(item, cx);
+        let held = local || s.board.attempt_locked(item);
+        if local {
             let hint = if item.phase != Done && s.board.host_allows(item) {
                 "Check the last attempt, then close its terminal before requeuing or deleting the task."
             } else {
                 "Close the terminal before deleting this task."
             };
             detail = detail.child(scheduled_notice("Terminal still open", hint));
+        } else if held {
+            detail = detail.child(locked_notice());
         }
         let mut buttons = row();
         if !held && let Some(text) = primary_action(&s.board, item) {
@@ -1045,6 +1061,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
         if spec.isolated
+            && !held
             && !item.setup_pending
             && item.attempts > 0
             && matches!(item.phase, Failed | Cancelled)

@@ -160,7 +160,7 @@ impl Root {
             }
             "q" => {
                 if let Some(item) = c.selected(&state.board, current)
-                    && can_requeue(&state.board, item)
+                    && can_requeue(&state.board, item, cx)
                 {
                     let item = item.clone();
                     self.task_edit(item, Action::Retry, w, cx);
@@ -190,8 +190,11 @@ impl Root {
     }
 }
 
-pub(super) fn can_requeue(board: &Board, item: &Item) -> bool {
-    matches!(item.phase, Phase::Failed | Phase::Cancelled) && board.host_allows(item)
+pub(super) fn can_requeue(board: &Board, item: &Item, cx: &App) -> bool {
+    matches!(item.phase, Phase::Failed | Phase::Cancelled)
+        && board.host_allows(item)
+        && !board.attempt_locked(item)
+        && !held_by_terminal(item, cx)
 }
 pub(super) fn link(i: usize, schedule: &Schedule, cx: &Cx) -> Stateful<Div> {
     let id = schedule.id;
@@ -398,7 +401,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
             ),
         );
     }
-    let mut detail = panel().flex_1().gap_3();
+    let mut detail = panel().flex_1().gap_3().when(width < 670., |d| d.gap_2());
     if let Some(item) = step_item(board, current, event, c.step) {
         let (phase, tint) = phase_label(board, item, blocked.contains_key(&item.id));
         let provider = if item.spec.provider == 0 {
@@ -418,7 +421,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
             .when(retired && item.phase != Phase::Done, |d| {
                 d.child(retired_host_notice(
                     item.phase,
-                    item.setup_pending,
+                    item.setup_incomplete(),
                     board.needs_result_check(item),
                 ))
             })
@@ -427,14 +430,26 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
             })
             .when_some(
                 item.stop_reason()
-                    .filter(|_| !retired || !item.setup_pending),
+                    .filter(|_| !retired || !item.setup_incomplete()),
                 |d, reason| d.child(scheduled_stop_notice(reason, item.phase != Phase::Failed)),
             );
-        let retry = can_requeue(board, item);
+        let retry = can_requeue(board, item, cx);
         if retry {
             detail = detail.child(muted(
                 "Requeue keeps finished work. Launch this step separately from Tasks.",
             ));
+        } else if !retired
+            && board.host_allows(item)
+            && matches!(item.phase, Phase::Failed | Phase::Cancelled)
+        {
+            detail = detail.child(if held_by_terminal(item, cx) {
+                scheduled_notice(
+                    "Terminal still open",
+                    "Check the last attempt, then close its terminal and refresh before requeuing.",
+                )
+            } else {
+                locked_notice()
+            });
         } else if !retired && matches!(item.phase, Phase::Failed | Phase::Cancelled) {
             detail = detail.child(
                 muted("Requeue requires the original schedule host assignment.")
@@ -461,6 +476,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
                                 root.task_key("q", w, cx);
                             }
                         })
+                        .debug_selector(|| "run-requeue-ready".into())
                         .child(crate::keycap::cap("Q")),
                     )
                 }),
@@ -503,7 +519,28 @@ mod tests {
     };
     #[gpui::test]
     fn agent_schedule_history_retry_one_step(cx: &mut gpui::TestAppContext) {
+        use std::{
+            fs,
+            path::PathBuf,
+            process::{Command, Stdio},
+            time::Duration,
+        };
         use tasks::Run;
+        const PEER: &str = "RMUX_TEST_STEP_HOLDER";
+        if let Some(file) = std::env::var_os(PEER) {
+            let path = PathBuf::from(file);
+            let item = tasks::load(&path).unwrap().get(5).unwrap().clone();
+            let tree = git::create(&item.spec.directory, "HEAD", &item.spec.branch).unwrap();
+            let mut run = Run::start(&path, item.clone(), item.spec).unwrap();
+            run.bind_checkout(git::task_checkout(&tree).unwrap())
+                .unwrap();
+            drop(run.finish_setup().unwrap());
+            run.report(Action::Fail).unwrap();
+            fs::write(path.with_extension("holding"), []).unwrap();
+            // Parent exit also closes this pipe, releasing the attempt.
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            return;
+        }
         let (dir, repo) = git::fixture().unwrap();
         setup(cx);
         let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
@@ -589,8 +626,20 @@ mod tests {
         };
         start(4).report(Action::Submit).unwrap();
         let done = approve(4).get(4).unwrap().clone();
-        let failed = start(5);
-        failed.report(Action::Fail).unwrap();
+        let mut peer = Command::new(std::env::current_exe().unwrap())
+            .args(["agent_schedule_history_retry_one_step", "--test-threads=1"])
+            .env(PEER, &path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let marker = path.with_extension("holding");
+        for _ in 0..500 {
+            if marker.exists() || peer.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(marker.exists(), "Peer did not hold the failed attempt");
         let before = read();
         let old = before.get(5).unwrap();
         let waiting = before.get(6).unwrap();
@@ -606,16 +655,39 @@ mod tests {
             let t = &r.tool().tasks;
             let panel = t.schedules.as_ref().unwrap();
             assert_eq!(panel.runs.as_ref().unwrap().step, 1);
+            assert!(t.board.attempt_locked(old));
+            assert!(!panel.guide(&t.board, cx).contains(&("Q", "Requeue")));
+            assert!(panel.guide(&t.board, cx).contains(&("R", "Refresh")));
+        })
+        .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        assert!(visual.debug_bounds("attempt-locked").is_some());
+        keys(cx, "q");
+        assert_eq!(read().get(5), Some(old));
+        assert!(tasks::change(&path, Change::Edit(old.clone(), Action::Retry)).is_err());
+        assert!(
+            !read().attempt_locked(old),
+            "Lock snapshots must not persist"
+        );
+        keys(cx, "enter");
+        assert!(visual.debug_bounds("attempt-locked").is_some());
+        keys(cx, "enter backspace");
+        assert!(cx.pending_prompt().is_none());
+        assert_eq!(read().get(5), Some(old));
+        keys(cx, "l h");
+        drop(peer.stdin.take());
+        assert!(peer.wait().unwrap().success());
+        keys(cx, "r");
+        // GPUI retains earlier debug bounds when reusing a frame.
+        // Check the newly available action and the current board instead.
+        assert!(visual.debug_bounds("run-requeue-ready").is_some());
+        h.update(cx, |r, _, cx| {
+            let t = &r.tool().tasks;
+            let panel = t.schedules.as_ref().unwrap();
+            assert!(!t.board.attempt_locked(old));
             assert!(panel.guide(&t.board, cx).contains(&("Q", "Requeue")));
         })
         .unwrap();
-        keys(cx, "q");
-        assert_eq!(read().get(5), Some(old));
-        h.update(cx, |r, _, _| {
-            assert!(r.tool().message.contains("running terminal"))
-        })
-        .unwrap();
-        drop(failed);
         keys(cx, "q");
         let queued = read();
         let retry = queued.get(5).unwrap();
