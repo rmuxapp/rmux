@@ -94,7 +94,7 @@ impl Menu {
         owner.visit_agents(
             window,
             cx,
-            |_, _, entry, tab_index, tab, pane, terminal, summary| {
+            |_, (window_no, position), entry, tab_index, tab, pane, terminal, summary| {
                 let record = &summary.record;
                 let quiet = terminal.read(cx).agent_quiet();
                 let group = match record.state {
@@ -109,10 +109,19 @@ impl Menu {
                     }
                 };
                 let (badge, _) = pane_view::task_badge(record);
-                let mut parts = vec![label(&record.app)];
-                if let Some(name) = &tab.custom_title {
+                let mut parts = if prefs.agents_privacy {
+                    vec![
+                        private_agent_provider(&record.id).into(),
+                        format!("Tab {}", tab_index + 1),
+                    ]
+                } else {
+                    vec![label(&record.app)]
+                };
+                if !prefs.agents_privacy
+                    && let Some(name) = &tab.custom_title
+                {
                     parts.push(label(name));
-                } else if entry.workspace.read(cx).tabs.len() > 1 {
+                } else if !prefs.agents_privacy && entry.workspace.read(cx).tabs.len() > 1 {
                     parts.push(format!("Tab {}", tab_index + 1));
                 }
                 if tab.terminals.len() > 1 {
@@ -121,7 +130,11 @@ impl Menu {
                 parts.retain(|s| !s.is_empty());
                 group.push(Row {
                     id: terminal.entity_id().as_u64(),
-                    workspace: label(&entry.name),
+                    workspace: if prefs.agents_privacy {
+                        format!("Window {} · Workspace {}", window_no + 1, position + 1)
+                    } else {
+                        label(&entry.name)
+                    },
                     detail: parts.join(" · "),
                     status: if quiet { "Quiet" } else { badge },
                     progress: record.progress.map(|p| p.min(100)),
@@ -272,6 +285,56 @@ pub(crate) fn install(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{Menu, Row, label};
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn agent_menu_private_snapshot_and_open_picker(cx: &mut gpui::TestAppContext) {
+        use super::super::agent_ui_tests::{pane, report, setup, workspace};
+        use super::Preferences;
+        use rmux_terminal::program_status::State;
+        setup(cx);
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            r.workspace_state.entries[1].name = "Confidential".into();
+            report(pane(r, 1, cx), "Confidential", State::Blocked, cx);
+            let mut prefs = cx.global::<Preferences>().clone();
+            prefs.agents_menu_bar = true;
+            cx.set_global(prefs);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                serde_json::to_string(&Menu::snapshot(cx).unwrap())
+                    .unwrap()
+                    .contains("Confidential")
+            )
+        });
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-g");
+        cx.update(|cx| {
+            let mut prefs = cx.global::<Preferences>().clone();
+            prefs.agents_privacy = true;
+            cx.set_global(prefs);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let rows = Menu::snapshot(cx).unwrap();
+            assert!(
+                !serde_json::to_string(&rows)
+                    .unwrap()
+                    .contains("Confidential")
+            );
+            assert!(rows.pending[0].workspace.contains("Workspace 2"));
+            assert!(rows.pending[0].detail.contains("Program"));
+        });
+        cx.simulate_keystrokes(h.into(), "c o n f i d e n t i a l enter");
+        h.update(cx, |r, _, _| {
+            assert!(r.palette.is_some());
+            assert_eq!(r.workspace_state.active, 0);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn agent_menu_only_shows_known_aggregate_progress() {
         let mut menu = Menu::default();

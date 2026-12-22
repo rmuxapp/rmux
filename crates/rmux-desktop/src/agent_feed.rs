@@ -12,6 +12,7 @@ struct Event {
     started: Instant,
     seen: Instant,
     provider: String,
+    private_provider: &'static str,
     state: State,
     badge: &'static str,
 }
@@ -23,9 +24,21 @@ struct Feed {
 }
 impl gpui::Global for Feed {}
 
-pub(crate) fn clear_if_disabled(cx: &mut App) {
-    if !cx.global::<Preferences>().agents_enabled && cx.try_global::<Feed>().is_some() {
-        cx.global_mut::<Feed>().events.clear();
+pub(crate) fn enforce_preferences(cx: &mut App) {
+    let prefs = cx.global::<Preferences>();
+    let (enabled, private) = (prefs.agents_enabled, prefs.agents_privacy);
+    if (enabled && !private) || cx.try_global::<Feed>().is_none() {
+        return;
+    }
+    let feed = cx.global_mut::<Feed>();
+    if !enabled {
+        feed.events.clear();
+    } else {
+        // A program can put arbitrary text in its app label. Discard it
+        // permanently for retained events when privacy is enabled.
+        for event in &mut feed.events {
+            event.private_provider.clone_into(&mut event.provider);
+        }
     }
 }
 
@@ -38,6 +51,12 @@ pub(crate) fn record(view: &TerminalView, cx: &mut Context<TerminalView>) {
         return;
     }
     let record = &status.record;
+    let private_provider = private_agent_provider(&record.id);
+    let provider = if prefs.agents_privacy {
+        private_provider
+    } else {
+        record.app.as_str()
+    };
     let terminal = cx.entity_id();
     let badge = pane_view::task_badge(record).0;
     let feed = cx.default_global::<Feed>();
@@ -49,7 +68,7 @@ pub(crate) fn record(view: &TerminalView, cx: &mut Context<TerminalView>) {
         .is_some_and(|event| {
             event.started == view.agent_started
                 && event.badge == badge
-                && event.provider == record.app
+                && event.provider == provider
         })
     {
         return;
@@ -60,7 +79,8 @@ pub(crate) fn record(view: &TerminalView, cx: &mut Context<TerminalView>) {
         terminal,
         started: view.agent_started,
         seen: Instant::now(),
-        provider: record.app.clone(),
+        provider: provider.to_owned(),
+        private_provider,
         state: record.state,
         badge,
     });
@@ -72,6 +92,7 @@ pub(super) struct Panel {
     open: bool,
     selected: Option<usize>,
     selected_row: usize,
+    rows: Vec<usize>,
     layout: Option<(f32, f32, bool, bool)>,
     newest_seen: usize,
     scroll: ScrollHandle,
@@ -81,6 +102,21 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    // GPUI includes both rows when their shared edge is at the viewport top.
+    // Ignore the preceding row when none of its content is visible.
+    fn first_visible(&self) -> usize {
+        let scroll = &self.scroll;
+        let top = scroll.top_item();
+        if scroll
+            .bounds_for_item(top)
+            .is_some_and(|item| item.bottom() + scroll.offset().y <= scroll.bounds().top())
+        {
+            top + 1
+        } else {
+            top
+        }
+    }
+
     pub(super) fn width(&self, available: f32) -> f32 {
         if self.open && available >= MIN_SPLIT {
             available - PANEL
@@ -161,7 +197,8 @@ fn visible<'a>(board: &Dashboard, cx: &'a App) -> Vec<&'a Event> {
 
 impl Dashboard {
     pub(super) fn latest_activity(&mut self, cx: &App) {
-        let first = visible(self, cx).first().map(|event| event.serial);
+        self.feed.rows = visible(self, cx).iter().map(|e| e.serial).collect();
+        let first = self.feed.rows.first().copied();
         self.feed.selected = first;
         self.feed.selected_row = 0;
         self.feed.newest_seen = first.unwrap_or_default();
@@ -186,6 +223,11 @@ impl Dashboard {
             prefs.agents_completed,
         );
         if self.feed.layout.replace(layout) != Some(layout) {
+            let top = self.feed.first_visible();
+            let reading = (self.feed.scroll.offset().y < px(0.)
+                && !(top..=self.feed.scroll.bottom_item()).contains(&self.feed.selected_row))
+            .then(|| self.feed.rows.get(top).copied())
+            .flatten();
             self.sync_activity(cx);
             if let Some(selected) = self.feed.selected
                 && (!self.pinned || self.pane_focused)
@@ -198,7 +240,14 @@ impl Dashboard {
                         && board.feed.selected == Some(selected)
                         && board.feed.layout == Some(layout)
                     {
-                        board.feed.scroll.scroll_to_item(board.feed.selected_row);
+                        if let Some(serial) = reading {
+                            if let Some(index) = board.feed.rows.iter().position(|&id| id == serial)
+                            {
+                                board.feed.scroll.scroll_to_top_of_item(index);
+                            }
+                        } else {
+                            board.feed.scroll.scroll_to_item(board.feed.selected_row);
+                        }
                         cx.notify();
                     }
                 });
@@ -210,24 +259,37 @@ impl Dashboard {
         if !self.feed.open {
             return;
         }
-        let Some(id) = self.feed.selected else {
-            if self.feed.note.is_none() {
-                self.latest_activity(cx);
-            }
+        if self.feed.selected.is_none() && self.feed.note.is_none() {
+            self.latest_activity(cx);
             return;
-        };
+        }
         let events = visible(self, cx);
-        let Some(next) = events.iter().position(|event| event.serial == id) else {
+        let feed = &mut self.feed;
+        let old = feed.selected_row;
+        let scroll = &feed.scroll;
+        let top = feed.first_visible();
+        let cursor_visible = feed.selected.is_some() && (top..=scroll.bottom_item()).contains(&old);
+        // A wheel or trackpad can leave the cursor far outside the viewport.
+        // Re-anchor the report being read by serial, even if the cursor was
+        // evicted. At the very top let new reports arrive normally.
+        if !cursor_visible
+            && scroll.offset().y < px(0.)
+            && let Some(&serial) = feed.rows.get(top)
+            && let Some(index) = events.iter().position(|e| e.serial == serial)
+            && index != top
+        {
+            scroll.scroll_to_top_of_item(index);
+        }
+        feed.rows.clear();
+        feed.rows.extend(events.iter().map(|e| e.serial));
+        let Some(id) = feed.selected else { return };
+        let Some(next) = feed.rows.iter().position(|&serial| serial == id) else {
             // Never retarget Enter when retention or a filter removes a report.
-            self.feed.selected = None;
-            self.feed.note = Some("Report no longer shown. Select another report.");
+            feed.selected = None;
+            feed.note = Some("Report no longer shown. Select another report.");
             return;
         };
-        let old = self.feed.selected_row;
-        let scroll = &self.feed.scroll;
-        if old != next && (scroll.top_item()..=scroll.bottom_item()).contains(&old) {
-            // Keep the keyboard cursor visible without pulling a reader
-            // back to a selection they deliberately scrolled away from.
+        if old != next && cursor_visible {
             scroll.scroll_to_item(next);
         }
         self.feed.selected_row = next;
@@ -438,7 +500,9 @@ pub(super) fn body(
             _ => color::muted(),
         };
         let card = event.card(board, cx);
-        let provider = if event.provider.is_empty() {
+        let provider = if prefs.agents_privacy {
+            event.private_provider
+        } else if event.provider.is_empty() {
             "Program"
         } else {
             event.provider.as_str()
@@ -771,6 +835,130 @@ mod tests {
             assert!(root.read(cx).dashboard.is_none());
             assert_eq!(root.read(cx).workspace_state.active, 1);
         });
+    }
+
+    #[gpui::test]
+    fn agent_activity_private_labels_and_manual_scroll(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let h = cx.add_window(workspace);
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(1260.), gpui::px(780.)));
+        cx.run_until_parked();
+        let term = h
+            .update(cx, |r, _, cx| {
+                let term = pane(r, 0, cx);
+                r.workspace_state.entries[0].name = "Sensitive workspace".into();
+                report(term.clone(), "Sensitive label", State::Working, cx);
+                term.update(cx, |v, cx| {
+                    v.git_branch = Some("Sensitive branch".into());
+                    let record = &mut v.program_status.as_mut().unwrap().record;
+                    record.id = "rmux-codex".into();
+                    record.title = "Sensitive prompt".into();
+                    record.message = "Sensitive message".into();
+                    super::record(v, cx);
+                });
+                term
+            })
+            .unwrap();
+        let burst = |cx: &mut gpui::TestAppContext, n: usize| {
+            term.update(cx, |v, cx| {
+                for _ in 0..n {
+                    let report = &mut v.program_status.as_mut().unwrap().record;
+                    report.state = if report.state == State::Working {
+                        State::Blocked
+                    } else {
+                        State::Working
+                    };
+                    record(v, cx);
+                }
+            });
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(550));
+            cx.run_until_parked();
+        };
+        burst(cx, 36);
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a f");
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            let b = r.dashboard.as_ref().unwrap();
+            assert_eq!(b.cards[0].app, "Sensitive label");
+            assert_eq!(b.cards[0].name, "Sensitive workspace");
+            assert_eq!(
+                cx.global::<Feed>().events.front().unwrap().provider,
+                "Sensitive label"
+            );
+            let scroll = &b.feed.scroll;
+            scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-985.)));
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let top = h
+            .update(cx, |r, _, _| {
+                let feed = &r.dashboard.as_ref().unwrap().feed;
+                assert!(feed.scroll.top_item() > 5);
+                feed.rows[feed.first_visible()]
+            })
+            .unwrap();
+        burst(cx, 8);
+        h.update(cx, |r, _, cx| {
+            let feed = &r.dashboard.as_ref().unwrap().feed;
+            let index = feed.rows.iter().position(|&id| id == top).unwrap();
+            let scroll = &feed.scroll;
+            let y = scroll.bounds_for_item(index).unwrap().top() + scroll.offset().y;
+            assert!(
+                (y - scroll.bounds().top()).abs() <= gpui::px(1.),
+                "{y:?} vs {:?}",
+                scroll.bounds()
+            );
+            assert_eq!(feed.selected, Some(37));
+            let mut prefs = cx.global::<Preferences>().clone();
+            prefs.agents_privacy = true;
+            cx.set_global(prefs);
+            cx.refresh_windows();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let check = |cx: &mut gpui::TestAppContext| {
+            h.update(cx, |r, _, cx| {
+                let b = r.dashboard.as_ref().unwrap();
+                let index = b.feed.rows.iter().position(|&id| id == top).unwrap();
+                let scroll = &b.feed.scroll;
+                let y = scroll.bounds_for_item(index).unwrap().top() + scroll.offset().y;
+                assert!(
+                    (y - scroll.bounds().top()).abs() <= gpui::px(1.),
+                    "{y:?} vs {:?}, index {index}, top {}, offset {:?}, item {:?}",
+                    scroll.bounds(),
+                    b.feed.first_visible(),
+                    scroll.offset(),
+                    scroll.bounds_for_item(index)
+                );
+                let card = &b.cards[0];
+                assert_eq!(card.app, "Codex");
+                assert_eq!(card.name, "Workspace 1");
+                assert_eq!(card.location, "Tab 1 · Pane 1");
+                assert!(card.branch.is_none() && card.directory.is_none());
+                assert!(card.message.is_empty() && card.task.is_empty() && card.lines.is_empty());
+                assert!(
+                    cx.global::<Feed>()
+                        .events
+                        .iter()
+                        .all(|e| e.provider == "Codex")
+                );
+            })
+            .unwrap();
+        };
+        check(cx);
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(740.), gpui::px(850.)));
+        cx.run_until_parked();
+        check(cx);
+        burst(cx, 2);
+        check(cx);
+        cx.simulate_keystrokes(h.into(), "home");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            assert_eq!(r.dashboard.as_ref().unwrap().feed.newest_seen, 47)
+        })
+        .unwrap();
     }
 
     #[gpui::test]

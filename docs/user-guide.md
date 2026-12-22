@@ -1380,6 +1380,9 @@ alone.
 Use **↑↓** to select a report, **Home** or **End** to jump to the newest
 or oldest, and **Enter** to open the original session if available.
 When new reports arrive, Activity keeps your keyboard selection visible.
+If you scroll away from the selection, Activity keeps the first report
+you were reading at the top while it remains in the feed. A partially
+visible report may move into full view.
 Click the new report count or press **Home** with Activity focused to
 return to the latest report. If the selection leaves the feed, select
 another report before pressing **Enter**.
@@ -1389,9 +1392,16 @@ reporting there. All windows can also show unavailable sessions. Opening
 an earlier event takes you to the live terminal in its current state.
 
 The feed keeps the last 128 observed status changes in memory while Agents
-is enabled. It skips progress-only updates. Privacy mode hides workspace
-and pane labels. Disabling Agents or quitting rmux clears the feed.
+is enabled. It skips progress-only updates. Disabling Agents or quitting rmux clears the feed.
 Saving history is optional and separate.
+
+Privacy mode replaces program labels in the feed with Codex, Claude or
+Program. Turning privacy off won't restore discarded labels on older events.
+Agents cards, the agent picker and the macOS menu use numbered locations.
+While the Agents dashboard is open, its sidebar also uses numbered workspaces
+and hides project details and notification previews. Opening a terminal
+still displays its contents. The regular workspace sidebar shows names again
+when you leave Agents.
 
 ### Search agent history
 

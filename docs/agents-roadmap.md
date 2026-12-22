@@ -1397,3 +1397,21 @@ and an unchanged card, offline scrubbing, reconnecting with new alerts
 and removing stale rows. Screenshots covered 320 × 740 light and 390 ×
 740 dark. These were simulated mobile viewports on one computer. Physical
 phones, separate machines, a real tailnet and live push remain unverified.
+
+### Phase 1 follow-up — Activity reading position and privacy
+
+Activity follows the selected report until the reader scrolls away.
+Incoming reports and layout changes then anchor the first visible report
+by ID while it remains available. A partially visible row can align to the
+top. Home returns to the newest report.
+
+Privacy mode drops program-supplied labels from retained feed events.
+Cards, Inbox, the agent picker, the dashboard sidebar and macOS menu use
+numbered locations. Live terminal contents and other workspace views remain
+visible when opened.
+
+Forty focused tests and the macOS development build passed. GPUI fixtures
+covered bursts, resizing, switching privacy while reading, a picker already
+open and the menu snapshot. Offscreen dark (1260 × 780) and light (740 ×
+850) renders used synthetic reports. The native menu popover and physical
+trackpad were not exercised.

@@ -15,12 +15,15 @@ impl AgentRow {
         summary: &Summary,
         quiet: bool,
         location: String,
+        private_provider: Option<&str>,
     ) -> Self {
         let record = &summary.record;
         let (badge, _) = pane_view::task_badge(record);
         let badge = if quiet { "Quiet" } else { badge };
         let priority = if quiet { 1 } else { workspace_status::agent_priority(record.state) };
-        let app = if record.app.is_empty() {
+        let app = if let Some(provider) = private_provider {
+            provider
+        } else if record.app.is_empty() {
             "Program"
         } else {
             &record.app
@@ -101,6 +104,13 @@ impl CommandPalette {
         palette.input.update(cx, |input, _| {
             input.placeholder = Some("Filter by app, status, workspace or tab…")
         });
+        let parent = owner.clone();
+        cx.observe_global::<Preferences>(move |palette, cx| {
+            if let Some(root) = parent.upgrade() {
+                let rows = root.read(cx).agent_rows(current, cx);
+                palette.update_agents(rows, cx);
+            }
+        }).detach();
         let updates = cx.global::<events::Journal>().watch_agents();
         palette.agent_watch = Some(cx.spawn(async move |entity, cx| {
             while updates.recv().await.is_ok() {
@@ -194,6 +204,7 @@ mod tests {
             &summary,
             false,
             "Backend · Tab 1".into(),
+            None,
         )
     }
 

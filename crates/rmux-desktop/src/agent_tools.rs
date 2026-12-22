@@ -720,6 +720,11 @@ impl Root {
     }
     pub(super) fn update_agent_stats(&mut self, cx: &mut Cx) {
         let Some(b) = &mut self.dashboard else { return };
+        if cx.global::<Preferences>().agents_privacy {
+            b.tools.stats.clear();
+            b.tools.next_stats = None;
+            return;
+        }
         if b.tools.next_stats.is_some_and(|n| Instant::now() < n) {
             return;
         }
@@ -748,6 +753,7 @@ impl Root {
                 if let Some(b) = &mut r.dashboard
                     && b.focus == focus
                 {
+                    if cx.global::<Preferences>().agents_privacy { return; }
                     b.tools.stats.extend(stats);
                     cx.notify();
                 }

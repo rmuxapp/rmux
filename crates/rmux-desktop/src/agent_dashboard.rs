@@ -90,6 +90,8 @@ struct Card {
     name: String,
     location: String,
     app: String,
+    private_provider: &'static str,
+    numbers: (usize, usize, usize, usize),
     badge: &'static str,
     state: State,
     progress: Option<u8>,
@@ -111,6 +113,19 @@ struct Card {
 }
 
 impl Card {
+    fn redact(&mut self) {
+        let (window, workspace, tab, pane) = self.numbers;
+        self.name = format!("Workspace {workspace}");
+        self.location = if self.window.is_some() {
+            format!("Window {window} · Tab {tab} · Pane {pane}")
+        } else {
+            format!("Tab {tab} · Pane {pane}")
+        };
+        self.app = self.private_provider.into();
+        self.branch = None;
+        self.directory = None;
+        self.usage = None;
+    }
     fn attention(&self) -> bool {
         self.quiet || needs_attention(self.state)
     }
@@ -294,7 +309,7 @@ impl WorkspaceWindow {
         self.visit_agents(
             current,
             cx,
-            |destination, index, entry, tab_no, tab, pane_no, terminal, summary| {
+            |destination, (index, position), entry, tab_no, tab, pane_no, terminal, summary| {
                 let record = &summary.record;
                 if !prefs.agents_completed && record.state == State::Done {
                     return;
@@ -318,6 +333,8 @@ impl WorkspaceWindow {
                     workspace: entry.workspace.entity_id(),
                     window: destination,
                     name: entry.name.clone(),
+                    private_provider: private_agent_provider(&record.id),
+                    numbers: (index + 1, position + 1, tab_no + 1, pane_no + 1),
                     location,
                     app: if record.app.is_empty() {
                         "Program".into()
@@ -386,6 +403,7 @@ impl WorkspaceWindow {
                 {
                     card.message = summary.clone();
                 }
+                if prefs.agents_privacy { card.redact(); }
                 cards.push(card);
             },
         );
@@ -672,6 +690,7 @@ impl WorkspaceWindow {
         let prefs = cx.global::<Preferences>();
         let previews = prefs.agents_previews && !prefs.agents_privacy;
         let completed = prefs.agents_completed;
+        let private = prefs.agents_privacy;
         self.dashboard.as_mut().unwrap().clear_private_summary(cx);
         self.dashboard.as_mut().unwrap().tools.forget_memory(cx);
         self.dashboard.as_mut().unwrap().tools.clear_private_handoff(cx);
@@ -681,22 +700,22 @@ impl WorkspaceWindow {
             f32::from(window.viewport_size().width) - if self.sidebar && !self.agent_detail_open() { sidebar_width } else { 0. };
         let board = self.dashboard.as_mut().unwrap();
         board.pinned = !board.tools.active() && width >= feed::MIN_SPLIT && crate::agent_tasks::path(cx).is_some();
+        if !previews {
+            board.expanded = false;
+            for card in &mut board.cards {
+                if private { card.redact(); }
+                card.task.clear();
+                card.message.clear();
+                card.lines.clear();
+                card.output = None;
+            }
+        }
         board.activity_layout(width, window, cx);
         board.tools.layout_tasks(board.feed.width(width), window, cx);
         let dialog = board.tools.dialog();
         let overlay = dialog.then(|| self.agent_tool_view(window, cx));
         if !dialog && self.dashboard.as_ref().unwrap().tools.active() {
             return self.agent_tool_view(window, cx);
-        }
-        let board = self.dashboard.as_mut().unwrap();
-        if !previews {
-            board.expanded = false;
-            for card in &mut board.cards {
-                card.task.clear();
-                card.message.clear();
-                card.lines.clear();
-                card.output = None;
-            }
         }
         self.prepare_inspector(width,window,cx);
         if self.dashboard.as_ref().unwrap().inspector.dedicated(){return self.detail_view(cx)}

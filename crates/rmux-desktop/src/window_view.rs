@@ -2,6 +2,16 @@ use super::*;
 
 #[path = "agent_dashboard.rs"]
 mod agent_dashboard;
+
+// Program status labels are supplied by the terminal and can contain private text.
+fn private_agent_provider(id: &str) -> &'static str {
+    match id {
+        "rmux-codex" => "Codex",
+        "rmux-claude" => "Claude",
+        _ => "Program",
+    }
+}
+
 pub(crate) use agent_dashboard::feed::record as record_agent_activity;
 #[path = "mission_control.rs"]
 mod mission_control;
@@ -229,7 +239,7 @@ pub(super) struct WorkspaceWindow {
 impl WorkspaceWindow {
     fn observe_settings(cx: &mut Context<Self>) {
         cx.observe_global::<Preferences>(|this, cx| {
-            agent_dashboard::feed::clear_if_disabled(cx);
+            agent_dashboard::feed::enforce_preferences(cx);
             crate::agent_channel::enforce_preferences(cx);
             this.enforce_device_settings(cx);
             this.enforce_memory_settings(cx);
@@ -3991,20 +4001,25 @@ impl WorkspaceWindow {
 
     pub(super) fn agent_rows(&self, current: AnyWindowHandle, cx: &App) -> Vec<command_palette::AgentRow> {
         let mut rows = Vec::new();
-        self.visit_agents(current,cx,|destination,index,entry,tab_index,tab,pane_index,terminal,summary| {
+        let private = cx.global::<Preferences>().agents_privacy;
+        self.visit_agents(current,cx,|destination,(index,position),entry,tab_index,tab,pane_index,terminal,summary| {
             let location = if destination.is_some() { format!("Window {}", index + 1) } else { "This window".into() };
+            let name = if private {
+                format!("Workspace {}", position + 1)
+            } else {
+                format!("{}{}", entry.name, tab.custom_title.as_ref().map(|s| format!(" · {s}")).unwrap_or_default())
+            };
             rows.push(command_palette::AgentRow::new(
                 destination, entry.workspace.entity_id(), terminal.entity_id(), summary, terminal.read(cx).agent_quiet(),
-                format!("{}{} · {location} · Tab {} · Pane {}", entry.name,
-                    tab.custom_title.as_ref().map(|s| format!(" · {s}")).unwrap_or_default(),
-                    tab_index + 1, pane_index + 1),
+                format!("{name} · {location} · Tab {} · Pane {}", tab_index + 1, pane_index + 1),
+                private.then(|| private_agent_provider(&summary.record.id)),
             ));
         });
         rows
     }
 
     fn visit_agents(&self, current: AnyWindowHandle, cx: &App, mut visit: impl FnMut(
-        Option<AnyWindowHandle>, usize, &Entry, usize, &TabView, usize, &Entity<TerminalView>,
+        Option<AnyWindowHandle>, (usize, usize), &Entry, usize, &TabView, usize, &Entity<TerminalView>,
         &rmux_terminal::program_status::Summary,
     )) {
         for (index, handle) in cx.windows().into_iter().enumerate() {
@@ -4015,14 +4030,14 @@ impl WorkspaceWindow {
                 if root.benchmark { continue; }
                 root
             };
-            for position in root.workspace_order(true) {
-                let entry = &root.workspace_state.entries[position];
+            for (position, workspace) in root.workspace_order(true).into_iter().enumerate() {
+                let entry = &root.workspace_state.entries[workspace];
                 for (tab_index, tab) in entry.workspace.read(cx).tabs.iter().enumerate() {
                     for (pane_index, terminal) in tab.read(cx).terminals.iter().enumerate() {
                         let view = terminal.read(cx);
                         let Some(summary) = view.program_status.as_ref() else { continue; };
                         if view.session.process_exited() { continue; }
-                        visit(destination, index, entry, tab_index, tab.read(cx), pane_index, terminal, summary);
+                        visit(destination, (index, position), entry, tab_index, tab.read(cx), pane_index, terminal, summary);
                     }
                 }
             }
@@ -4933,6 +4948,7 @@ impl Render for WorkspaceWindow {
         } else {
             None
         };
+        let private_sidebar = self.dashboard.is_some() && cx.global::<Preferences>().agents_privacy;
         let overview_keys = overview_context.and_then(|name| gpui::KeyContext::parse(name).ok());
         let shortcut_focus = self.workspace_state.entries.get(self.workspace_state.active)
             .filter(|_| self.sidebar && !compact && overview_context.is_none())
@@ -5248,7 +5264,11 @@ impl Render for WorkspaceWindow {
                                         if unread_count == 0 { format!("{count} {label}") }
                                         else { format!("{count} {label} · {unread_count} unread") }
                                     });
-                                    let display_name = header.map(|group| group.name.clone()).unwrap_or_else(|| entry.name.clone());
+                                    let display_name = if private_sidebar {
+                                        format!("Workspace {}", position + 1)
+                                    } else {
+                                        header.map(|group| group.name.clone()).unwrap_or_else(|| entry.name.clone())
+                                    };
                                     // Expanded members show their own previews. Only a
                                     // collapsed header needs to summarize hidden members.
                                     let preview = header.filter(|group| group.collapsed).and_then(|group| group.members.iter()
@@ -5269,7 +5289,7 @@ impl Render for WorkspaceWindow {
                                         .when(compact, |row| row.py(px(1.)).px_2())
                                         .when(group.is_some() && header.is_none(), |row| row.ml(px(20.)))
                                         .when(self.rename.is_none(), |row| row
-                                            .on_drag(drag_item::DragItem { kind: drag_item::DragKind::Workspace, scope: container, container, item: target, label: entry.name.clone().into() }, |item, _, _, cx| drag_item::begin(item, cx))
+                                            .on_drag(drag_item::DragItem { kind: drag_item::DragKind::Workspace, scope: container, container, item: target, label: display_name.clone().into() }, |item, _, _, cx| drag_item::begin(item, cx))
                                             .can_drop(move |item, _, cx| item.downcast_ref::<drag_item::DragItem>().is_some_and(|item| drop_owner.upgrade().is_some_and(|owner| {
                                                 let owner = owner.read(cx);
                                                 if item.kind == drag_item::DragKind::Workspace && item.container == container { owner.workspace_state.can_drop_workspace(item.item, target, |entry| (entry.workspace.entity_id(), entry.pinned)) }
@@ -5353,7 +5373,7 @@ impl Render for WorkspaceWindow {
                                                                     let fallback = display_name.clone();
                                                                     let is_group = header.is_some();
                                                                     move |_, cx| {
-                                                                        let hint = if is_group { fallback.clone() } else {
+                                                                        let hint = if private_sidebar || is_group { fallback.clone() } else {
                                                                             root.read_with(cx, |root, _| root.workspace_state.entries.iter()
                                                                                 .find(|entry| entry.workspace.entity_id() == target)
                                                                                 .map(|entry| entry.project_directory.as_ref().map_or_else(|| entry.name.clone(),
@@ -5383,12 +5403,12 @@ impl Render for WorkspaceWindow {
                                                             crate::keycap::binding(("workspace-shortcut", target), hint.clone()).max_w(px(64.))
                                                                 .debug_selector(|| format!("{}-workspace-{hint}", overview_context.unwrap_or("Terminal")))))
                                                     }))
-                                                        .when_some(workspace_statuses.get(&target).and_then(|status| status.badge()), |column, (text, tint)| {
+                                                        .when_some(workspace_statuses.get(&target).filter(|_| !private_sidebar).and_then(|status| status.badge()), |column, (text, tint)| {
                                                             column.child(gpui::div().id(("workspace-status", target)).text_xs().text_color(chrome_style::sidebar_status(tint)).truncate()
                                                                 .tooltip({ let text = text.clone(); move |_, cx| cx.new(|_| pane_view::ControlHint(text.clone().into())).into() })
                                                                 .child(text))
                                                         })
-                                                        .when(!compact, |column| column
+                                                        .when(!compact && !private_sidebar, |column| column
                                                         .when_some(group_summary, |column, summary| column.child(gpui::div().text_xs().text_color(if selected { crate::chrome_style::selected_detail() } else if unread_count > 0 { crate::chrome_style::foreground() } else { crate::chrome_style::muted() }).truncate().child(summary)))
                                                         .when(!entry.description.is_empty(), |column| column.child(gpui::div().text_xs().text_color(if selected { crate::chrome_style::selected_detail() } else { crate::chrome_style::muted() }).truncate().child(entry.description.clone())))
                                                         .when_some(preview, |column, message| {
