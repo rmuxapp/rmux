@@ -4,8 +4,9 @@ let session, timer, alertError = "";
 const tail = location.protocol === "https:";
 let invitation = location.hash.slice(1);
 if (location.hash) history.replaceState(null, "", "/");
-async function request(path, key, endpoint) {
+async function request(path, key, endpoint, view) {
     const headers = { "X-rmux": "1" };
+    if (view) headers["X-Rmux-View"] = view;
     if (endpoint) headers["X-Rmux-Push"] = endpoint;
     if (key) headers.Authorization = "Bearer " + key;
     return fetch(path, {
@@ -13,7 +14,76 @@ async function request(path, key, endpoint) {
         credentials: "omit", signal: AbortSignal.timeout(5000)
     });
 }
-function clearView(message) {
+// Terminal text is fetched only after an explicit tap. A new grant or a
+// reconnect always needs a fresh tap, even for the same numbered pane.
+let screenGrant, reading = false, screenEpoch = 0, expiryTimer, fetchingScreen = false;
+function clearScreen() {
+    clearTimeout(expiryTimer);
+    screenEpoch++;
+    reading = false;
+    fetchingScreen = false;
+    screenGrant = undefined;
+    el("screen").hidden = true;
+    el("output").hidden = true;
+    el("output").textContent = "";
+    el("screenTarget").textContent = "";
+    el("screenHint").textContent = "";
+    el("read").textContent = "View terminal";
+    el("read").setAttribute("aria-expanded", "false");
+}
+function showScreen(info) {
+    if (!info) return clearScreen();
+    if (screenGrant?.id !== info.id) clearScreen();
+    screenGrant = info;
+    el("screen").hidden = false;
+    el("screenTarget").textContent = info.label;
+    el("remaining").textContent = Math.ceil(info.seconds / 60) + " min left";
+    if (!reading) el("screenHint").textContent = "Visible text only. Check your surroundings before opening.";
+}
+async function readScreen() {
+    const peer = session, id = screenGrant?.id;
+    if (!reading || !peer || !id || document.hidden || fetchingScreen) return;
+    fetchingScreen = true;
+    const epoch = ++screenEpoch;
+    const current = () => epoch === screenEpoch && session === peer && !document.hidden;
+    try {
+        const result = await request("/screen", peer.key, null, id);
+        if (!current()) return;
+        if (!result.ok) return clearScreen();
+        const text = await result.text();
+        if (!current()) return;
+        clearTimeout(expiryTimer);
+        expiryTimer = setTimeout(clearScreen, Math.min(6000, screenGrant.seconds * 1000));
+        const output = el("output");
+        output.hidden = result.status === 204;
+        if (output.textContent !== text) output.textContent = text;
+        el("screenHint").textContent = output.hidden
+            ? "Paused · Waiting for the live screen"
+            : "Live · Read only · Swipe to inspect";
+    } catch {
+        if (current()) clearScreen();
+    } finally {
+        if (current()) fetchingScreen = false;
+    }
+}
+el("read").onclick = () => {
+    if (reading) return showScreenAfterHide();
+    if (!screenGrant) return;
+    reading = true;
+    el("read").textContent = "Hide terminal";
+    el("read").setAttribute("aria-expanded", "true");
+    el("screenHint").textContent = "Loading visible text…";
+    readScreen();
+};
+function showScreenAfterHide() {
+    const info = screenGrant;
+    clearScreen();
+    showScreen(info);
+}
+window.addEventListener("pagehide", clearScreen);
+
+function clearView(message, keepScreen = false) {
+    if (!keepScreen) clearScreen();
     el("alerts").hidden = true;
     el("status").textContent = message;
     el("agents").replaceChildren();
@@ -37,7 +107,7 @@ function item(tag, text) {
 }
 function render(reports) {
     clearView("Connected · Read only · " + (reports.length || "No") +
-        (reports.length === 1 ? " live agent" : " live agents"));
+        (reports.length === 1 ? " live agent" : " live agents"), true);
     for (const r of reports) {
         const card = document.createElement("article");
         card.dataset.state = r.state;
@@ -74,6 +144,8 @@ async function poll(peer) {
             if (peer.host !== data.host) return reset("Host changed. Pair again.");
             render(data.reports);
             showAlerts(data.alerts);
+            showScreen(data.view);
+            if (reading) readScreen();
         }
     } catch {
         if (peer !== session || document.hidden) return;
@@ -90,7 +162,7 @@ async function pair(secret) {
         const response = await request(tail ? "/claim" : "/pair", secret);
         if (!response.ok) throw Error();
         session = await response.json();
-        el("host").textContent = tail ? "Device " + session.code : "Host " + session.host;
+        el("host").textContent = "Host " + session.host + " · " + session.code;
         el("pairing").hidden = true;
         el("leave").hidden = false;
         poll(session);

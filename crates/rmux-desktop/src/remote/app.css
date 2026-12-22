@@ -21,3 +21,26 @@ progress {display:block; width:100%; height:.55rem; margin-top:.8rem; accent-col
 #notice, label {font-size:.9rem; color:#b6b6c4}
 #link {width:100%; margin:.6rem 0; color:inherit; background:#1b1e26; padding:.8rem; border:1px solid #555566; border-radius:.65rem; font:inherit}
 #toggle {color:#c7bbff}
+#screen {border-color:#8072bb; min-width:0}
+#remaining {color:#c7bbff}
+#screenTarget,#screenHint {font-size:.875rem; color:#b6b6c4; margin:.45rem 0 .8rem}
+#output {font: .85rem/1.5 ui-monospace,Menlo,monospace; padding:.85rem; margin:.8rem 0; background:#0d0f14; color:#e5e5eb; max-height:45vh; overflow:auto; border-radius:.5rem; white-space:pre; unicode-bidi:isolate}
+#output:focus-visible {outline:2px solid #b7a6fa}
+#read[aria-expanded=false] {background:#b7a6fa; color:#14131b}
+@media (max-width:400px) {main {padding:1rem} header {gap:.4rem} #host {font-size:.8rem}}
+@media (prefers-color-scheme:light) {
+  :root {color-scheme:light; color:#1f2732; background:#fff}
+  header, .row span,#toggle,#remaining {color:#0757a7}
+  header {border-color:#d3dae4}
+  section,article,output,#link {background:#f6f8fb; border-color:#ccd4df}
+  button {background:#fff; border-color:#a5b2c2}
+  #read[aria-expanded=false],#pair {background:#0757a7; color:white}
+  #screen {border-color:#6397cf}
+  #screenHint,#screenTarget,#notice,label,header span,small,#status {color:#515e70}
+  [data-state=Blocked] span,[data-state=Quiet] span {color:#885600}
+  [data-state=Error] span {color:#b4232a}
+  [data-state=Done] span {color:#127041}
+  progress {accent-color:#0757a7}
+  output {color:#0757a7}
+  button:focus-visible {outline-color:#0757a7}
+}

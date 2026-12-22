@@ -1,6 +1,8 @@
-//! Window-scoped read-only status over loopback or an explicit Serve session.
+//! Window-scoped status and separately authorized screen views.
 #[path = "agent_push.rs"]
 mod push;
+#[path = "agent_screen.rs"]
+pub(crate) mod screen;
 #[cfg(unix)]
 #[path = "agent_serve.rs"]
 pub(crate) mod serve_proxy;
@@ -38,6 +40,7 @@ pub struct Report {
     pub progress: Option<u8>,
 }
 struct Grant {
+    view: Option<screen::View>,
     alerts: Option<push::Alerts>,
     key: String,
     code: String,
@@ -79,6 +82,7 @@ impl State {
         })
     }
     fn prune(&mut self, now: Instant) {
+        self.expire_views(now);
         if self.invite.is_some_and(|e| e <= now) {
             self.invite = None
         }
@@ -151,6 +155,7 @@ impl State {
         let json = serde_json::json!({"key":key,"code":code,"host":self.host}).to_string();
         self.invite = None;
         self.pending = Some(Grant {
+            view: None,
             alerts: None,
             code,
             key,
@@ -176,7 +181,7 @@ impl State {
         peer.last = now;
         (
             200,
-            serde_json::json!({"host":self.host,"reports":self.reports,"alerts":peer.alerts.as_ref().map(push::Alerts::status)}).to_string(),
+            serde_json::json!({"host":self.host,"reports":self.reports,"view":peer.view.as_ref().map(|v|v.status(now)),"alerts":peer.alerts.as_ref().map(push::Alerts::status)}).to_string(),
         )
     }
 }
@@ -186,8 +191,10 @@ pub struct Host {
     state: Shared,
     stop: async_channel::Sender<()>,
     pub task: Option<gpui::Task<()>>,
+    last_screen: std::cell::Cell<bool>,
 }
 pub struct Info {
+    pub views: Vec<(String, String, u64)>,
     pub tail: Option<String>,
     pub qr: Option<Arc<QrCode>>,
     pub seconds: u64,
@@ -249,6 +256,7 @@ impl Host {
             state,
             stop,
             task: None,
+            last_screen: Default::default(),
         })
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -279,6 +287,7 @@ impl Host {
         let now = Instant::now();
         state.prune(now);
         Info {
+            views: state.views(now),
             tail: state.tail.as_ref().map(|t| t.authority.clone()),
             qr: state
                 .tail
@@ -454,6 +463,9 @@ fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
             let (code, data) = state.status(key, now);
             respond(code, "application/json", data)
         }
+        "/screen" => header("x-rmux-view")
+            .and_then(|id| state.screen(key, id, now))
+            .unwrap_or_else(deny),
         "/alerts" | "/mute" if state.tail.is_some() => {
             state.prune(now);
             let Some(a) = state

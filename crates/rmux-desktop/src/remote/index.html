@@ -19,6 +19,13 @@
 <input id="link" type="password" required autocomplete="off" placeholder="Private link from QR code">
 <button>Connect</button>
 </form>
+<section id="screen" hidden aria-label="Shared terminal">
+<div class="row"><strong>Terminal</strong><small id="remaining"></small></div>
+<p id="screenTarget"></p>
+<pre id="output" tabindex="0" aria-label="Live terminal text" dir="ltr" translate="no" hidden></pre>
+<p id="screenHint"></p>
+<button id="read" aria-controls="output" aria-expanded="false">View terminal</button>
+</section>
 <div id="agents"></div>
 <section id="alerts" hidden>
 <strong>Attention alerts</strong>

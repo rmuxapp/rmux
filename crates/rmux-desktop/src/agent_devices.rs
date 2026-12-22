@@ -1,12 +1,121 @@
 //! Local device controls for the window that owns the listener.
 use super::*;
-use crate::agent_remote::{Host, Report};
+use crate::agent_remote::{
+    Host, Report,
+    screen::{Target, viewport},
+};
+fn previews(cx: &App) -> bool {
+    cx.global::<Preferences>().agents_previews
+        && cx
+            .try_global::<crate::preferences::AppearanceBaseline>()
+            .is_some_and(|p| p.0.agents_previews)
+}
+impl Root {
+    fn view_target(&self, id: u64, cx: &App) -> Option<(Target, Entity<TerminalView>)> {
+        if !previews(cx) {
+            return None;
+        }
+        for (i, entry) in self.workspace_state.entries.iter().enumerate() {
+            for (j, tab) in entry.workspace.read(cx).tabs.iter().enumerate() {
+                for (k, pane) in tab.read(cx).terminals.iter().enumerate() {
+                    if pane.entity_id().as_u64() != id {
+                        continue;
+                    }
+                    let view = pane.read(cx);
+                    let status = view.program_status.as_ref()?;
+                    if view.session.process_exited()
+                        || status.count != 1
+                        || !matches!(status.record.state, State::Working | State::Blocked)
+                    {
+                        return None;
+                    }
+                    let provider = match status.record.id.as_str() {
+                        "rmux-codex" => "Codex",
+                        "rmux-claude" => "Claude",
+                        _ => return None,
+                    };
+                    return Some((
+                        Target {
+                            terminal: id,
+                            started: view.agent_started,
+                            foreground: view.session.foreground_process_id(),
+                            provider,
+                            location: [i + 1, j + 1, k + 1],
+                        },
+                        pane.clone(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+    fn selected_screen(&self, cx: &App) -> Option<Target> {
+        let b = self.dashboard.as_ref()?;
+        let c = b
+            .visible()
+            .find(|c| Some(c.id) == b.selected && c.window.is_none())?;
+        let (target, _) = self.view_target(c.id.as_u64(), cx)?;
+        (target.started == c.started).then_some(target)
+    }
+    fn review_screen(&mut self, code: String, host_id: String, w: &mut Window, cx: &mut Cx) {
+        let Some(target) = self.selected_screen(cx) else {
+            self.tool().message="Select a working or blocked Codex or Claude agent in this window with previews enabled.".into();
+            return;
+        };
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let msg = format!(
+            "Device {code} on host {host_id} can read the visible text in {} for up to 10 minutes. This may include prompts, paths, credentials and other private output. Check the pane and device code first. The device cannot type.",
+            target.label()
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            "Share this terminal screen?",
+            Some(&msg),
+            &["Cancel", "Share screen"],
+            cx,
+        );
+        cx.spawn_in(w, async move |root, cx| {
+            let ok = matches!(answer.await, Ok(1));
+            drop(permit);
+            if !ok {
+                return;
+            }
+            let _ = root.update(cx, |r, cx| {
+                r.enforce_device_settings(cx);
+                let approved = r
+                    .dashboard
+                    .as_ref()
+                    .is_some_and(|b| b.tools.page == Page::Devices)
+                    && r.selected_screen(cx) == Some(target)
+                    && r.remote.as_ref().is_some_and(|h| {
+                        h.info().host == host_id && h.allow_view(&code, target).is_ok()
+                    });
+                if !approved
+                    && let Some(b) = &mut r.dashboard
+                    && b.tools.page == Page::Devices
+                {
+                    b.tools.message =
+                        "Device or terminal changed. Check both and try again.".into();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 impl Root {
     pub(in crate::window_view) fn enforce_device_settings(&mut self, cx: &App) {
         if let Some(host) = &self.remote
             && agent_tasks::path(cx).as_ref() != Some(&host.profile)
         {
             self.remote = None;
+        } else if !previews(cx)
+            && let Some(h) = &self.remote
+        {
+            h.stop_view(None);
         }
     }
     fn publish_devices(&mut self, cx: &mut Cx) -> bool {
@@ -52,6 +161,20 @@ impl Root {
                 }
             }
         }
+        host.refresh_views(|target| {
+            let (current, pane) = self.view_target(target.terminal, cx)?;
+            if current != target {
+                return None;
+            }
+            let view = pane.read(cx);
+            let text = view
+                .session
+                .try_frame()
+                .ok()
+                .flatten()
+                .and_then(|f| viewport(&f));
+            (target.foreground == view.session.foreground_process_id()).then_some(text)
+        });
         if !host.update(reports) {
             if host.proxy_failed()
                 && let Some(b) = &mut self.dashboard
@@ -63,10 +186,11 @@ impl Root {
             cx.notify();
             return false;
         }
-        if self
-            .dashboard
-            .as_ref()
-            .is_some_and(|b| b.tools.page == Page::Devices)
+        if host.screen_changed()
+            || self
+                .dashboard
+                .as_ref()
+                .is_some_and(|b| b.tools.page == Page::Devices)
         {
             cx.notify()
         }
@@ -127,6 +251,19 @@ impl Root {
         if let Some(host) = &self.remote {
             let info = host.info();
             match key {
+                "v" => {
+                    let Some((code, online, _)) = info
+                        .devices
+                        .get(self.dashboard.as_ref().unwrap().tools.index)
+                    else {
+                        return;
+                    };
+                    if info.views.iter().any(|v| v.0 == *code) {
+                        host.stop_view(Some(code));
+                    } else if *online {
+                        self.review_screen(code.clone(), info.host, w, cx);
+                    }
+                }
                 "b" if info.tail.is_some() => {
                     let Some((code, _, alerts)) = info
                         .devices
@@ -326,7 +463,7 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
         return body.child(panel().p_5().gap_3()
             .child(row().child(title("Monitor this window")).child(badge("Off",color::muted()).ml_2()))
             .child(muted("See agent status and progress on a phone or another computer."))
-            .child(muted("Shares numbered workspaces, tabs and panes. Names, folders, prompts and terminal contents stay private. Devices cannot type or launch commands."))
+            .child(muted("Shares numbered workspaces, tabs and panes. Viewing a terminal requires separate approval. Devices cannot type or launch commands."))
             .when(cfg!(unix),|d|d.child(muted("Use Tailscale on both devices for a one-time QR code, or connect with an SSH tunnel and approve matching codes.")))
             .child(row().when(cfg!(unix),|d|d.child(primary(action("t","Connect via Tailscale",cx)).py_1())).child(action("p","Pair via SSH",cx))));
     };
@@ -336,7 +473,21 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
         .child(
             row()
                 .child(title(format!("Host {}", info.host)))
-                .child(badge("Status only", color::success()).ml_2())
+                .child(
+                    badge(
+                        if info.views.is_empty() {
+                            "Status only"
+                        } else {
+                            "Screen shared"
+                        },
+                        if info.views.is_empty() {
+                            color::success()
+                        } else {
+                            color::warning()
+                        },
+                    )
+                    .ml_2(),
+                )
                 .child(action("x", "Stop sharing", cx).ml_auto()),
         )
         .child(muted(format!(
@@ -396,10 +547,17 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
         body = body.child(row().child(action("p", "Pair another device", cx)));
     }
     body = body.child(title("Paired devices"));
+    let selected = root.selected_screen(cx);
     if info.devices.is_empty() {
-        body = body.child(muted("No devices have access."))
+        body = body.child(muted("No devices have access."));
+    } else if let Some(target) = selected {
+        body = body.child(muted(format!("Selected terminal · {}", target.label())));
+    } else {
+        body=body.child(muted("Select a working or blocked Codex or Claude agent in this window, then press D. Live previews must be on."));
     }
     for (i, (code, online, alerts)) in info.devices.into_iter().enumerate() {
+        let sharing = info.views.iter().find(|v| v.0 == code);
+        let device = code.clone();
         let revoke = code.clone();
         body = body.child(
             row()
@@ -414,6 +572,32 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                     badge("Connected", color::success()).ml_2().mr_2()
                 } else {
                     badge("Offline", color::muted()).ml_2().mr_2()
+                })
+                .when(sharing.is_some() || online && selected.is_some(), |d| {
+                    d.child(
+                        button(
+                            ("device-screen", i),
+                            if sharing.is_some() {
+                                "Stop screen"
+                            } else {
+                                "Share screen"
+                            },
+                            false,
+                            cx,
+                            move |r, w, cx| {
+                                if r.remote
+                                    .as_ref()
+                                    .and_then(|h| h.info().devices.get(i).cloned())
+                                    .is_some_and(|d| d.0 == device)
+                                {
+                                    r.tool().index = i;
+                                    r.device_key("v", w, cx);
+                                }
+                            },
+                        )
+                        .mr_2()
+                        .when(t.index == i, |d| d.child(crate::keycap::cap("V"))),
+                    )
                 })
                 .when(info.tail.is_some(), |d| {
                     let label = alerts.map_or("Allow alerts", |_| "Disable alerts");
@@ -442,6 +626,11 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                     .ml_auto(),
                 ),
         );
+        if let Some((_, label, minutes)) = sharing {
+            body = body.child(
+                muted(format!("Sharing {label} · {minutes} min left")).text_color(color::warning()),
+            );
+        }
     }
     body.child(muted(
         "Closing this window, disabling Agents or enabling privacy mode revokes all devices.",
@@ -493,5 +682,73 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(root.read(cx).remote.is_none()));
+    }
+    #[gpui::test]
+    fn agent_devices_screen_cancel_approve_target_change(cx: &mut gpui::TestAppContext) {
+        use crate::window_view::agent_ui_tests::{pane, report};
+        setup(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("prefs.json"));
+        prefs.agents_enabled = true;
+        prefs.agents_previews = true;
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let h = cx.add_window(workspace);
+        let terminal = h
+            .update(cx, |r, _, cx| {
+                let t = pane(r, 0, cx);
+                report(t.clone(), "Codex", super::State::Working, cx);
+                t.update(cx, |v, _| {
+                    v.program_status.as_mut().unwrap().record.id = "rmux-codex".into()
+                });
+                t
+            })
+            .unwrap();
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a d p");
+        cx.simulate_prompt_answer("Start pairing");
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            r.remote.as_ref().unwrap().paired_fixture();
+            assert!(r.selected_screen(cx).is_some());
+        })
+        .unwrap();
+        let count = |cx: &mut gpui::TestAppContext| {
+            h.update(cx, |r, _, _| r.remote.as_ref().unwrap().info().views.len())
+                .unwrap()
+        };
+        for (answer, n) in [("Cancel", 0), ("Share screen", 1)] {
+            keys(cx, "v");
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(count(cx), n);
+        }
+        cx.update(|cx| cx.global_mut::<Preferences>().agents_previews = false);
+        cx.run_until_parked();
+        assert_eq!(count(cx), 0);
+        cx.update(|cx| cx.global_mut::<Preferences>().agents_previews = true);
+        cx.run_until_parked();
+        keys(cx, "v");
+        cx.simulate_prompt_answer("Share screen");
+        cx.run_until_parked();
+        assert_eq!(count(cx), 1);
+        keys(cx, "v");
+        assert_eq!(count(cx), 0);
+        keys(cx, "v");
+        cx.simulate_prompt_answer("Share screen");
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            terminal.update(cx, |v, _| {
+                v.agent_started += std::time::Duration::from_secs(1)
+            });
+            r.publish_devices(cx);
+        })
+        .unwrap();
+        assert_eq!(count(cx), 0);
     }
 }

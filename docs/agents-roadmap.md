@@ -121,7 +121,18 @@ A 390 × 780 headless browser fixture with mocked push APIs covered enabling
 and muting alerts and removing the dashboard after revocation. Offscreen
 GPUI covered the paired device row. Live delivery, browser subscriptions,
 Home Screen installation and physical background wake remain unverified.
-Remote terminal access, launch and resume remain open.
+A separate desktop confirmation grants one paired device up to ten
+minutes of read-only terminal text for a selected agent. Sixteen focused
+tests passed, including denial across devices, revocation, expiry, stale
+host and device checks, changed agent identity, disabled previews, hidden
+cells, oversized output and scrolled history. A 390 × 844 headless Chrome
+fixture paired with an offscreen GPUI host over actual loopback HTTP.
+It opened and hid the synthetic PTY output, reopened it, and cleared the
+text after desktop revocation while keeping status available. Dark and
+light screenshots used synthetic reports. Foreground process groups are
+sampled where available and are not proof of provider identity. Live
+devices, independent review, remote input ownership, launch and resume
+remain open.
 
 GitHub in Worktrees previews origin locally, then requests an explicit read
 of open issues, pull requests and combined check states. Fixture tests cover

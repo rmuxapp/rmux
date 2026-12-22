@@ -392,10 +392,10 @@ loopback port for this window.
 
 **Both connection methods**
 
-The browser shows live status, progress, a generic provider label and
-   numbered locations for this window, including future sessions. Status is
-   reported by programs. Names, paths, prompts and terminal output stay
-   local. There are no terminal input, launch or resume controls here.
+Pairing shares status, progress, a generic provider label and numbered
+locations for this window, including future sessions. Programs supply their
+own status. The default view omits names, paths, prompts and terminal text.
+Devices cannot type, launch commands or resume sessions.
 
 A host session lasts up to eight hours. Up to four browser tabs can pair.
 Repeat on another host with a different port and use a separate tab.
@@ -410,6 +410,31 @@ to revoke a device or **X** to stop all sharing for this window. The listener
 also stops after the last grant and pairing request expire or are removed.
 Closing the window, changing profiles, turning off Agents or enabling privacy
 mode ends sharing. Already received data cannot be recalled.
+
+#### Share one terminal screen
+
+1. With **Live terminal previews** enabled, highlight a working or blocked
+   Codex or Claude agent in this window. Press **D** for Devices.
+2. Use **↑↓** to choose a connected device. Compare its code with the
+   browser, verify the workspace, tab and pane, then press **V** and confirm
+   **Share screen**. Only share with a trusted device. Visible output can
+   include passwords, prompts and paths. The host cannot prevent copying.
+3. Tap **View terminal** in the browser. The text refreshes about every two
+   seconds. Swipe inside it to inspect long lines. **Hide terminal** clears
+   the display. It leaves permission in place. Press **V** on the desktop
+   to stop this device’s screen access while leaving status available.
+
+The sidebar shows **Screen on** while a screen grant is active. Each grant
+lasts up to ten minutes. The host pauses output while the pane is scrolled
+into history or a frame is unavailable or larger than 32 KiB. The viewer
+omits hidden cells, color and interactive controls. Check the actual terminal
+before making decisions.
+
+A changed agent, numbered location or observed foreground process group
+ends screen sharing. Turning off previews ends all screen grants. Losing
+contact for ten seconds or an expired host snapshot also ends the grant.
+A hidden browser tab clears the text. Returning to it requires a new tap,
+and a lost grant requires new desktop approval.
 
 ### Launch an agent
 
