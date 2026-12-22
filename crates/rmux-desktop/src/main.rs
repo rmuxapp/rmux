@@ -694,7 +694,7 @@ struct TerminalView {
     agent_started: std::time::Instant,
     agent_elapsed: Option<std::time::Duration>,
     agent_directory: Option<std::path::PathBuf>,
-    agent_snooze: Option<(u64, std::time::Instant)>,
+    agent_snooze: Option<agent_stall::Snooze>,
     program_status: Option<rmux_terminal::program_status::Summary>,
     program_status_revision: u64,
     status_details: Option<Vec<rmux_terminal::program_status::Record>>,

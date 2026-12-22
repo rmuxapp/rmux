@@ -1218,6 +1218,118 @@ fn agent_dashboard_inbox_snooze_restore_and_open(cx: &mut gpui::TestAppContext) 
     .unwrap();
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn agent_dashboard_inbox_snooze_sleep_and_review(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    let (blocked, other) = h
+        .update(cx, |root, _, cx| {
+            let blocked = pane(root, 0, cx);
+            let other = pane(root, 1, cx);
+            report(blocked.clone(), "Codex", State::Blocked, cx);
+            report(other.clone(), "Claude", State::Done, cx);
+            blocked.update(cx, |v, _| {
+                let record = &mut v.program_status.as_mut().unwrap().record;
+                record.title = "Verify checkout retries".into();
+                record.message = "Waiting for approval to run integration tests.".into();
+            });
+            other.update(cx, |v, _| {
+                let record = &mut v.program_status.as_mut().unwrap().record;
+                record.title = "Check receipt totals".into();
+                record.message = "Verified tax rounding on partial refunds.".into();
+            });
+            (blocked, other)
+        })
+        .unwrap();
+    let keys = |cx: &mut gpui::TestAppContext, text: &str| {
+        cx.simulate_keystrokes(h.into(), text);
+        cx.run_until_parked();
+    };
+    keys(cx, "ctrl-alt-a i s 3");
+    cx.update(|cx| {
+        assert_eq!(blocked.read(cx).agent_snooze_minutes(), Some(15));
+        assert!(blocked.read(cx).agent_needs_attention());
+        assert!(other.read(cx).agent_snooze.is_none());
+        blocked.update(cx, |v, _| {
+            v.agent_snooze.as_mut().unwrap().simulate_sleep(480)
+        });
+    });
+    let refresh = |cx: &mut gpui::TestAppContext| {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(550));
+        cx.run_until_parked();
+    };
+    refresh(cx);
+    cx.update(|cx| assert_eq!(blocked.read(cx).agent_snooze_minutes(), Some(7)));
+    keys(cx, "2 s");
+    cx.update(|cx| assert!(other.read(cx).agent_snooze.is_none()));
+    let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+    let review = visual.debug_bounds("inbox-review").unwrap();
+    let open = visual.debug_bounds("inbox-open").unwrap();
+    assert_eq!(review.size.height, open.size.height);
+    cx.simulate_window_resize(h.into(), gpui::size(gpui::px(740.), gpui::px(750.)));
+    keys(cx, "r 4");
+    let heading = visual.debug_bounds("inbox-heading").unwrap();
+    assert!(heading.size.width > gpui::px(260.) && heading.size.height > gpui::px(20.));
+    cx.update(|cx| {
+        assert!(other.read(cx).agent_review);
+        assert!(!blocked.read(cx).agent_review);
+    });
+    keys(cx, "r 3");
+    cx.update(|cx| {
+        assert!(!other.read(cx).agent_review);
+        blocked.update(cx, |v, _| {
+            v.agent_snooze.as_mut().unwrap().simulate_sleep(420)
+        });
+    });
+    refresh(cx);
+    cx.update(|cx| assert_eq!(blocked.read(cx).agent_snooze_minutes(), None));
+    keys(cx, "1 s");
+    cx.update(|cx| assert_eq!(blocked.read(cx).agent_snooze_minutes(), Some(15)));
+}
+
+#[gpui::test]
+fn agent_dashboard_inbox_stale_actions_are_scoped(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    let (first, second) = h
+        .update(cx, |root, _, cx| {
+            let first = pane(root, 0, cx);
+            let second = pane(root, 1, cx);
+            report(first.clone(), "Codex", State::Blocked, cx);
+            report(second.clone(), "Claude", State::Blocked, cx);
+            (first, second)
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-a i s");
+    cx.update(|cx| {
+        assert_eq!(first.read(cx).agent_snooze_minutes(), Some(15));
+        assert_eq!(second.read(cx).agent_snooze_minutes(), None);
+        report(first.clone(), "Codex", State::Done, cx);
+        report(second.clone(), "Claude", State::Done, cx);
+    });
+    let refresh = |cx: &mut gpui::TestAppContext| {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(550));
+        cx.run_until_parked();
+    };
+    refresh(cx);
+    cx.simulate_keystrokes(h.into(), "2");
+    // A new live report removes the selected item from Completed.
+    cx.update(|cx| report(first.clone(), "Codex", State::Working, cx));
+    refresh(cx);
+    cx.simulate_keystrokes(h.into(), "r");
+    cx.update(|cx| assert!(!second.read(cx).agent_review));
+    cx.simulate_keystrokes(h.into(), "enter r");
+    cx.update(|cx| {
+        assert!(second.read(cx).agent_review);
+        assert!(!first.read(cx).agent_review);
+    });
+}
+
 #[gpui::test]
 fn agent_dashboard_launcher_escape_and_inbox_stale(cx: &mut gpui::TestAppContext) {
     setup(cx);
@@ -1269,7 +1381,7 @@ fn agent_dashboard_compact_toolbar_and_modal(cx: &mut gpui::TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 fn agent_quiet_usage_matching_and_exit(cx: &mut gpui::TestAppContext) {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     setup(cx);
     cx.update(|cx| {
         let mut prefs = cx.global::<Preferences>().clone();
@@ -1317,10 +1429,7 @@ fn agent_quiet_usage_matching_and_exit(cx: &mut gpui::TestAppContext) {
         term.update(cx, |v, cx| {
             v.refresh_stall(cx);
             assert!(v.agent_quiet(), "another program must not inherit usage");
-            v.agent_snooze = Some((
-                v.program_status_revision,
-                Instant::now() + Duration::from_secs(60),
-            ));
+            v.agent_snooze = Some(crate::agent_stall::Snooze::new(v.program_status_revision));
             v.program_status.as_mut().unwrap().record.id = "rmux-claude".into();
             assert!(!v.agent_quiet(), "fresh usage before the next timer tick");
             assert_eq!(v.agent_quiet_minutes(), None);
@@ -1369,7 +1478,9 @@ fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     cx.update(|cx| {
         assert!(!term.read(cx).agent_quiet());
-        term.update(cx, |v, _| v.agent_last_report = Some(crate::agent_usage::ReportTime::now()));
+        term.update(cx, |v, _| {
+            v.agent_last_report = Some(crate::agent_usage::ReportTime::now())
+        });
         cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
     });
     cx.run_until_parked();

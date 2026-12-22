@@ -1204,3 +1204,19 @@ questions, spoofed attribution, access loss, expiry and keyboard navigation.
 Offscreen GPUI renders at 1160 × 840 dark and 740 × 790 light show sample
 messages. Live provider use of the commands remains unverified. Replying
 cannot wake an idle provider or type into its terminal.
+
+### Phase 3 follow-up — Inbox snooze and keyboard review
+
+A snooze uses the earlier of the awake and suspend-aware deadlines.
+If the suspend-aware clock is unavailable, the awake deadline still
+applies. The quiet threshold continues to measure awake time only.
+S snoozes or restores one request. R queues completed work for review
+or returns it to Completed without approving task dependencies.
+
+17 focused macOS checks passed, including simulated sleep, clock loss,
+two simultaneous blocked agents, a changed selection before review,
+quiet notice deduplication and matching provider progress. Offscreen
+GPUI captures used sample reports at 1180 × 800 dark and 740 × 750
+light. A narrow detail heading that rendered as an ellipsis now wraps.
+The fixture checks heading bounds and matching action heights. Physical
+suspend and notification banner delivery were not exercised.

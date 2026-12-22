@@ -364,11 +364,7 @@ impl WorkspaceWindow {
                         .unwrap_or_else(|| view.agent_started.elapsed())
                         .as_secs(),
                     review: view.agent_review,
-                    snooze_minutes: view.agent_snooze.and_then(|(rev, until)| {
-                        let left = until.saturating_duration_since(std::time::Instant::now());
-                        (rev == view.program_status_revision && !left.is_zero())
-                            .then(|| left.as_nanos().div_ceil(60_000_000_000) as u64)
-                    }),
+                    snooze_minutes: view.agent_snooze_minutes(),
                 };
                 if previews
                     && (!board.local || destination.is_none())

@@ -27,6 +27,13 @@ use std::{
     time::{Duration, Instant},
 };
 use text_field::{EditEvent, TextField};
+#[derive(Clone, Copy)]
+enum InboxAction {
+    Open,
+    Snooze,
+    Review,
+}
+
 type Root = WorkspaceWindow;
 type Cx<'a> = Context<'a, Root>;
 
@@ -740,7 +747,7 @@ impl Root {
     fn request_action(
         &mut self,
         target: (EntityId, u64),
-        snooze: bool,
+        action: InboxAction,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -756,25 +763,35 @@ impl Root {
         else {
             return;
         };
-        if snooze {
-            let until =
-                c.snooze_minutes.is_none().then(|| (c.revision, Instant::now() + Duration::from_secs(900)));
-            if let Some(term) = c.terminal.upgrade() {
-                term.update(cx, |v, _| {
-                    if v.program_status_revision == c.revision && v.agent_needs_attention() {
-                        v.agent_snooze = until;
-                    }
-                });
+        match action {
+            InboxAction::Open => {
+                b.filter = Filter::All;
+                b.selected = Some(target.0);
+                b.expanded = false;
+                self.open_card(target.0, w, cx);
+                return;
             }
-            b.tools.request = None;
-            b.tools.changed = false;
-            self.refresh_dashboard(w.window_handle(), cx);
-        } else {
-            b.filter = Filter::All;
-            b.selected = Some(target.0);
-            b.expanded = false;
-            self.open_card(target.0, w, cx);
+            InboxAction::Snooze if c.attention() => {
+                let snooze = c.snooze_minutes.is_none().then(|| crate::agent_stall::Snooze::new(c.revision));
+                if let Some(term) = c.terminal.upgrade() {
+                    term.update(cx, |v, _| {
+                        if v.program_status_revision == c.revision && v.agent_needs_attention() {
+                            v.agent_snooze = snooze;
+                        }
+                    });
+                }
+            }
+            InboxAction::Review if c.state == State::Done => {
+                if let Some(term) = c.terminal.upgrade() {
+                    term.update(cx, |v, _| v.agent_review = !c.review);
+                }
+            }
+            _ => return,
         }
+        b.tools.request = None;
+        b.tools.changed = false;
+        b.tools.list_scroll.scroll_to_item(0);
+        self.refresh_dashboard(w.window_handle(), cx);
     }
     pub(super) fn agent_tool_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) {
         let b = self.dashboard.as_mut().unwrap();
@@ -968,13 +985,15 @@ impl Root {
                     t.changed = false;
                 }
                 "enter" if t.changed => t.changed = false,
-                "enter" | "s"
-                    if t.request.is_some()
-                        && !t.changed
-                        && (key != "s" || matches!(t.bucket, 0 | 2)) =>
-                {
-                    let target = t.request.unwrap();
-                    self.request_action(target, key == "s", w, cx);
+                "enter" | "s" | "r" if !t.changed => {
+                    let Some(target) = t.request else { return };
+                    let action = match (key, t.bucket) {
+                        ("enter", _) => InboxAction::Open,
+                        ("s", 0 | 2) => InboxAction::Snooze,
+                        ("r", 1 | 3) => InboxAction::Review,
+                        _ => return,
+                    };
+                    self.request_action(target, action, w, cx);
                 }
                 _ => return,
             }
@@ -1843,6 +1862,12 @@ impl Root {
                             ("R", "Refresh"),
                             ("Esc", "Back"),
                         ]
+                    } else if t.inbox() && t.request.is_none() {
+                        &[("Tab", "Filter"), ("Esc", "Back")]
+                    } else if t.inbox() && t.changed {
+                        &[("↑↓", "Select"), ("Tab", "Filter"), ("Enter", "Confirm"), ("Esc", "Back")]
+                    } else if t.inbox() && matches!(t.bucket, 1 | 3) {
+                        &[("↑↓", "Select"), ("Tab", "Filter"), ("R", "Review"), ("Enter", "Open"), ("Esc", "Back")]
                     } else if t.inbox() {
                         &[
                             ("↑↓", "Select"),
@@ -2277,7 +2302,9 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         .gap_2()
         .max_h(px(if width < 650. { 160. } else { 450. }))
         .overflow_y_scroll();
-    let mut detail = panel().flex_1();
+    let mut detail = panel()
+        .when(width >= 650., |d| d.flex_1())
+        .when(width < 650., |d| d.w_full().flex_shrink_0());
     for c in b.cards.iter().filter(|c| t.accepts(c, b.local)) {
         let target = (c.id, c.revision);
         let selected = t.request == Some(target);
@@ -2336,11 +2363,13 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                 row()
                     .justify_between()
                     .child(badge(c.badge, tint))
-                    .child(muted(duration(c.elapsed))),
+                    .child(muted(format!("Elapsed · {}", duration(c.elapsed)))),
             )
             .child(
                 div()
-                    .child(title(task.clone()).text_size(px(21.)).truncate())
+                    .w_full()
+                    .child(title(task.clone()).text_size(px(21.)).w_full()
+                        .debug_selector(|| "inbox-heading".into()))
                     .child(muted(format!("{} · {} / {}", c.app, c.name, c.location))),
             )
             .when(previews && !c.message.is_empty(), |d| {
@@ -2383,7 +2412,9 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         }
         if c.attention() {
             detail = detail.child(
-                muted(if let Some(minutes) = c.quiet_minutes {
+                muted(if let Some(minutes) = c.snooze_minutes {
+                    format!("Returns to Needs attention in {minutes} min if the request is still active.")
+                } else if let Some(minutes) = c.quiet_minutes {
                     format!("No progress update for {minutes} min. The agent still reports working. Check the terminal before taking action.")
                 } else {
                     "Check the current prompt in the terminal. Snoozing only pauses this reminder.".into()
@@ -2409,8 +2440,8 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                         },
                         false,
                         cx,
-                        move |r, w, cx| r.mark_review(target, w, cx),
-                    ))
+                        move |r, w, cx| r.request_action(target, InboxAction::Review, w, cx),
+                    ).child(crate::keycap::cap("R")).debug_selector(|| "inbox-review".into()))
                 })
                 .when(matches!(t.bucket, 0 | 2), |d| {
                     d.child(
@@ -2419,7 +2450,7 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                             if c.snooze_minutes.is_some() { "Restore" } else { "Snooze 15m" },
                             false,
                             cx,
-                            move |r, w, cx| r.request_action(target, true, w, cx),
+                            move |r, w, cx| r.request_action(target, InboxAction::Snooze, w, cx),
                         )
                         .child(crate::keycap::cap("S")),
                     )
@@ -2430,9 +2461,11 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                         "Open terminal",
                         true,
                         cx,
-                        move |r, w, cx| r.request_action(target, false, w, cx),
+                        move |r, w, cx| r.request_action(target, InboxAction::Open, w, cx),
                     ))
+                    .py_1()
                     .ml_auto()
+                    .debug_selector(|| "inbox-open".into())
                     .child(crate::keycap::cap("↵")),
                 ),
         );

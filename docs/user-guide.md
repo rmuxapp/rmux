@@ -1436,10 +1436,12 @@ output don't reset the timer. A long-running task can still be
 healthy. rmux leaves the process and the provider's state unchanged.
 
 Open the terminal from the Inbox or use the next-attention shortcut.
-Press **S** in the Inbox to snooze the entry for 15 minutes. Check
-**Snoozed** or the selected agent’s **Summary** for the time remaining.
-New progress clears the quiet flag and snooze. The sidebar, Mission Control and macOS
-menu bar keep showing live attention status during snooze.
+Press **S** in the Inbox to snooze just that request for 15 minutes.
+Check **Snoozed** or the selected agent’s **Summary** for the time left.
+On macOS and Linux the 15 minutes include sleep when the system clock
+that tracks suspend is available. Quiet alerts count awake time only.
+New progress clears the quiet flag and snooze. The sidebar, Mission Control
+and macOS menu bar keep showing live attention status during snooze.
 
 Each quiet period generates at most one notice. Turn off **Agent
 notifications** to keep only the live indicators. OS banners also require
@@ -1449,12 +1451,18 @@ Existing notices remain in notification history.
 ### Triage requests
 
 Press **I** in Agents. Choose **1** Needs attention, **2** Completed,
-**3** Snoozed or **4** Review. Use the arrow keys to select a report.
-**Enter** opens its terminal. **S** snoozes an attention request for
-15 minutes or restores a snoozed request. The sidebar and menu bar still
-show live status. Use **Queue review** on completed work, then **Mark
-reviewed** to return it to Completed. These choices are attached to the
-live report and clear when its status changes or the terminal closes.
+**3** Snoozed or **4** Review. **5** opens Scheduled when a saved task
+board is available. **Tab** cycles filters. Use **↑↓** to select a report.
+**Enter** opens its terminal. If the selection changed while you were
+reading, press **Enter** to confirm the new selection first.
+
+- In Needs attention, **S** snoozes a request for 15 minutes. In
+  Snoozed, **S** restores the request immediately.
+- In Completed, **R** queues the selected report for review. In Review,
+  **R** marks it reviewed and returns it to Completed. This only organizes
+  the Inbox. Task board approval is separate.
+
+These choices clear when the report changes or the terminal closes.
 **Esc** returns to the cards.
 
 ## Notifications and diagnostics

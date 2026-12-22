@@ -4,6 +4,47 @@ use gpui::{App, Context, Task};
 use rmux_terminal::program_status::State;
 use std::time::{Duration, Instant};
 
+// A reminder is a user deadline. Sleeping should count toward it, even
+// though it must not count as a lack of progress by a working provider.
+#[derive(Clone, Copy)]
+pub(crate) struct Snooze {
+    revision: u64,
+    awake_until: Instant,
+    until: Option<Duration>,
+}
+
+impl Snooze {
+    const INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+    pub(crate) fn new(revision: u64) -> Self {
+        Self {
+            revision,
+            awake_until: Instant::now() + Self::INTERVAL,
+            until: crate::continuous_clock::continuous()
+                .and_then(|t| t.checked_add(Self::INTERVAL)),
+        }
+    }
+
+    fn remaining(self, revision: u64, now: Instant, elapsed: Option<Duration>) -> Option<u64> {
+        if revision != self.revision {
+            return None;
+        }
+        let awake = self.awake_until.saturating_duration_since(now);
+        let left = self
+            .until
+            .zip(elapsed)
+            .map_or(awake, |(end, t)| awake.min(end.saturating_sub(t)));
+        (!left.is_zero()).then(|| left.as_nanos().div_ceil(60_000_000_000) as u64)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_sleep(&mut self, seconds: u64) {
+        self.until = self
+            .until
+            .map(|t| t.saturating_sub(Duration::from_secs(seconds)));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Watch {
     timer: Option<Task<()>>,
@@ -49,6 +90,18 @@ impl TerminalView {
                 .program_status
                 .as_ref()
                 .is_some_and(|s| matches!(s.record.state, State::Blocked | State::Error))
+    }
+
+    pub(crate) fn agent_snooze_minutes(&self) -> Option<u64> {
+        let snooze = self.agent_snooze?;
+        if !self.agent_needs_attention() {
+            return None;
+        }
+        snooze.remaining(
+            self.program_status_revision,
+            Instant::now(),
+            crate::continuous_clock::continuous(),
+        )
     }
 
     fn stall_limit(&self, cx: &App) -> Option<u64> {
@@ -99,7 +152,10 @@ impl TerminalView {
 
     fn check_stall(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
         let limit = self.stall_limit(cx);
-        let mut activity = self.agent_last_report.map(|t| t.awake).max(self.stall.progress);
+        let mut activity = self
+            .agent_last_report
+            .map(|t| t.awake)
+            .max(self.stall.progress);
         if limit.is_some()
             && let Some(monitor) = &self.agent_usage
             && let Some(summary) = &self.program_status
@@ -123,10 +179,7 @@ impl TerminalView {
             && self.stall.notified != Some(at)
         {
             self.stall.notified = Some(at);
-            let snoozed = self
-                .agent_snooze
-                .is_some_and(|(rev, until)| rev == self.program_status_revision && until > now);
-            if !snoozed
+            if self.agent_snooze_minutes().is_none()
                 && cx.global::<Preferences>().agents_notifications
                 && cx.global::<AppearanceBaseline>().0.agents_notifications
             {
@@ -141,5 +194,39 @@ impl TerminalView {
             }
         }
         limit.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_snooze_boundaries_and_clock_loss() {
+        let now = Instant::now();
+        let start = Duration::from_secs(100);
+        let snooze = Snooze {
+            revision: 8,
+            awake_until: now + Snooze::INTERVAL,
+            until: Some(start + Snooze::INTERVAL),
+        };
+        assert_eq!(snooze.remaining(9, now, Some(start)), None);
+        assert_eq!(
+            snooze.remaining(8, now, Some(start + Duration::from_secs(899))),
+            Some(1)
+        );
+        assert_eq!(
+            snooze.remaining(8, now, Some(start + Snooze::INTERVAL)),
+            None
+        );
+        assert_eq!(
+            snooze.remaining(8, now + Duration::from_secs(60), None),
+            Some(14)
+        );
+        assert_eq!(snooze.remaining(8, now + Snooze::INTERVAL, None), None);
+        assert_eq!(
+            snooze.remaining(8, now + Snooze::INTERVAL, Some(start)),
+            None
+        );
     }
 }
