@@ -2009,5 +2009,14 @@ late cancellation, a matched reply and EOF. That check passed 50 additional
 runs. The installed provider tests covered normal reads and replies with
 local model responses. Cancellation was driven directly over stdio.
 Offscreen GPUI renders showed a cancelled wait beside two other tasks at
-1120 × 800 dark and 740 × 850 light. A live provider cancelling a tool
-call remains unverified.
+1120 × 800 dark and 740 × 850 light.
+
+The offline provider check now sends **Esc** to Codex CLI 0.179.0 after
+rmux registers a directed team_wait. The test waits for both Cancelled in
+the channel and idle in the terminal before sending a follow-up prompt.
+Codex starts a second wait in the same session. Task 1 replies only after
+that wait registers. The test checks that Codex returns the matching task,
+post number and text to the local model fixture and finishes the turn.
+Offscreen GPUI captures at 1040 × 730 showed Waiting, Cancelled and Matched
+during this sequence. Live model decisions and interruption in other CLI
+versions remain unverified.

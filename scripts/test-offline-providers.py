@@ -39,6 +39,9 @@ def conversation(request):
                     yield message["role"], block["text"]
 
 
+WAIT = "team_wait"
+RETRY = "team_wait_again"
+AFTER_ESCAPE = "Continue after cancellation."
 READ = '"$RMUX_CLI" channel read'
 REPLY = 'printf verified | "$RMUX_CLI" channel reply 1'
 
@@ -49,10 +52,16 @@ def events(path, model, command=None):
         item = dict(id="msg_1", type="message", role="assistant", status="completed",
                     content=[dict(type="output_text", text=ANSWER, annotations=[])])
         if command:
-            kind = "read" if command == READ else "reply"
-            args = {} if command == READ else {"text": "verified", "reply_to": 1}
-            item = dict(id="fc_" + kind, type="function_call", status="completed",
-                        namespace="mcp__rmux_team", name="team_" + kind, call_id="call_" + kind,
+            wait_args = {"after": 2, "reply_to": 2, "from": 1, "seconds": 60}
+            kind, args = {
+                READ: ("read", {}),
+                REPLY: ("reply", {"text": "verified", "reply_to": 1}),
+                WAIT: ("wait", wait_args),
+                RETRY: ("wait", wait_args),
+            }[command]
+            suffix = "retry" if command == RETRY else kind
+            item = dict(id="fc_" + suffix, type="function_call", status="completed",
+                        namespace="mcp__rmux_team", name="team_" + kind, call_id="call_" + suffix,
                         arguments=json.dumps(args))
         response = dict(id="resp_1", object="response", created_at=int(time.time()),
                         model=model, output=[item], status="completed",
@@ -120,7 +129,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 results = [item.get("output") for item in request.get("input", [])
                            if item.get("type") == "function_call_output"]
                 assert any(t.get("name") == "mcp__rmux_team" for t in request.get("tools", []))
-            if not results and not self.server.step:
+            if self.server.step == 3 and messages and messages[-1] == ("user", AFTER_ESCAPE):
+                command = RETRY
+                self.server.step = 4
+            elif not results and not self.server.step:
                 command = READ
                 self.server.step = 1
             elif results:
@@ -132,6 +144,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 elif (self.server.step == 2 and '"sequence":2' in result
                       and '"reply_to":1' in result):
                     self.server.step = 3
+                    if path == "/responses":
+                        command = WAIT
+                elif (self.server.step == 4 and '"matched_sequence":3' in result
+                      and '"matched_task":1' in result and '"outcome":"message"' in result
+                      and "Confirmed after interruption." in result):
+                    self.server.step = 5
         for event in events(path, model, command):
             self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
 
@@ -163,6 +181,10 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
         captured = None
         states = []
         accepted = 0
+        control = Path(os.environ["RMUX_TEST_WAIT_DIR"]) if server.team and provider == "codex" else None
+        interrupted_sid = None
+        resumed_at = 0
+        prompt_start = 0
         deadline = time.monotonic() + 15
         try:
             while time.monotonic() < deadline:
@@ -188,17 +210,28 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                         time.sleep(0.1)
                         os.write(fd, b"\r")
                     states = re.findall(rb"7501;state=([a-z]+):id=rmux-" + provider.encode(), out)
-                    # Only these two generated tool calls, in a disposable PTY.
+                    # Only these generated tool calls, in a disposable PTY.
                     # Choose the one-call approval, never session or persistent trust.
-                    if (server.team and provider == "codex" and server.step in (1, 2)
+                    if (server.team and provider == "codex" and server.step in (1, 2, 3, 4)
                             and accepted + 1 == server.step and states[-1:] == [b"blocked"]):
-                        expected = b"team_read" if server.step == 1 else b"team_reply"
-                        prompt = plain[-1500:]
+                        expected = [b"team_read", b"team_reply", b"team_wait", b"team_wait"][server.step - 1]
+                        prompt = plain[prompt_start:][-1500:]
                         if (b'Allow the rmux_team MCP server to run tool "' + expected + b'"?' in prompt
                                 and b"1. Allow " in prompt
                                 and b"Run the tool and continue" in prompt):
                             accepted += 1
+                            time.sleep(0.15)
                             os.write(fd, b"\r")
+                if control and captured and not interrupted_sid and (control / "waiting").exists():
+                    interrupted_sid = captured
+                    os.write(fd, b"\x1b")
+                if (interrupted_sid and not resumed_at and states[-1:] == [b"idle"]
+                        and (control / "cancelled").exists()):
+                    resumed_at = len(states)
+                    prompt_start = len(plain)
+                    os.write(fd, b"\x1b[200~" + AFTER_ESCAPE.encode() + b"\x1b[201~")
+                    time.sleep(0.3)
+                    os.write(fd, b"\r")
                 if usage in ready:
                     packet = json.loads(usage.recv(8192))
                     metered |= packet[:3] == [int(provider == "claude"), 120, 8]
@@ -207,6 +240,8 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                     assert app == provider and Path(cwd) == repo and str(uuid.UUID(sid)) == sid
                     transcript = Path(path).resolve()
                     assert transcript.is_relative_to(root / ("." + provider)) and sid in transcript.name
+                    if interrupted_sid:
+                        assert interrupted_sid == sid
                     captured = sid
                 if reject:
                     # Codex emits only a native error. Its launch hooks may lag.
@@ -222,19 +257,25 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                         continue
                     if session and (captured != session or not server.continued.is_set()):
                         continue
-                    if metered and re.search(rb"idle working (?:working |blocked )*done", b" ".join(states)):
+                    if control and (server.step != 5 or not resumed_at or accepted != 4):
+                        continue
+                    turn = states[resumed_at - 1:] if resumed_at else states
+                    if metered and re.search(rb"idle working (?:working |blocked )*done", b" ".join(turn)):
                         return captured
+            if control:
+                print("Wait check", server.step, accepted, bool(interrupted_sid), resumed_at, flush=True)
             raise RuntimeError(f"{provider} reject={reject} resume={bool(session)} states={states} "
                                f"literal={server.literal.is_set()} continued={server.continued.is_set()} "
                                f"metered={metered} captured={bool(captured)} restored={restored}")
         finally:
+            # Release the master before waiting for macOS to tear down the PTY.
+            os.close(fd)
             if os.waitpid(pid, os.WNOHANG)[0] == 0:
                 try:
                     os.killpg(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 os.waitpid(pid, 0)
-            os.close(fd)
             server.shutdown()
             thread.join()
             for name in ("RMUX_AGENT_USAGE_CHANNEL", "RMUX_AGENT_RESUME_CHANNEL"):
@@ -319,7 +360,7 @@ trust_level="trusted"
                         f"Bash({READ})", f"Bash({REPLY})", "--model", "sonnet"]
             server.team_prompt = "Check the team channel.\n\n" + os.environ["RMUX_TEST_TEAM_PROMPT"]
             run(provider, root, server, env, profile, [*args, "--", server.team_prompt])
-            assert server.step == 3, (provider, server.step)
+            assert server.step == (5 if provider == "codex" else 3), (provider, server.step)
             print(provider, "channel read and directed reply passed", flush=True)
             return
         context = provider, root, server, env, profile

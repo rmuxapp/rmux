@@ -1439,7 +1439,9 @@ top or bottom and **Esc** to return to the channel.
 
 Other results flag a timeout, an unavailable teammate, missing context
 or a disconnected client. **Cancelled** means the client stopped waiting.
-The task keeps its channel access and other teammates can still answer.
+In the Codex terminal, **Esc** interrupts the current turn, including
+an active team wait. The task keeps its channel access and other teammates
+can still answer. Ask Codex to read any replies before waiting again.
 Use **X** on the selected member to revoke access.
 Each new wait replaces the previous result. Leaving the channel removes
 that member’s result. An expired match keeps its post number and sender

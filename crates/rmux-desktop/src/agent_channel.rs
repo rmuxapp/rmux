@@ -1393,7 +1393,7 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()?;
             wait_registered(room, 1)?;
-            let result = Command::new("python")
+            let mut session = Command::new("python")
                 .envs(receiver)
                 .env(
                     "RMUX_TEST_TEAM_PROMPT",
@@ -1401,12 +1401,70 @@ mod tests {
                 )
                 .arg(root.join("scripts/test-offline-providers.py"))
                 .args(["--team", provider])
-                .status();
+                .env("RMUX_TEST_WAIT_DIR", dir.path())
+                .spawn()?;
+            let mut waiting = false;
+            let mut cancelled = false;
+            let mut answered = false;
+            let result = loop {
+                match session.try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(status)) => break Ok(status),
+                    Err(error) => break Err(error),
+                }
+                if provider == "codex" {
+                    let status = room.lock().waits.get(&2).copied();
+                    match status {
+                        Some(WaitStatus::Waiting {
+                            from: Some(1),
+                            reply_to: Some(2),
+                            ..
+                        }) if !waiting => {
+                            waiting = true;
+                            std::fs::write(dir.path().join("waiting"), "")?;
+                        }
+                        Some(WaitStatus::Waiting {
+                            after: 2,
+                            from: Some(1),
+                            reply_to: Some(2),
+                            ..
+                        }) if cancelled && !answered => {
+                            let reply = exchange(
+                                room,
+                                json!({"grant": grant, "operation": {
+                                    "reply": {"reply_to": 2, "text": "Confirmed after interruption."}
+                                }}),
+                            )?;
+                            assert_eq!(reply["sequence"], 3);
+                            answered = true;
+                        }
+                        Some(WaitStatus::Cancelled) if waiting && !cancelled => {
+                            cancelled = true;
+                            std::fs::write(dir.path().join("cancelled"), "")?;
+                        }
+                        _ => {}
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
             if !result.as_ref().is_ok_and(|status| status.success()) {
                 room.close();
             }
             let response = waiter.wait_with_output()?;
             ensure!(result?.success(), "{provider} channel check failed");
+            if provider == "codex" {
+                ensure!(
+                    waiting && cancelled && answered,
+                    "Codex did not cancel and replace the registered wait"
+                );
+                assert_eq!(
+                    room.snapshot().waits[&2],
+                    WaitStatus::Matched {
+                        task: 1,
+                        sequence: 3
+                    }
+                );
+            }
             ensure!(response.status.success());
             let answer: Value = serde_json::from_slice(&response.stdout)?;
             assert_eq!(answer["outcome"], "message");
@@ -1416,7 +1474,7 @@ mod tests {
                 answer["messages"],
                 json!([{"task":2, "sequence":2, "reply_to":1, "text":"verified"}])
             );
-            assert_eq!(room.snapshot().messages.len(), 2);
+            assert_eq!(room.snapshot().messages.len(), if answered { 3 } else { 2 });
             assert_eq!(room.snapshot().contacted, BTreeSet::from([1, 2]));
         }
         Ok(())
