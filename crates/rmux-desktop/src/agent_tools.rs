@@ -141,6 +141,7 @@ pub(super) struct Tools {
     tasks: task_view::Tasks,
     task_return: Option<task_view::ReturnTo>,
     scheduled: schedule_inbox::Queue,
+    inbox_return: Option<schedule_inbox::Bookmark>,
     channel_revision: u64,
     usage: bool,
     fields: Vec<Entity<TextField>>,
@@ -508,6 +509,14 @@ impl Root {
             self.show_agent_tools("b", None, w, cx);
             return;
         }
+        if b.tools.page == Page::Tasks
+            && let Some(back) = b.tools.inbox_return.take()
+            && back.current(cx)
+        {
+            back.restore(self, w, cx);
+            return;
+        }
+        b.tools.inbox_return = None;
         b.tools.memory = Default::default();
         b.tools.github = None;
         b.tools.page = Page::Cards;
@@ -565,6 +574,9 @@ impl Root {
         b.summary = None;
         b.pane_focused = false;
         b.feed = feed::Panel::default();
+        if !matches!(key, "b" | "g") {
+            t.inbox_return = None;
+        }
         if key != "b" {
             t.task_return = None;
         }
@@ -1737,6 +1749,12 @@ impl Root {
                                         } else {
                                             back.label()
                                         }
+                                    } else if t.page == Page::Tasks && t.inbox_return.as_ref().is_some_and(|back| back.current(cx)) {
+                                        if t.tasks.drafting || t.tasks.launch.is_some() {
+                                            "‹ Tasks"
+                                        } else {
+                                            "‹ Scheduled"
+                                        }
                                     } else if split_trees && !t.sources.picking {
                                         "‹ Sources"
                                     } else {
@@ -1854,6 +1872,8 @@ impl Root {
                             ("X", "Stop"),
                             ("Esc", "Back"),
                         ]
+                    } else if t.inbox() && t.bucket == 4 && t.scheduled.confirming() {
+                        &[("↑↓", "Task"), ("Tab", "Filter"), ("Enter", "Confirm"), ("R", "Refresh"), ("Esc", "Back")]
                     } else if t.inbox() && t.bucket == 4 {
                         &[
                             ("↑↓", "Task"),

@@ -12,6 +12,22 @@ pub(super) struct Queue {
     entries: Vec<Entry>,
     selected: usize,
     changed: bool,
+    restore: Option<Selection>,
+}
+type Selection = (u64, Option<u64>, Phase);
+pub(super) struct Bookmark {
+    file: PathBuf,
+    selection: Selection,
+}
+impl Bookmark {
+    pub(super) fn current(&self, cx: &App) -> bool {
+        tasks::path(cx).as_ref() == Some(&self.file)
+    }
+    pub(super) fn restore(self, root: &mut Root, w: &mut Window, cx: &mut Cx) {
+        root.show_agent_tools("i", None, w, cx);
+        root.change_bucket(4);
+        root.tool().scheduled.restore = Some(self.selection);
+    }
 }
 struct Entry {
     id: u64,
@@ -22,7 +38,16 @@ struct Entry {
     provider: usize,
 }
 
+impl Entry {
+    fn selection(&self) -> Selection {
+        (self.id, self.attempt, self.phase)
+    }
+}
+
 impl Queue {
+    pub(super) fn confirming(&self) -> bool {
+        self.changed && !self.entries.is_empty()
+    }
     fn visible(&self, cx: &App) -> bool {
         self.source.is_some() && self.source == tasks::path(cx)
     }
@@ -106,16 +131,18 @@ impl Root {
                 }
                 let q = &mut t.scheduled;
                 let old = q
-                    .entries
-                    .get(q.selected)
-                    .map(|e| (e.id, e.attempt, e.phase));
+                    .restore
+                    .take()
+                    .or_else(|| q.entries.get(q.selected).map(Entry::selection));
                 q.failed = result.is_err();
+                if q.failed {
+                    q.restore = old;
+                }
                 q.entries = result.unwrap_or_default();
-                let selected = q
-                    .entries
-                    .iter()
-                    .position(|e| Some((e.id, e.attempt, e.phase)) == old);
-                q.changed |= old.is_some() && selected.is_none() && t.bucket == 4;
+                let selected = q.entries.iter().position(|e| Some(e.selection()) == old);
+                q.changed = !q.entries.is_empty()
+                    && t.bucket == 4
+                    && (q.changed || old.is_some() && selected.is_none());
                 q.selected = selected.unwrap_or(0);
                 if t.bucket == 4 {
                     t.list_scroll.scroll_to_item(q.selected);
@@ -144,6 +171,10 @@ impl Root {
             "enter" if q.changed => q.changed = false,
             "enter" if q.pending.is_none() => {
                 if let Some(entry) = q.entries.get(q.selected) {
+                    t.inbox_return = Some(Bookmark {
+                        file: q.source.clone().unwrap(),
+                        selection: entry.selection(),
+                    });
                     t.task_return = Some(task_view::ReturnTo::task(
                         q.source.clone().unwrap(),
                         entry.id,
@@ -212,6 +243,8 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             "No scheduled tasks need your attention."
         }));
     };
+    const LIST_WIDTH: f32 = 248.;
+    const PADDING: f32 = 12.;
     let narrow = width < 650.;
     let mut list = div()
         .id("scheduled-inbox-list")
@@ -221,7 +254,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         .flex_col()
         .gap_2()
         .max_h(px(if narrow { 164. } else { 450. }))
-        .when(!narrow, |d| d.w(px(248.)).flex_none());
+        .when(!narrow, |d| d.w(px(LIST_WIDTH)).flex_none());
     let previews = cx.global::<Preferences>().agents_previews;
     let name = |e: &Entry| {
         if previews {
@@ -232,7 +265,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     };
     for (i, e) in q.entries.iter().enumerate() {
         let (label, tint, _) = status(e);
-        let id = e.id;
+        let selection = e.selection();
         list = list.child(
             button(
                 ("scheduled-inbox-task", i),
@@ -241,7 +274,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 cx,
                 move |r, _, cx| {
                     let q = &mut r.tool().scheduled;
-                    if let Some(pos) = q.entries.iter().position(|e| e.id == id) {
+                    if let Some(pos) = q.entries.iter().position(|e| e.selection() == selection) {
                         q.selected = pos;
                         q.changed = false;
                         cx.notify();
@@ -249,16 +282,31 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 },
             )
             .flex_none()
-            .when(!narrow, |d| d.flex_col().items_start().p_3())
+            .when(!narrow, |d| {
+                d.flex_col().items_start().p(px(PADDING)).h(px(82.))
+            })
             .when(narrow, |d| d.px_3().py_2())
             .gap_2()
-            .when(!narrow, |d| d.child(badge(label, tint)))
+            .when(!narrow, |d| {
+                d.child(
+                    row()
+                        .child(badge(label, tint))
+                        .when(previews, |d| d.child(muted(format!("#{}", e.id)))),
+                )
+            })
+            .when(narrow && previews, |d| d.child(muted(format!("#{}", e.id))))
             .child(
                 title(name(e))
+                    .when(i == q.selected, |d| {
+                        d.debug_selector(|| "scheduled-row-name".into())
+                    })
                     .text_base()
                     .truncate()
                     .min_w_0()
-                    .when(!narrow, |d| d.w_full())
+                    // Give text measurement a definite width after padding and borders.
+                    .when(!narrow, |d| {
+                        d.w(px(LIST_WIDTH - 2. * (PADDING + 1.))).h(px(24.))
+                    })
                     .when(narrow, |d| d.flex_1()),
             )
             .when(narrow, |d| d.child(badge(label, tint))),
@@ -296,7 +344,8 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     } else {
         "View task"
     };
-    let id = entry.id;
+    let selection = entry.selection();
+    let confirming = q.changed;
     detail = detail.child(
         row().child(
             primary(
@@ -305,7 +354,8 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     if t.scheduled
                         .entries
                         .get(t.scheduled.selected)
-                        .is_some_and(|e| e.id == id)
+                        .is_some_and(|e| e.selection() == selection)
+                        && t.scheduled.changed == confirming
                     {
                         r.scheduled_inbox_key("enter", w, cx);
                         cx.notify();
@@ -452,10 +502,29 @@ mod tests {
             );
         })
         .unwrap();
-        keys(cx, "tab tab tab down");
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        for width in [740., 1180.] {
+            cx.simulate_window_resize(h.into(), gpui::size(gpui::px(width), gpui::px(800.)));
+            cx.run_until_parked();
+            let name = visual.debug_bounds("scheduled-row-name").unwrap();
+            assert!(name.size.width > gpui::px(180.), "{name:?}");
+        }
+        keys(cx, "tab tab tab down enter");
+        h.update(cx, |r, _, _| assert!(r.tool().page == Page::Tasks))
+            .unwrap();
+        keys(cx, "escape");
+        h.update(cx, |r, _, _| {
+            let t = r.tool();
+            assert!(t.inbox());
+            assert_eq!(t.bucket, 4);
+            assert_eq!(t.scheduled.entries[t.scheduled.selected].id, 5);
+            assert!(!t.scheduled.changed);
+        })
+        .unwrap();
+        keys(cx, "enter");
         let item = tasks::load(&path).unwrap().get(5).unwrap().clone();
         tasks::change(&path, Change::Edit(item, Action::Approve)).unwrap();
-        keys(cx, "r");
+        keys(cx, "escape");
         h.update(cx, |r, _, cx| {
             let t = r.tool();
             assert_eq!(t.bucket, 4);
@@ -468,7 +537,12 @@ mod tests {
         keys(cx, "enter");
         h.update(cx, |r, _, _| assert!(r.tool().page == Page::Tasks))
             .unwrap();
-        keys(cx, "escape i 5");
+        keys(cx, "escape r");
+        h.update(cx, |r, _, _| {
+            assert_eq!(r.tool().bucket, 4);
+            assert!(!r.tool().scheduled.changed);
+        })
+        .unwrap();
         keys(cx, "escape escape");
         let latest = cx.update(|cx| {
             alerts::sample_fixture(None, cx);

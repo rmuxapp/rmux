@@ -999,9 +999,13 @@ originating run or task. A retry gets its own terminal and checkout links.
 For work that needs a decision, open **Agents → Inbox** and press **5**.
 The Scheduled tab lists failures first, followed by tasks awaiting review
 and tasks ready to launch. It covers the local profile across windows.
-Use **↑ ↓** and **Enter** to open the task. This leaves launch, retry and
-approval as separate decisions. Privacy mode hides the tab. Disabling
-previews replaces workspace names with task numbers.
+Use **↑ ↓** and **Enter** to open a task. Launch, retry and approval
+remain separate decisions. From the task board, **Esc** returns to
+Scheduled and restores your selection. If the task left the queue,
+changed status or started a new attempt, check the new selection.
+Press **Enter** once to confirm it and again to open it. Privacy mode
+hides the tab. Disabling previews replaces workspace names with task
+numbers.
 
 #### Scheduled task alerts
 

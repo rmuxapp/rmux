@@ -1220,3 +1220,19 @@ GPUI captures used sample reports at 1180 × 800 dark and 740 × 750
 light. A narrow detail heading that rendered as an ellipsis now wraps.
 The fixture checks heading bounds and matching action heights. Physical
 suspend and notification banner delivery were not exercised.
+
+### Phase 5 follow-up — return to Scheduled after review
+
+Esc from the task board returns to the originating Scheduled Inbox.
+The return selection tracks the local board, task, attempt and phase.
+If the selection no longer matches, the next task requires confirmation
+before it opens. Rows show task numbers alongside preview names so
+recurring work with identical names is easier to distinguish.
+
+A GPUI keyboard test opened the second task, returned to it, then
+approved it through a separate board update while the board was open.
+Returning again required confirmation before opening the remaining
+failure. Offscreen macOS renders used sample tasks at 1180 × 800 dark
+and 740 × 850 light. The desktop render exposed truncated task names
+that a row width assertion alone missed. The fixture used local board
+updates and simulated alerts. Native alert delivery remains unverified.
