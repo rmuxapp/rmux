@@ -1,6 +1,6 @@
 "use strict";
 const el = id => document.getElementById(id);
-let session, timer, alertError = "";
+let session, timer, alertGrant;
 const tail = location.protocol === "https:";
 let invitation = location.hash.slice(1);
 if (location.hash) history.replaceState(null, "", "/");
@@ -228,7 +228,7 @@ function connection(label, state = "waiting") {
     else delete badge.dataset.state;
 }
 function clearView(message, keepScreen = false) {
-    if (!keepScreen) { clearScreen(); showOffer(null); }
+    if (!keepScreen) { clearScreen(); showOffer(null); showAlerts(null); }
     el("alerts").hidden = true;
     if (el("status").textContent !== message) el("status").textContent = message;
     el("agents").replaceChildren();
@@ -238,7 +238,6 @@ function clearView(message, keepScreen = false) {
 function reset(message) {
     clearTimeout(timer);
     session = undefined;
-    alertError = "";
     clearView(message);
     connection("Devices");
     document.title = "rmux · Agents";
@@ -403,61 +402,96 @@ document.addEventListener("visibilitychange", () => document.hidden ? pause() : 
 window.addEventListener("pagehide", pause);
 window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
 
+// Keep the operation tied to one desktop approval through status polls.
+// Losing contact or receiving a different public key retires that approval.
 function showAlerts(info) {
-    if (!tail || !info) return;
+    const toggle = el("toggle");
+    if (!tail || !info?.public || !session || document.hidden) {
+        alertGrant = undefined;
+        el("alerts").hidden = true;
+        toggle.onclick = null;
+        el("notice").textContent = "";
+        return;
+    }
+    if (alertGrant?.public !== info.public) {
+        alertGrant = { public: info.public, busy: false, error: "" };
+    }
+    const grant = alertGrant;
+    grant.info = info;
     el("alerts").hidden = false;
     const supported = "Notification" in window && "serviceWorker" in navigator && "PushManager" in window;
-    el("toggle").hidden = !supported && !info.active;
-    el("toggle").textContent = info.active ? "Turn off alerts" : "Enable alerts";
-    el("notice").textContent = alertError || (info.active
+    toggle.hidden = !supported && !info.active;
+    toggle.disabled = grant.busy;
+    toggle.textContent = grant.busy ? grant.progress : info.active ? "Turn off alerts" : "Enable alerts";
+    const notice = grant.error || (info.active
         ? "On for this device until sharing ends. Closing this tab leaves alerts on."
         : !supported ? "Use a Web Push browser. On iPhone, add this page to the Home Screen, open it there and paste a fresh invitation."
         : info.failed ? "Delivery failed. Enable alerts again to retry."
         : "Get a generic notification for blocked, quiet or failed agents. Your browser’s push service sees the timing and host IP. No agent details are sent.");
-    el("toggle").onclick = () => toggleAlerts(info);
+    if (el("notice").textContent !== notice) el("notice").textContent = notice;
+    toggle.onclick = () => toggleAlerts(grant);
 }
-async function toggleAlerts(info) {
-    const key = session?.key;
-    if (!key || el("toggle").disabled) return;
-    el("toggle").disabled = true;
-    alertError = "";
+function matchesSubscription(subscription, grant) {
+    const key = subscription?.options?.applicationServerKey;
+    return key && btoa(String.fromCharCode(...new Uint8Array(key)))
+        .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") === grant.public;
+}
+async function toggleAlerts(grant) {
+    const peer = session;
+    const current = () => peer && peer === session && alertGrant === grant && !document.hidden;
+    if (!current() || grant.busy) return;
+    const disabling = grant.info.active;
+    grant.busy = true;
+    grant.error = "";
+    grant.progress = disabling ? "Turning off alerts…" : "Enabling alerts…";
+    showAlerts(grant.info);
     let created;
     try {
-        if (info.active) {
-            if (!(await request("/mute", key)).ok) throw Error();
-            info.active = false;
-            info.failed = false;
+        if (disabling) {
+            if (!(await request("/mute", peer.key, null, null, grant.public)).ok) throw Error();
+            if (!current()) return;
+            grant.info.active = grant.info.failed = false;
             const registration = await navigator.serviceWorker?.getRegistration().catch(() => null);
+            if (!current()) return;
             const subscription = await registration?.pushManager?.getSubscription().catch(() => null);
-            if (subscription?.options?.applicationServerKey &&
-                btoa(String.fromCharCode(...new Uint8Array(subscription.options.applicationServerKey))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") === info.public) {
+            if (current() && matchesSubscription(subscription, grant)) {
                 await subscription.unsubscribe().catch(() => {});
             }
         } else {
-            if (await Notification.requestPermission() !== "granted") {
-                alertError = "Notifications are off. Check this site’s browser permissions.";
+            const permission = await Notification.requestPermission();
+            if (!current()) return;
+            if (permission !== "granted") {
+                grant.error = "Notifications are off. Check this site’s browser permissions.";
                 return;
             }
             await navigator.serviceWorker.register("/worker.js");
+            if (!current()) return;
             const registration = await navigator.serviceWorker.ready;
-            if (session?.key !== key) return;
+            if (!current()) return;
             const old = await registration.pushManager.getSubscription();
-            if (session?.key !== key) return;
-            if (old && !window.confirm("Replace the existing push subscription for this address? Other tabs using it will stop receiving alerts.")) return;
-            if (old && !(await old.unsubscribe())) throw Error();
-            const bytes = atob(info.public.replace(/-/g, "+").replace(/_/g, "/") + "=");
-            created = await registration.pushManager.subscribe({
-                userVisibleOnly: true, applicationServerKey: Uint8Array.from(bytes, c => c.charCodeAt(0))
-            });
-            if (session?.key !== key || !(await request("/alerts", key, created.endpoint)).ok) throw Error();
-            info.active = true;
-            info.failed = false;
+            if (!current()) return;
+            let subscription = old;
+            if (!matchesSubscription(old, grant)) {
+                if (old && !window.confirm("Replace the existing push subscription for this address? Other tabs using it will stop receiving alerts.")) return;
+                if (!current()) return;
+                if (old && !(await old.unsubscribe())) throw Error();
+                if (!current()) return;
+                const bytes = atob(grant.public.replace(/-/g, "+").replace(/_/g, "/") + "=");
+                created = await registration.pushManager.subscribe({
+                    userVisibleOnly: true, applicationServerKey: Uint8Array.from(bytes, c => c.charCodeAt(0))
+                });
+                subscription = created;
+            }
+            if (!current() || !(await request("/alerts", peer.key, subscription.endpoint, null, grant.public)).ok) throw Error();
+            if (!current()) return;
+            grant.info.active = true;
+            grant.info.failed = false;
         }
     } catch {
         if (created) await created.unsubscribe().catch(() => {});
-        alertError = "Could not change alerts. Check your connection and browser support.";
+        grant.error = "Could not change alerts. Check your connection and browser support.";
     } finally {
-        el("toggle").disabled = false;
-        if (session?.key === key && !document.hidden) showAlerts(info);
+        grant.busy = false;
+        if (current()) showAlerts(grant.info);
     }
 }

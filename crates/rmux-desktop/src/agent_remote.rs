@@ -518,6 +518,9 @@ fn route_body<B>(req: Request<B>, port: u16, shared: &Shared, body: &[u8]) -> Re
             else {
                 return deny();
             };
+            if !a.matches_grant(header("x-rmux-ticket")) {
+                return deny();
+            }
             if path == "/mute" {
                 a.unsubscribe();
             } else if !header("x-rmux-push").is_some_and(|v| a.subscribe(v).is_ok()) {

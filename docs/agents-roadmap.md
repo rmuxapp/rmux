@@ -696,3 +696,19 @@ tab and revocation during an open terminal with an unsent draft. The local
 PTY fixture recorded no input. Both loopback hosts ran on one Mac with
 synthetic reports. Mobile OS suspension and physical network changes remain
 unverified.
+
+### Phase 4 follow-up — alert approval and subscription changes
+
+The phone must name the current desktop alert grant when enabling or
+muting notifications. A late permission prompt cannot enable alerts for
+a replacement grant. A delivery failure belongs to one subscription,
+even if a phone mutes and then subscribes at the same endpoint again.
+
+17 focused remote tests passed. The final three alert and browser checks
+and the desktop development build also passed after the subscription
+identity change. The optional two-host browser check now includes a
+separate isolated document running the dashboard at 320 × 740 in both
+themes. Simulated notification and worker APIs exercised permission denial,
+revocation while subscribing, paused setup, declined replacement, mute and
+cleanup on failure. No push service was contacted. Real OS permissions,
+background wake and delivery on a physical phone remain unverified.

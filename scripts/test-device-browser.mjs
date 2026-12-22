@@ -1,6 +1,7 @@
 // Driven by agent_remote_two_host_browser. Chrome uses a disposable profile
 // and a private debugging pipe. Only fixture listeners receive requests.
 import { spawn } from "node:child_process";
+import { testDeviceAlerts } from "./test-device-alerts.mjs";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -173,6 +174,12 @@ try {
     await evaluate("el('leave').click()");
     await until("el('identity').hidden && " + empty);
     await sleep(300);
+    sessionId = undefined;
+    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+    const tab = await send("Target.attachToTarget", { targetId, flatten: true });
+    tabs.push(tab.sessionId);
+    await activate(2);
+    await testDeviceAlerts({ send, evaluate, until, capture });
 } finally {
     clearTimeout(watchdog);
     browser.kill();

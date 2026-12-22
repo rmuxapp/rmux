@@ -17,7 +17,7 @@ use std::{
 pub(super) struct Alerts {
     signer: Arc<EcdsaKeyPair>,
     public: String,
-    endpoint: Option<Uri>,
+    endpoint: Option<Arc<Uri>>,
     due: bool,
     last: Option<Instant>,
     failed: bool,
@@ -51,14 +51,20 @@ impl Alerts {
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({"public":self.public,"active":self.endpoint.is_some(),"failed":self.failed})
     }
+    // Each desktop approval has a new public key, even on the same device.
+    pub fn matches_grant(&self, ticket: Option<&str>) -> bool {
+        ticket == Some(self.public.as_str())
+    }
     pub fn subscribe(&mut self, value: &str) -> Result<()> {
         let uri = endpoint(value)?;
         ensure!(
             self.endpoint
-                .as_ref()
+                .as_deref()
                 .is_none_or(|existing| existing == &uri)
         );
-        self.endpoint = Some(uri);
+        // Retries keep the same subscription. A mute followed by a new
+        // opt-in gets a distinct identity even if the browser reuses its URL.
+        self.endpoint.get_or_insert_with(|| Arc::new(uri));
         self.failed = false;
         Ok(())
     }
@@ -100,7 +106,7 @@ pub(super) fn attention(old: &[Report], new: &[Report]) -> bool {
 
 struct Delivery {
     signer: Arc<EcdsaKeyPair>,
-    uri: Uri,
+    uri: Arc<Uri>,
 }
 impl Delivery {
     fn request(&self) -> Result<Request<Empty<Bytes>>> {
@@ -121,23 +127,26 @@ impl Delivery {
             B64.encode(sig.as_ref()),
             B64.encode(self.signer.public_key().as_ref())
         );
-        Ok(Request::post(self.uri.clone())
+        Ok(Request::post(self.uri.as_ref().clone())
             .header("Authorization", auth)
             .header("TTL", "60")
             .header("Urgency", "normal")
             .header("Content-Length", "0")
             .body(Empty::new())?)
     }
+    fn belongs_to(&self, alerts: &Alerts) -> bool {
+        Arc::ptr_eq(&alerts.signer, &self.signer)
+            && alerts
+                .endpoint
+                .as_ref()
+                .is_some_and(|uri| Arc::ptr_eq(uri, &self.uri))
+    }
     fn current(&self, s: &super::State, now: Instant) -> bool {
         s.until > now
             && now.duration_since(s.updated) <= Duration::from_secs(6)
-            && s.devices.iter().any(|d| {
-                d.expires > now
-                    && d.alerts.as_ref().is_some_and(|a| {
-                        Arc::ptr_eq(&a.signer, &self.signer)
-                            && a.endpoint.as_ref() == Some(&self.uri)
-                    })
-            })
+            && s.devices
+                .iter()
+                .any(|d| d.expires > now && d.alerts.as_ref().is_some_and(|a| self.belongs_to(a)))
     }
     async fn send(&self, state: &Shared) -> Result<()> {
         let https = tokio::task::spawn_blocking(|| {
@@ -198,8 +207,7 @@ pub(super) async fn worker(state: Shared) {
             if !sent {
                 let mut s = state.lock().unwrap();
                 for a in s.devices.iter_mut().filter_map(|d| d.alerts.as_mut()) {
-                    if Arc::ptr_eq(&a.signer, &job.signer) && a.endpoint.as_ref() == Some(&job.uri)
-                    {
+                    if job.belongs_to(a) {
                         a.unsubscribe();
                         a.failed = true;
                     }
@@ -258,19 +266,25 @@ mod tests {
         assert!(s.approve(&code, now));
         let key = s.devices[0].key.clone();
         let shared = Arc::new(Mutex::new(s));
-        let send = |path: &str, bearer: &str| {
+        let grant = Alerts::new().unwrap();
+        let ticket = grant.public.clone();
+        let send_with = |path: &str, bearer: &str, ticket: &str| {
             let req = Request::post(path)
                 .header("host", "demo.example.ts.net:4593")
                 .header("origin", "https://demo.example.ts.net:4593")
                 .header("x-rmux", "1")
                 .header("authorization", format!("Bearer {bearer}"))
                 .header("x-rmux-push", ENDPOINT)
+                .header("x-rmux-ticket", ticket)
                 .body(())
                 .unwrap();
             route(req, 4593, &shared).status().as_u16()
         };
+        let send = |path: &str, bearer: &str| send_with(path, bearer, &ticket);
         assert_eq!(send("/alerts", &key), 403);
-        shared.lock().unwrap().devices[0].alerts = Some(Alerts::new().unwrap());
+        assert!(!grant.matches_grant(None));
+        shared.lock().unwrap().devices[0].alerts = Some(grant);
+        assert_eq!(send_with("/alerts", &key, "stale"), 403);
         assert_eq!(send("/alerts", "unpaired"), 403);
         assert_eq!(send("/alerts", &key), 204);
         let mut s = shared.lock().unwrap();
@@ -316,6 +330,27 @@ mod tests {
         drop(s);
         assert_eq!(send("/mute", &key), 204);
         assert!(!job.current(&shared.lock().unwrap(), later));
+        assert_eq!(send("/alerts", &key), 204);
+        {
+            let state = shared.lock().unwrap();
+            assert!(!job.current(&state, later));
+            assert!(!job.belongs_to(state.devices[0].alerts.as_ref().unwrap()));
+        }
+        let replacement = Alerts::new().unwrap();
+        let current = replacement.public.clone();
+        shared.lock().unwrap().devices[0].alerts = Some(replacement);
+        assert_eq!(send("/alerts", &key), 403);
+        assert_eq!(send_with("/alerts", &key, &current), 204);
+        assert_eq!(send("/mute", &key), 403);
+        assert!(
+            shared.lock().unwrap().devices[0]
+                .alerts
+                .as_ref()
+                .unwrap()
+                .endpoint
+                .is_some()
+        );
+        assert_eq!(send_with("/mute", &key, &current), 204);
         assert_eq!(send("/disconnect", &key), 204);
         assert_eq!(send("/alerts", &key), 403);
     }

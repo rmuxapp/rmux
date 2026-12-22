@@ -1,0 +1,87 @@
+// Run the real dashboard in an isolated blank document. The permission
+// prompt, service worker, push manager and HTTPS requests are all doubles.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+export async function testDeviceAlerts({ send, evaluate, until, capture }) {
+    const read = name => readFileSync(new URL("../crates/rmux-desktop/src/remote/" + name, import.meta.url), "utf8");
+    const html = read("index.html").replace(/<link .*?>|<script .*?<\/script>/g, "")
+        .replace("</head>", "<style>" + read("app.css") + "</style></head>");
+    const { frameTree } = await send("Page.getFrameTree");
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, deviceScaleFactor: 2, mobile: true });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    await send("Page.setDocumentContent", { frameId: frameTree.frame.id, html });
+    const source = read("app.js");
+    await evaluate(`
+        const mock = { calls: [], registers: 0, removed: 0, consent: false };
+        const manager = {
+            getSubscription: async () => mock.subscription,
+            subscribe: async options => {
+                if (mock.hold) await new Promise(resolve => mock.finish = resolve);
+                return mock.subscription = {
+                    endpoint: "https://example.invalid/push",
+                    options,
+                    unsubscribe: async () => { mock.removed++; mock.subscription = null; return true; }
+                };
+            }
+        };
+        const registration = { pushManager: manager };
+        const worker = {
+            register: async () => mock.registers++,
+            ready: Promise.resolve(registration),
+            getRegistration: async () => registration
+        };
+        const prompt = { requestPermission: () => new Promise(resolve => mock.answer = resolve) };
+        const api = async (path, options) => {
+            mock.calls.push([path, options.headers["X-Rmux-Ticket"]]);
+            return { ok: !mock.fail };
+        };
+        const phone = { Notification: prompt, PushManager: manager, confirm: () => mock.consent,
+            addEventListener: window.addEventListener.bind(window) };
+        (function(window, navigator, location, Notification, fetch) {
+            ${source}
+            session = { key: "fixture", host: "e81f35bf24" };
+            el("identity").hidden = el("leave").hidden = false;
+            el("invite").hidden = true;
+            el("host").textContent = session.host;
+            el("device").textContent = "753F2AB1";
+            render([]);
+            mock.grant = (key, active = false) => showAlerts(key ? {public: key, active} : null);
+            mock.pause = pause;
+        })(phone, {serviceWorker: worker}, {protocol:"https:", hash:""}, prompt, api);
+        const button = document.getElementById("toggle");
+        const panel = document.getElementById("alerts");
+        mock.grant("AQI");
+    `);
+    await capture("mobile-alerts-opt-in");
+    await evaluate("button.click(); mock.grant('AQI')");
+    assert(await evaluate("button.disabled && button.textContent.includes('Enabling')"));
+    await evaluate("mock.grant('AwQ'); mock.answer('granted')");
+    assert(await evaluate("!button.disabled && mock.registers === 0 && !mock.calls.length"));
+    await evaluate("button.click(); mock.answer('denied')");
+    await until("!button.disabled && document.getElementById('notice').textContent.includes('permissions')");
+    await evaluate("mock.hold = true; button.click(); mock.answer('granted')");
+    await until("!!mock.finish");
+    await evaluate("mock.grant(null); mock.finish()");
+    await until("mock.removed === 1");
+    assert(await evaluate("panel.hidden && !mock.calls.length"));
+    await evaluate("mock.hold = false; mock.grant('BQY'); button.click(); mock.answer('granted')");
+    await until("button.textContent === 'Turn off alerts'");
+    assert.deepEqual(await evaluate("mock.calls"), [["/alerts", "BQY"]]);
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    await capture("mobile-alerts-active");
+    await evaluate("button.click()");
+    await until("mock.removed === 2 && !button.disabled");
+    assert.deepEqual(await evaluate("mock.calls[1]"), ["/mute", "BQY"]);
+    // A subscription owned by another tab must survive a declined replacement.
+    await evaluate(`mock.subscription = {options: {applicationServerKey: Uint8Array.of(42)},
+        unsubscribe: async () => {mock.removed++; return true}};
+        button.click(); mock.answer("granted")`);
+    await until("!button.disabled");
+    assert(await evaluate("mock.removed === 2 && mock.calls.length === 2"));
+    await evaluate("mock.subscription = null; mock.fail = true; button.click(); mock.answer('granted')");
+    await until("mock.removed === 3 && !button.disabled");
+    assert(await evaluate("document.getElementById('notice').textContent.includes('Could not')"));
+    await evaluate("button.click(); mock.pause(); mock.answer('granted')");
+    assert(await evaluate("panel.hidden && !button.onclick && mock.calls.length === 3"));
+}

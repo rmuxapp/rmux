@@ -357,7 +357,12 @@ On an iPhone, add the dashboard to the Home Screen, open it there, paste
 a fresh invitation for the same address, then allow alerts for the new
 device ID. Keep the invitation private and clear the clipboard after use.
 Only replace a subscription if other tabs at that address can stop receiving
-alerts.
+alerts. If you decline replacement, the existing subscription stays in place.
+
+Keep the page open while enabling alerts. If the phone loses contact or
+you switch away during setup, check the alert status when you return.
+Removing and granting desktop permission again requires a fresh opt-in on
+the phone. A previous browser prompt cannot enable the new grant.
 
 New Blocked, Error and Quiet states can trigger a generic notification.
 The host sends an empty Web Push request directly to a supported Apple,
