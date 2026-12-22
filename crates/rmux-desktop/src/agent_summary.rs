@@ -32,40 +32,92 @@ struct Reports {
     completed: usize,
     idle: usize,
 }
+#[derive(Default, PartialEq, serde::Serialize)]
+struct Schedules {
+    active_here: usize,
+    paused: usize,
+    host_locked: usize,
+    needs_review: usize,
+    finished: usize,
+    with_missed_run: usize,
+    #[serde(skip)]
+    next: Option<(String, String)>,
+}
+impl Schedules {
+    fn from_board(board: &tasks::Board) -> Self {
+        let mut counts = Self::default();
+        let mut upcoming = Vec::new();
+        for schedule in &board.schedules {
+            counts.with_missed_run += usize::from(schedule.missed.is_some());
+            if schedule.needs_review {
+                counts.needs_review += 1;
+            } else if schedule.next.is_none() {
+                counts.finished += 1;
+            } else if !schedule.on_host() {
+                counts.host_locked += 1;
+            } else if schedule.paused {
+                counts.paused += 1;
+            } else if let Some(at) = schedule.next {
+                counts.active_here += 1;
+                upcoming.push((at, schedule));
+            }
+        }
+        if let Some((at, schedule)) = upcoming.into_iter().min_by_key(|(at, _)| *at) {
+            counts.next = Some((
+                clean(&schedule.flow.name, 60),
+                tasks::schedules::time::display(&schedule.zone, at),
+            ));
+        }
+        counts
+    }
+}
+
 #[derive(Default, serde::Serialize)]
 struct Queue {
     ready: usize,
     waiting: usize,
-    running: usize,
+    host_locked: usize,
+    preparing: usize,
+    dispatched: usize,
     review: usize,
     failed: usize,
     approved: usize,
+    cancelled: usize,
+    schedules: Schedules,
     #[serde(skip)]
-    next: Vec<(String, bool)>,
+    next: Vec<(String, &'static str)>,
 }
 impl Queue {
     fn from_board(board: &tasks::Board) -> Self {
-        let mut q = Self::default();
+        let mut q = Self {
+            schedules: Schedules::from_board(board),
+            ..Self::default()
+        };
         for item in &board.items {
             use tasks::Phase::*;
             match item.phase {
                 Queued => {
-                    let ready = board.ready(item);
-                    if ready {
-                        q.ready += 1
+                    let label = if !board.host_allows(item) {
+                        q.host_locked += 1;
+                        "Host locked"
+                    } else if board.ready(item) {
+                        q.ready += 1;
+                        "Ready"
                     } else {
-                        q.waiting += 1
-                    }
-                    q.next.push((clean(&item.spec.workspace, 50), ready));
+                        q.waiting += 1;
+                        "Dependencies"
+                    };
+                    q.next.push((clean(&item.spec.workspace, 50), label));
                 }
-                Running => q.running += 1,
+                Running if item.setup_pending => q.preparing += 1,
+                Running => q.dispatched += 1,
                 Review => q.review += 1,
                 Failed => q.failed += 1,
                 Done => q.approved += 1,
-                Cancelled => {}
+                Cancelled => q.cancelled += 1,
             }
         }
-        q.next.sort_by_key(|(_, ready)| !*ready);
+        q.next.sort_by_key(|(_, label)| *label != "Ready");
         q.next.truncate(4);
         q
     }
@@ -230,6 +282,11 @@ impl Dashboard {
 }
 
 impl WorkspaceWindow {
+    pub(in crate::window_view) fn enforce_summary_settings(&mut self, cx: &App) {
+        if let Some(b) = &mut self.dashboard {
+            b.clear_private_summary(cx);
+        }
+    }
     fn open_summary(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = tasks::path(cx) else { return };
         let Some(b) = self.dashboard.as_mut() else {
@@ -321,7 +378,7 @@ impl WorkspaceWindow {
             return;
         };
         let detail = format!(
-            "Send {} to {} at 127.0.0.1:{}? The server may retain or forward data. No task prompts, diffs or terminal output are included.",
+            "Send this snapshot’s {} to {} at 127.0.0.1:{}? Includes counts for all profile tasks and schedules. The server may retain or forward data. No prompts, schedule names, run times, diffs or terminal output are included.",
             if p.include_names {
                 "counts and the listed relative filenames"
             } else {
@@ -450,7 +507,13 @@ impl WorkspaceWindow {
             "escape" if b.pinned => b.pane_focused = false,
             "s" if b.pinned => {}
             "escape" | "s" => b.summary = None,
-            "r" => self.open_summary(w, cx),
+            "r" => {
+                self.refresh_dashboard(w.window_handle(), cx);
+                self.open_summary(w, cx);
+            }
+            "l" if !p.setup && p.stop.is_none() && p.valid(cx) => {
+                self.show_agent_tools("schedules", None, w, cx);
+            }
             "w" => {
                 b.toggle_scope();
                 self.open_summary(w, cx);
@@ -560,7 +623,7 @@ fn details(p: &Panel, s: &Snapshot, cx: &Context<WorkspaceWindow>) -> Div {
                 ),
             )
             .child(note(
-                "Shares report, Git and task counts. No terminal text, prompts or source code.",
+                "Shares snapshot counts for reports, Git, tasks and schedules. Excludes prompts, terminal text, schedule names and times.",
             ));
         if !s.names.is_empty() {
             setup = setup.child(action(
@@ -642,24 +705,7 @@ fn details(p: &Panel, s: &Snapshot, cx: &Context<WorkspaceWindow>) -> Div {
         changes = changes.child(note("No local Git changeset available."));
     } else {
         let total = s.totals();
-        changes = changes.child(
-            line()
-                .child(tools::title(format!(
-                    "{} {}",
-                    total.files,
-                    if total.files == 1 { "file" } else { "files" }
-                )))
-                .child(
-                    div()
-                        .text_color(color::success())
-                        .child(format!("+{}", total.added)),
-                )
-                .child(
-                    div()
-                        .text_color(color::danger())
-                        .child(format!("−{}", total.removed)),
-                ),
-        );
+        activity = activity.child(line().child(note("Since HEAD")).child(tools::counts(total)));
         for (name, counts) in s.changes.iter().take(6) {
             changes = changes.child(
                 line()
@@ -686,32 +732,100 @@ fn details(p: &Panel, s: &Snapshot, cx: &Context<WorkspaceWindow>) -> Div {
             .text_color(color::warning()),
         );
     }
-    let mut queue = section("Task board").child(note("All projects · Manual launch"));
+    let mut queue = section("Task board").child(note("All projects in this profile"));
     if let Some(q) = &s.queue {
-        queue = queue
-            .child(
-                line()
-                    .child(tools::badge(format!("{} ready", q.ready), color::success()))
-                    .child(tools::badge(
-                        format!("{} waiting", q.waiting),
-                        color::muted(),
-                    )),
-            )
-            .child(note(format!(
-                "{} dispatched · {} in review · {} approved · {} failed",
-                q.running, q.review, q.approved, q.failed
-            )));
-        for (name, ready) in &q.next {
+        queue = queue.child(
+            line()
+                .child(tools::badge(format!("{} ready", q.ready), color::success()))
+                .child(tools::badge(
+                    format!("{} waiting", q.waiting),
+                    color::muted(),
+                ))
+                .when(q.host_locked > 0, |d| {
+                    d.child(tools::badge(
+                        format!("{} host locked", q.host_locked),
+                        color::warning(),
+                    ))
+                }),
+        );
+        for group in [
+            [
+                (q.preparing, "preparing"),
+                (q.dispatched, "dispatched"),
+                (q.review, "in review"),
+            ],
+            [
+                (q.approved, "approved"),
+                (q.failed, "failed"),
+                (q.cancelled, "cancelled"),
+            ],
+        ] {
+            let labels = group
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, label)| format!("{n} {label}"))
+                .collect::<Vec<_>>();
+            if !labels.is_empty() {
+                queue = queue.child(note(labels.join(" · ")));
+            }
+        }
+        for (name, label) in &q.next {
             queue = queue.child(
                 line()
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                    .child(note(if *ready { "Ready" } else { "Dependencies" })),
+                    .child(note(*label)),
             );
         }
+        let counts = &q.schedules;
+        if counts == &Schedules::default() {
+            if !p.setup && p.stop.is_none() {
+                queue = queue.child(line().child(action("l", "Open schedules", false, cx)));
+            }
+            return content.child(activity).child(queue).child(changes);
+        }
+        let mut schedules = section("Schedules").child(
+            line()
+                .child(tools::badge(
+                    format!("{} active here", counts.active_here),
+                    color::accent(),
+                ))
+                .child(note(format!(
+                    "{} paused · {} finished",
+                    counts.paused, counts.finished
+                ))),
+        );
+        for (count, label) in [
+            (counts.host_locked, "host locked"),
+            (counts.needs_review, "need timing review"),
+            (counts.with_missed_run, "with a missed run"),
+        ] {
+            if count > 0 {
+                schedules =
+                    schedules.child(note(format!("{count} {label}")).text_color(color::warning()));
+            }
+        }
+        if let Some((name, at)) = &counts.next {
+            schedules = schedules.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .bg(color::surface())
+                    .rounded_md()
+                    .child(note("Next scheduled time on this computer"))
+                    .child(tools::title(name.clone()).text_sm().truncate())
+                    .child(note(at.clone())),
+            );
+        }
+        if !p.setup && p.stop.is_none() {
+            schedules = schedules.child(line().child(action("l", "Open schedules", false, cx)));
+        }
+        queue = queue.child(schedules);
     } else {
         queue = queue.child(note("Task board unavailable.").text_color(color::warning()));
     }
-    content.child(activity).child(changes).child(queue)
+    content.child(activity).child(queue).child(changes)
 }
 
 pub(super) fn body(
@@ -786,6 +900,195 @@ pub(super) fn body(
 #[cfg(test)]
 mod tests {
     use super::{Snapshot, git, tasks};
+    fn scheduled_board(path: &std::path::Path) -> anyhow::Result<tasks::Board> {
+        use tasks::schedules::{Operation, Source, time};
+        let board = tasks::change(
+            path,
+            tasks::Change::Add(tasks::Spec {
+                directory: path.parent().unwrap().into(),
+                workspace: "Private schedule".into(),
+                provider: 0,
+                task: "PRIVATE PROMPT".into(),
+                base: "HEAD".into(),
+                branch: String::new(),
+                isolated: false,
+                split: false,
+            }),
+        )?;
+        let source = Source::Task(1);
+        let zone = "America/Chicago";
+        let expression = "0 9 * * 1-5";
+        let first = time::Timing::parse(expression, zone)?
+            .next(time::now())?
+            .unwrap();
+        tasks::change(
+            path,
+            tasks::Change::Schedule(Box::new(Operation::Create {
+                flow: source.snapshot(&board)?,
+                source,
+                zone: zone.into(),
+                expression: expression.into(),
+                first,
+            })),
+        )
+    }
+
+    #[test]
+    fn agent_summary_schedule_scope_and_sharing() -> anyhow::Result<()> {
+        use tasks::schedules::Owner;
+        let dir = tempfile::tempdir()?;
+        let mut board = scheduled_board(&dir.path().join("board.json"))?;
+        let first = board.schedules[0].clone();
+        let mut earlier = first.clone();
+        earlier.next = Some(first.next.unwrap() - 120);
+        earlier.flow.name = "Earlier private name".into();
+        let mut paused = earlier.clone();
+        paused.paused = true;
+        paused.missed = earlier.next;
+        let mut released = paused.clone();
+        released.owner = Owner::Released;
+        released.missed = None;
+        let mut stale = first.clone();
+        stale.needs_review = true;
+        let mut finished = first.clone();
+        finished.next = None;
+        let mut locked = board.items[0].clone();
+        locked.schedule = Some(3);
+        paused.id = 2;
+        released.id = 3;
+        stale.id = 4;
+        finished.id = 5;
+        earlier.id = 6;
+        board
+            .schedules
+            .extend([paused, released, stale, finished, earlier]);
+        let mut waiting = board.items[0].clone();
+        waiting.requires.push(1);
+        let mut preparing = board.items[0].clone();
+        preparing.phase = tasks::Phase::Running;
+        preparing.setup_pending = true;
+        locked.id = 2;
+        waiting.id = 3;
+        preparing.id = 4;
+        board.items.extend([locked, waiting, preparing]);
+        let q = super::Queue::from_board(&board);
+        assert_eq!(
+            (q.ready, q.waiting, q.host_locked, q.preparing, q.dispatched),
+            (1, 1, 1, 1, 0)
+        );
+        assert_eq!(q.next[1].1, "Host locked");
+        let counts = &q.schedules;
+        assert_eq!(
+            (
+                counts.active_here,
+                counts.paused,
+                counts.host_locked,
+                counts.needs_review,
+                counts.finished,
+                counts.with_missed_run
+            ),
+            (2, 1, 1, 1, 1, 1)
+        );
+        assert_eq!(counts.next.as_ref().unwrap().0, "Earlier private name");
+        let s = Snapshot {
+            queue: Some(q),
+            ..Snapshot::default()
+        };
+        for include in [false, true] {
+            let facts = s.facts(include);
+            let json: serde_json::Value = serde_json::from_str(&facts)?;
+            assert_eq!(json["profile_task_board"]["schedules"]["active_here"], 2);
+            for hidden in [
+                "Private schedule",
+                "Earlier private name",
+                "PRIVATE PROMPT",
+                "Chicago",
+                &first.next.unwrap().to_string(),
+                &first.id.to_string(),
+            ] {
+                assert!(!facts.contains(hidden));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, feature = "ui-tests"))]
+    #[gpui::test]
+    fn agent_summary_review_uses_frozen_counts_and_opens_schedules(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            Preferences,
+            preferences::AppearanceBaseline,
+            window_view::agent_ui_tests::{setup, workspace},
+        };
+        setup(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let path = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            tasks::path(cx).unwrap()
+        });
+        let board = scheduled_board(&path).unwrap();
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(840.)));
+        cx.simulate_keystrokes("ctrl-alt-a s");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("a l o c a l enter enter");
+        cx.run_until_parked();
+        tasks::change(
+            &path,
+            tasks::Change::Schedule(Box::new(tasks::schedules::Operation::Toggle(
+                board.schedules[0].clone(),
+            ))),
+        )
+        .unwrap();
+        cx.update(|_, cx| {
+            let p = root
+                .read(cx)
+                .dashboard
+                .as_ref()
+                .unwrap()
+                .summary
+                .as_ref()
+                .unwrap();
+            let request = p.data(cx).unwrap();
+            assert!(request.facts.contains("\"active_here\":1"));
+            assert!(!request.facts.contains("Private schedule"));
+        });
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape r");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let p = root
+                .read(cx)
+                .dashboard
+                .as_ref()
+                .unwrap()
+                .summary
+                .as_ref()
+                .unwrap();
+            let counts = &p
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .queue
+                .as_ref()
+                .unwrap()
+                .schedules;
+            assert_eq!((counts.active_here, counts.paused), (0, 1));
+            assert!(counts.next.is_none());
+        });
+        cx.simulate_keystrokes("l");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-schedules-panel").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-schedules-panel").is_none());
+        assert!(cx.debug_bounds("task-list").is_some());
+    }
+
     #[test]
     fn agent_summary_counts_worktrees_once_and_excludes_sensitive_text() -> anyhow::Result<()> {
         let (tmp, repo) = git::fixture()?;

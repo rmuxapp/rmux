@@ -531,7 +531,7 @@ impl Root {
         t._scan = None;
         t.page = match key {
             "d" => Page::Devices,
-            "b" => Page::Tasks,
+            "b" | "schedules" => Page::Tasks,
             "i" => Page::Inbox,
             "h" => Page::History,
             "g" => Page::Trees,
@@ -608,6 +608,9 @@ impl Root {
         if t.page == Page::Inbox {
             self.update_schedule_inbox(true, cx);
         } else if t.page == Page::Tasks {
+            if key == "schedules" {
+                t.tasks.open_schedules();
+            }
             self.task_request(None, w, cx);
         } else if t.page == Page::History {
             if crate::agent_history::active_path(cx).is_some() {

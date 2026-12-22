@@ -64,6 +64,10 @@ fn schedule_notice(body: Div, state: &Tasks, cx: &App) -> Div {
 }
 
 impl Tasks {
+    pub(super) fn open_schedules(&mut self) {
+        self.schedules = Some(schedules::Panel::at(0));
+        self.dependency = None;
+    }
     pub(super) fn nested(&self) -> bool {
         self.reading_channel()
             || self.reviewing_team()
@@ -363,8 +367,7 @@ impl Root {
             return self.channel_key(key, w, cx);
         }
         if key == "l" && t.tasks.source.as_ref() == Some(&path) {
-            t.tasks.schedules = Some(schedules::Panel::at(0));
-            t.tasks.dependency = None;
+            t.tasks.open_schedules();
             t.message.clear();
             return true;
         }
@@ -576,6 +579,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     use Phase::*;
     let phase = |x: &Item| phase_label(&s.board, x);
     let mut list = div()
+        .debug_selector(|| "task-list".into())
         .id("task-list")
         .track_scroll(&s.scroll)
         .overflow_y_scroll()

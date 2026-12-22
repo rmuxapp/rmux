@@ -1076,8 +1076,15 @@ hides some cards. Privacy mode hides Summary.
 - **Changes since HEAD** checks up to 16 local directories and counts shared
   Git worktrees once. File counts include untracked files. Line totals exclude
   binary and untracked files. These changes can include edits by anyone.
-- **Task board** covers the entire profile. Ready tasks still need a manual
-  launch. Waiting tasks have unmet dependencies.
+- **Task board** covers all projects in the profile. Ready tasks have met
+  their dependencies. Host locked tasks require a different host or a
+  change in schedule ownership. Preparing means setup is still underway.
+  Dispatched means rmux sent the task to an agent and does not guarantee
+  the agent is still working.
+- **Schedules** shows the next scheduled time on this computer, including
+  the UTC offset. A scheduled time can queue work for approval. It does
+  not guarantee an automatic launch. Press **L** from Summary to open
+  schedules and **Esc** there to return to the task board.
 
 **AI handoff** drafts a briefing for you to review. It does not transfer a
 session or dispatch work to another agent. For collaboration, use
@@ -1090,8 +1097,10 @@ switch fields and **Enter** to finish editing. The default address is
 `127.0.0.1:11434`. Press **P** to include the displayed relative filenames
 for this request. Review the destination and choose **Generate** to send.
 
-By default the request shares counts only. rmux excludes task labels, prompts,
-terminal output and diffs. The local server may retain or forward requests.
+By default the request shares only the snapshot counts, including profile-wide
+task and schedule counts. Changes to the board during confirmation do not
+change the snapshot. rmux excludes task labels, schedule names and times,
+prompts, terminal output and diffs. The local server may retain or forward requests.
 Check the draft against the snapshot. Closing the pane stops waiting for
 a reply but cannot recall data already sent.
 

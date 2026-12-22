@@ -446,6 +446,7 @@ fn steps(flow: &Workflow, approved: &[usize]) -> Div {
 pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     let board = &t.tasks.board;
     let mut body = div()
+        .debug_selector(|| "agent-schedules-panel".into())
         .w_full()
         .max_w(px(920.))
         .mx_auto()

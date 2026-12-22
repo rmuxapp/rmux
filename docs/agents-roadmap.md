@@ -646,3 +646,19 @@ Offscreen GPUI rendered sample notes at 1280 × 880 dark and 690 × 740
 light. The final check cannot retract an already dispatched prompt or
 prevent external filesystem changes after verification. Live provider
 handling and native keyboard accessibility remain unverified.
+
+### Phase 3 follow-up — schedules in the work summary
+
+Summary shows scoped Git totals alongside agent reports. Profile-wide
+task counts separate host restrictions from dependencies and preparation
+from dispatch. The next local schedule and its time stay on the desktop.
+The optional AI handoff uses reviewed snapshot counts even if the board
+changes during confirmation. Only the optional relative file list can
+add filenames to that snapshot.
+
+14 focused macOS tests and the desktop development build passed. Tests
+covered shared worktrees, schedule ownership, paused and missed runs,
+privacy, changes during confirmation, keyboard navigation to schedules
+and a loopback model fixture. Offscreen GPUI rendered synthetic reports
+at 1280 × 880 dark and 760 × 820 light. Live model quality and physical
+multi-host operation remain unverified.
