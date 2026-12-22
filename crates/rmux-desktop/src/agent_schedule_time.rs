@@ -27,6 +27,43 @@ pub fn display(zone: &str, seconds: i64) -> String {
     )
 }
 
+/// Supplemental labels only. Never substitute UTC if the machine zone is unknown.
+pub struct PreviewLabels {
+    zone: TimeZone,
+    machine: Option<TimeZone>,
+    pub either_day: bool,
+}
+impl PreviewLabels {
+    pub fn new(expr: &str, zone: &str) -> Option<Self> {
+        let timing = Timing::parse(expr, zone).ok()?;
+        Some(Self {
+            zone: timing.tz,
+            machine: TimeZone::try_system().ok(),
+            either_day: matches!(timing.rule, Rule::Recurring(c) if c.either),
+        })
+    }
+    pub fn local_date(&self, at: i64) -> Option<String> {
+        let machine = self.machine.as_ref()?;
+        let ts = Timestamp::from_second(at).ok()?;
+        (machine.to_offset(ts) != self.zone.to_offset(ts)).then(|| {
+            format!(
+                "Local · {}",
+                machine.to_datetime(ts).strftime("%a %b %d, %Y · %H:%M")
+            )
+        })
+    }
+    pub fn repeated(&self, at: i64) -> bool {
+        Timestamp::from_second(at).is_ok_and(|ts| {
+            matches!(
+                self.zone
+                    .to_ambiguous_timestamp(self.zone.to_datetime(ts))
+                    .offset(),
+                AmbiguousOffset::Fold { .. }
+            )
+        })
+    }
+}
+
 fn field(raw: &str, min: u8, max: u8) -> Result<u64> {
     let number = |s: &str| -> Result<u8> {
         ensure!(
@@ -250,6 +287,55 @@ mod tests {
             );
         }
         assert!(Timing::parse("* * * * *", "Missing/Zone").is_err());
+    }
+    #[test]
+    fn agent_schedule_preview_calendar_and_machine_zone() {
+        let expr = "0 9 1 * 1";
+        let mut labels = PreviewLabels::new(expr, "America/Chicago").unwrap();
+        assert!(labels.either_day);
+        let runs = Timing::parse(expr, "America/Chicago")
+            .unwrap()
+            .preview(ts("2026-12-25T00:00Z"))
+            .unwrap();
+        assert_eq!(
+            runs,
+            [
+                ts("2026-12-28T15:00Z"),
+                ts("2027-01-01T15:00Z"),
+                ts("2027-01-04T15:00Z")
+            ]
+        );
+        labels.machine = Some(TimeZone::get("Asia/Tokyo").unwrap());
+        assert_eq!(
+            labels.local_date(runs[0]).unwrap(),
+            "Local · Tue Dec 29, 2026 · 00:00"
+        );
+        labels.machine = Some(TimeZone::get("America/Denver").unwrap());
+        assert_eq!(
+            labels.local_date(runs[0]).unwrap(),
+            "Local · Mon Dec 28, 2026 · 08:00"
+        );
+        labels.machine = None;
+        assert!(labels.local_date(runs[0]).is_none());
+        let mut fold = PreviewLabels::new("30 1 * * *", "America/Chicago").unwrap();
+        fold.machine = Some(TimeZone::get("America/Phoenix").unwrap());
+        assert!(!fold.either_day);
+        assert!(fold.repeated(ts("2026-11-01T06:30Z")));
+        assert!(!fold.repeated(ts("2026-11-02T07:30Z")));
+        assert!(
+            fold.local_date(ts("2026-11-01T06:30Z"))
+                .unwrap()
+                .ends_with("23:30")
+        );
+        fold.machine = Some(TimeZone::get("America/Regina").unwrap());
+        assert!(fold.local_date(ts("2026-11-02T07:30Z")).is_none());
+        assert!(fold.local_date(ts("2026-11-01T06:30Z")).is_some());
+        assert!(!PreviewLabels::new("0 9 */2 * 1", "UTC").unwrap().either_day);
+        assert!(
+            !PreviewLabels::new("2030-01-01 09:00", "UTC")
+                .unwrap()
+                .either_day
+        );
     }
     #[test]
     fn agent_schedule_dst_skip_gap_once_per_fold() {

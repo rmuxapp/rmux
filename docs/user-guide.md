@@ -849,7 +849,10 @@ with Agents enabled and privacy mode off for the local scheduler to run.
    For recurring work, enter a five-field numeric cron expression such as
    `*/15 9-17 * * 1-5` for every 15 minutes from 09:00 through 17:45 on
    weekdays. Fields are minute, hour, day of month, month and weekday.
-   Sunday is 0 or 7. Lists, ranges and steps are supported.
+   Sunday is 0 or 7. Lists, ranges and steps are supported. When neither
+   day field starts with `*`, either field can match. For example,
+   `0 9 1 * 1` runs at 09:00 every Monday and on the first of every month.
+   A Monday that falls on the first queues just one run.
 3. Check the IANA zone, such as `America/Chicago`. It stays fixed when
    you travel. Recurring runs skip nonexistent minutes and use the first
    occurrence of a repeated minute. One-time runs require a unique time.
@@ -857,6 +860,11 @@ with Agents enabled and privacy mode off for the local scheduler to run.
    dates and review every step. Use **Page Up**, **Page Down**, **Home**
    and **End** to read long prompts. Press **Esc** to edit or **Enter**
    to open the save confirmation.
+
+When the scheduled time differs from your computer’s time, **Local**
+shows the equivalent date and time on this computer, if available.
+Check each date separately. The difference can change during the year.
+The preview flags repeated minutes when clocks move back.
 
 The preview shows the default model policy, directory, checkout type and
 dependencies for each step. A manual launch uses the provider default and

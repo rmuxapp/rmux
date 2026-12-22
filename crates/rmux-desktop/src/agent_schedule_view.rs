@@ -483,36 +483,60 @@ fn action(key: &'static str, label: &'static str, cx: &Cx) -> Stateful<Div> {
         _ => key.to_uppercase(),
     }))
 }
-fn times(zone: &str, runs: &[i64], automatic: &[i64]) -> Div {
+fn calendar_note(panel: Div, labels: &Option<time::PreviewLabels>) -> Div {
+    panel.when(labels.as_ref().is_some_and(|l| l.either_day), |d| {
+        d.child(muted("A match on either the day of the month or the weekday queues a run. Matching both queues it once.").text_color(color::warning()))
+    })
+}
+fn run_date(zone: &str, at: i64, labels: &Option<time::PreviewLabels>, first: bool) -> Div {
+    let mut d = div().flex().flex_col().flex_1().min_w_0().child(
+        div()
+            .text_sm()
+            .text_color(if first {
+                color::foreground()
+            } else {
+                color::muted()
+            })
+            .child(time::display(zone, at)),
+    );
+    if first {
+        d = d.debug_selector(|| "schedule-run-date".into());
+    }
+    if let Some(labels) = labels {
+        if let Some(local) = labels.local_date(at) {
+            d = d.child(muted(local).text_xs());
+        }
+        if labels.repeated(at) {
+            d = d.child(
+                muted("Repeated minute · Runs only the first time")
+                    .text_xs()
+                    .text_color(color::warning()),
+            );
+        }
+    }
+    d
+}
+fn times(expr: &str, zone: &str, runs: &[i64], automatic: &[i64]) -> Div {
     let mut d = panel()
         .gap_2()
         .child(title("Upcoming runs").text_base())
         .child(muted(zone.to_string()));
+    let labels = time::PreviewLabels::new(expr, zone);
+    d = calendar_note(d, &labels);
     for (i, at) in runs.iter().enumerate() {
         let auto = automatic.contains(at);
         d = d.child(
-            row()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(if i == 0 {
-                            color::foreground()
-                        } else {
-                            color::muted()
-                        })
-                        .child(time::display(zone, *at)),
+            row().child(run_date(zone, *at, &labels, i == 0)).child(
+                badge(
+                    if auto { "Auto-start" } else { "Queue only" },
+                    if auto {
+                        color::accent()
+                    } else {
+                        color::muted()
+                    },
                 )
-                .child(
-                    badge(
-                        if auto { "Auto-start" } else { "Queue only" },
-                        if auto {
-                            color::accent()
-                        } else {
-                            color::muted()
-                        },
-                    )
-                    .ml_auto(),
-                ),
+                .ml_auto(),
+            ),
         );
     }
     d
@@ -663,7 +687,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                     flow.name,
                     t.value(0, cx)
                 )))
-                .child(times(&t.value(1, cx), &d.preview, &[]))
+                .child(times(&t.value(0,cx), &t.value(1, cx), &d.preview, &[]))
                 .child(muted("Saving queues work only. Manual launches use the checkout or Git reference at launch time. Auto-start requires separate approval."))
                 .child(steps(&flow, &[]));
         }
@@ -883,7 +907,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         let dates = launch::approved_dates(current, cx);
         #[cfg(not(unix))]
         let dates = &[];
-        detail = detail.child(times(&current.zone, &preview, dates));
+        detail = detail.child(times(&current.expression, &current.zone, &preview, dates));
     } else {
         detail = detail.child(muted(current.zone.clone()));
     }
@@ -1024,6 +1048,11 @@ mod tests {
         })
         .unwrap();
         cx.simulate_window_resize(h.into(), gpui::size(gpui::px(720.), gpui::px(640.)));
+        cx.run_until_parked();
+        let date = gpui::VisualTestContext::from_window(h.into(), cx)
+            .debug_bounds("schedule-run-date")
+            .unwrap();
+        assert!(date.size.width > gpui::px(200.), "{date:?}");
         keys(cx, "pagedown");
         h.update(cx, |r, _, _| {
             assert!(r.tool().tasks.review_scroll().unwrap().offset().y < gpui::px(0.));

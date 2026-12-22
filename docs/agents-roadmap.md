@@ -1042,3 +1042,19 @@ macOS coverage includes a local rmuxctl client and a GPUI fixture with
 two waits matching one post, keyboard navigation, long-message scrolling,
 buffer rollover and closure. Offscreen dark and narrow light renders use
 synthetic messages. Live provider conversations remain unverified.
+
+### Phase 5 follow-up — calendar review across time zones
+
+Schedule creation, upcoming runs and auto-start review show the equivalent
+local date when the computer’s offset differs at that instant. They flag
+repeated minutes and explain cron rules where either day field can trigger
+a run. The stored time zone and approval instants remain unchanged.
+
+38 macOS schedule tests passed, including a real rmuxctl PTY with fixture
+providers. Calendar tests cover midnight rollover, changing the viewing
+zone, a missing system zone, differing seasonal offsets, repeated minutes
+and day-of-month or weekday matching. GPUI checks guard date column width
+during schedule creation and auto-start review. Offscreen 720 × 640 dark
+and 1180 × 820 light previews used fixed dates with Chicago as the viewing
+zone. No system settings were changed. Physical travel and live provider
+execution remain unverified.

@@ -506,17 +506,15 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
             .ml_auto(),
         );
     }
-    let mut dates = panel().child(scope);
+    let labels = time::PreviewLabels::new(&r.schedule.expression, &r.schedule.zone);
+    let mut dates = calendar_note(panel().child(scope), &labels);
     let instants =
         std::iter::once(r.schedule.next.unwrap()).chain(r.upcoming.iter().map(|(at, _)| *at));
     for (i, at) in instants.take(r.remaining()).enumerate() {
         dates = dates.child(
-            row().child(muted(format!("Run {}", i + 1)).mr_2()).child(
-                div()
-                    .text_sm()
-                    .text_color(color::foreground())
-                    .child(time::display(&r.schedule.zone, at)),
-            ),
+            row()
+                .child(muted(format!("Run {}", i + 1)).mr_2())
+                .child(run_date(&r.schedule.zone, at, &labels, true)),
         );
     }
     if r.repeat {
@@ -1722,6 +1720,10 @@ exec /bin/cat
             })
             .unwrap();
             cx.run_until_parked();
+            let date = gpui::VisualTestContext::from_window(h.into(), cx)
+                .debug_bounds("schedule-run-date")
+                .unwrap();
+            assert!(date.size.width > gpui::px(200.), "{date:?}");
             keys(cx, "i right enter");
             assert!(cx.pending_prompt().is_none());
             h.update(cx, |r, _, _| {
