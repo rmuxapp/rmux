@@ -15,7 +15,7 @@ impl Target {
             Self::Resume(file, entry) => {
                 crate::agent_resume::enabled(cx)
                     && crate::agent_history::active_path(cx).as_ref() == Some(file)
-                    && entry.resume.as_ref().is_some_and(|t| !t.live())
+                    && entry.resume.as_ref().is_some_and(|t| t.pinned() && !t.live())
             }
         }
     }
@@ -76,7 +76,7 @@ impl Target {
                 "{}\nFolder  {}\nBranch  {}\nSession  {}\n\nCheck that the conversation is closed in other apps. No prompt will be submitted.",
                 e.provider,
                 e.directory,
-                e.branch,
+                e.branch_label(),
                 e.resume.as_ref().map_or("", |t| t.id.as_str())
             ),
         }

@@ -1550,7 +1550,7 @@ impl Root {
                 Page::Devices => devices::view(self, t, cx),
                 Page::Inbox => inbox_view(b, width, cx),
                 Page::Tasks => task_view::view(t, width, cx),
-                Page::History => history::view(self, w, t, cx),
+                Page::History => history::view(self, w, t, width, cx),
                 Page::Trees => match (&t.github, &t.patch) {
                     (Some(p), _) => github::view(p, cx),
                     (_, Some(patch)) => review::view(patch, &t.trees[t.index], b, width, w, cx),

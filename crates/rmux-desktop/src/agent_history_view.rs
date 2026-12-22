@@ -60,7 +60,7 @@ impl Root {
                 let Some(e) = entries.get(index).copied().cloned() else {
                     return false;
                 };
-                let Some(target) = e.resume.as_ref() else {
+                let Some(target) = e.resume.as_ref().filter(|t| t.pinned()) else {
                     return false;
                 };
                 if target.live() {
@@ -171,10 +171,10 @@ impl Root {
             "{}\nFolder  {}\nBranch  {}\nSession  {}\n\nStop this agent and its terminal jobs. Resume later from the provider’s saved conversation. Unsent input and running processes cannot be restored.",
             entry.task,
             entry.directory,
-            if entry.branch.is_empty() {
+            if entry.branch_label().is_empty() {
                 "Unknown"
             } else {
-                &entry.branch
+                entry.branch_label()
             },
             target.id
         );
@@ -316,10 +316,10 @@ impl Root {
         let detail = format!(
             "Folder  {}\nBranch  {}\nSession  {}\n\nThis opens the provider conversation. Check that it is not running in another app. No task will be submitted.",
             entry.directory,
-            if entry.branch.is_empty() {
+            if entry.branch_label().is_empty() {
                 "Unknown"
             } else {
-                &entry.branch
+                entry.branch_label()
             },
             target.id
         );
@@ -387,7 +387,7 @@ impl Root {
         .detach();
     }
 }
-pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
+pub(super) fn view(root: &Root, w: &Window, t: &Tools, width: f32, cx: &Cx) -> Div {
     let prefs = cx.global::<Preferences>();
     let h = &t.history;
     let mut content = div().flex().flex_col().gap_3();
@@ -399,17 +399,20 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
     let Some(path) = crate::agent_history::active_path(cx) else {
         return content.child(muted("Turn on “Save agent history locally” in Settings → Agents and save the change to keep up to 200 summaries."));
     };
+    let focused = root
+        .dashboard
+        .as_ref()
+        .is_some_and(|b| b.focus.is_focused(w));
     content = content.child(
         row()
             .items_end()
             .child(field(t, 0, "Search tasks, agents, branches and folders"))
-            .child(button(
-                "history-refresh",
-                "Refresh",
-                false,
-                cx,
-                |r, _, cx| r.history_request(Op::List, cx),
-            ))
+            .child(
+                button("history-refresh", "Refresh", false, cx, |r, _, cx| {
+                    r.history_request(Op::List, cx)
+                })
+                .when(focused, |d| d.child(crate::keycap::cap("R"))),
+            )
             .when(!h.entries.is_empty(), |d| {
                 d.child(button(
                     "history-clear",
@@ -461,10 +464,6 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
         }));
     }
     content = content.child(nav);
-    let focused = root
-        .dashboard
-        .as_ref()
-        .is_some_and(|b| b.focus.is_focused(w));
     let mut list = div()
         .id("agent-history-results")
         .track_scroll(&h.scroll)
@@ -496,9 +495,9 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
             .and_then(|s| s.to_str())
             .unwrap_or("Session");
         let mut project = folder.to_owned();
-        if !e.branch.is_empty() {
+        if !e.branch_label().is_empty() {
             project.push_str(" · ");
-            project.push_str(&e.branch);
+            project.push_str(e.branch_label());
         }
         let (heading, sub) = if e.task.is_empty() {
             (project, e.directory.clone())
@@ -510,87 +509,87 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
         } else {
             format!("{provider} · {}", e.age())
         };
+        let selected = focused && i % PAGE_SIZE == h.selected;
+        let mut actions = row();
+        if let Some(target) = e
+            .resume
+            .as_ref()
+            .filter(|_| crate::agent_resume::enabled(cx))
+        {
+            let entry = (*e).clone();
+            if !target.pinned() {
+                actions = actions.child(muted("Older record · Open in provider"));
+            } else if target.live() {
+                if e.status == "Done" && root.completed_terminal(e, w, cx).is_some() {
+                    actions = actions.child(
+                        button(
+                            ("history-hibernate", i),
+                            "Hibernate",
+                            false,
+                            cx,
+                            move |r, w, cx| r.confirm_hibernate(entry.clone(), w, cx),
+                        )
+                        .when(selected, |d| d.child(crate::keycap::cap("Enter"))),
+                    );
+                } else {
+                    actions = actions.child(muted("Open in rmux"));
+                }
+            } else {
+                let offer = entry.clone();
+                let file = path.clone();
+                actions = actions
+                    .child(
+                        button(
+                            ("history-device", i),
+                            "Offer to device",
+                            false,
+                            cx,
+                            move |r, w, cx| {
+                                r.choose_device(
+                                    DeviceJob::Resume(file.clone(), offer.clone()),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        )
+                        .when(selected, |d| d.child(crate::keycap::cap("Y"))),
+                    )
+                    .child(
+                        button(
+                            ("history-resume", i),
+                            "Resume",
+                            false,
+                            cx,
+                            move |r, w, cx| r.confirm_resume(entry.clone(), w, cx),
+                        )
+                        .when(selected, |d| d.child(crate::keycap::cap("Enter"))),
+                    );
+            }
+        }
+        actions = actions.child(
+            button(
+                ("history-delete", i),
+                "Delete",
+                false,
+                cx,
+                move |r, w, cx| r.remove_history(Some(id.clone()), w, cx),
+            )
+            .when(selected, |d| d.child(crate::keycap::cap("Del"))),
+        );
+        let status = row()
+            .child(badge(e.status.clone(), tint).mr_2())
+            .child(muted(detail));
+        let (header, footer) = if width < 820. {
+            (status, Some(actions.mt_1()))
+        } else {
+            (status.child(actions.ml_auto()), None)
+        };
         list = list.child(
             panel()
                 .flex_shrink_0()
-                .when(focused && i % PAGE_SIZE == h.selected, |d| {
-                    d.border_color(color::accent())
-                })
+                .when(selected, |d| d.border_color(color::accent()))
                 .w_full()
-                .child(
-                    row()
-                        .child(badge(e.status.clone(), tint).mr_2())
-                        .child(muted(detail))
-                        .when_some(
-                            e.resume
-                                .as_ref()
-                                .filter(|_| crate::agent_resume::enabled(cx)),
-                            |d, target| {
-                                if target.live() {
-                                    if e.status == "Done"
-                                        && root.completed_terminal(e, w, cx).is_some()
-                                    {
-                                        let entry = (*e).clone();
-                                        d.child(
-                                            button(
-                                                ("history-hibernate", i),
-                                                "Hibernate",
-                                                false,
-                                                cx,
-                                                move |r, w, cx| {
-                                                    r.confirm_hibernate(entry.clone(), w, cx)
-                                                },
-                                            )
-                                            .ml_auto(),
-                                        )
-                                    } else {
-                                        d.child(muted("Open in rmux").ml_auto())
-                                    }
-                                } else {
-                                    let entry = (*e).clone();
-                                    let offer = entry.clone();
-                                    let file = path.clone();
-                                    d.child(
-                                        button(
-                                            ("history-device", i),
-                                            "Offer to device",
-                                            false,
-                                            cx,
-                                            move |r, w, cx| {
-                                                r.choose_device(
-                                                    DeviceJob::Resume(file.clone(), offer.clone()),
-                                                    w,
-                                                    cx,
-                                                )
-                                            },
-                                        )
-                                        .child(crate::keycap::cap("Y"))
-                                        .ml_auto(),
-                                    )
-                                    .child(button(
-                                        ("history-resume", i),
-                                        "Resume",
-                                        false,
-                                        cx,
-                                        move |r, w, cx| r.confirm_resume(entry.clone(), w, cx),
-                                    ))
-                                }
-                            },
-                        )
-                        .child(
-                            button(
-                                ("history-delete", i),
-                                "Delete",
-                                false,
-                                cx,
-                                move |r, w, cx| r.remove_history(Some(id.clone()), w, cx),
-                            )
-                            .when(
-                                e.resume.is_none() || !crate::agent_resume::enabled(cx),
-                                |d| d.ml_auto(),
-                            ),
-                        ),
-                )
+                .child(header)
                 .child(
                     title(heading)
                         .text_base()
@@ -600,7 +599,8 @@ pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
                 )
                 .when(!sub.is_empty(), |d| {
                     d.child(muted(sub).w_full().line_clamp(2).overflow_hidden())
-                }),
+                })
+                .children(footer),
         );
     }
     content.child(list)
@@ -710,6 +710,41 @@ mod tests {
         assert!(cx.pending_prompt().unwrap().0.contains("Hibernate"));
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
+        // A folder becoming a repository while the prompt is visible must
+        // keep the original process alive, even when the user confirms.
+        if !device {
+            h.update(cx, |r, w, cx| {
+                r.hibernate_with(saved.clone(), w, cx, |provider, id| {
+                    super::client_command("/bin/cat".into(), provider, id)
+                })
+            })
+            .unwrap();
+            let git = dir.path().join(".git");
+            fs::create_dir(&git).unwrap();
+            fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            cx.simulate_prompt_answer("Hibernate");
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if h.update(cx, |r, _, _| {
+                    r.tool().message.contains("Could not hibernate")
+                })
+                .unwrap()
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            h.update(cx, |r, _, cx| {
+                assert!(
+                    r.tool().message.contains("checkout"),
+                    "{}",
+                    r.tool().message
+                );
+                assert!(!pane(r, 0, cx).read(cx).session.process_exited());
+            })
+            .unwrap();
+            fs::rename(&git, dir.path().join("aside")).unwrap();
+        }
         for answer in ["Cancel", "Hibernate"] {
             h.update(cx, |r, w, cx| {
                 assert!(!pane(r, 0, cx).read(cx).session.process_exited());

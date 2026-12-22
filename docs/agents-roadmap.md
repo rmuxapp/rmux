@@ -529,3 +529,25 @@ socket closure. A separate process calling setsid survived as expected
 and was explicitly cleaned up by the fixture. This is process-group
 cleanup only. Linux runtime and simultaneous loss of the helper and app
 remain unverified.
+
+### History checkout identity
+
+Resume and Hibernate check the saved Git directory and common directory
+identities, or that a plain folder is still outside a Git checkout. A
+named branch may advance. A detached checkout requires the full saved
+commit. Reports for the same saved target retain its original file and
+directory identities. A reported branch switch must match the same Git
+checkout. Records predating these checks remain searchable and point users
+to the provider for recovery. History shows shortcuts on the selected
+row and groups narrow actions beneath the session details.
+
+14 focused macOS tests passed, then seven affected tests passed after
+the layout and Hibernate changes. Fixtures covered matching detached
+prefixes, replacement Git and common directories, changed provider files
+followed by status updates, broken worktree pointers, legacy records and
+restoration. A virtual window created Git metadata during confirmation
+and verified that Hibernate left the PTY running. After restoring the
+folder, recovery with a fixture client succeeded. Offscreen GPUI used
+synthetic records at 1280 × 880 dark and 720 × 740 light. Live provider
+retention, native keyboard dispatch and changes after the final filesystem
+check remain unverified.

@@ -16,6 +16,46 @@ pub struct Target {
     transcript: PathBuf,
     #[serde(default)]
     identity: Option<[u64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repository: Option<Repository>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Repository {
+    Plain,
+    Git {
+        worktree: [u64; 2],
+        common: [u64; 2],
+        head: String,
+    },
+}
+
+impl Repository {
+    fn inspect(project: &Path) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use crate::git_context::{common_directory, discover, full_branch_at};
+            use std::os::unix::fs::MetadataExt;
+            let Some(git) = discover(&project.canonicalize()?)? else {
+                return Ok(Self::Plain);
+            };
+            let identity = |path: &Path| -> Result<_> {
+                let meta = path.metadata()?;
+                Ok([meta.dev(), meta.ino()])
+            };
+            Ok(Self::Git {
+                worktree: identity(&git)?,
+                common: identity(&common_directory(&git)?)?,
+                head: full_branch_at(&git).context("Cannot verify Git HEAD")?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = project;
+            anyhow::bail!("Recovery is unavailable on this platform")
+        }
+    }
 }
 
 pub fn enabled(cx: &gpui::App) -> bool {
@@ -46,17 +86,58 @@ impl Target {
     pub fn unpinned(&self) -> Self {
         Self {
             identity: None,
+            repository: None,
             ..self.clone()
+        }
+    }
+    pub fn pinned(&self) -> bool {
+        self.identity.is_some() && self.repository.is_some()
+    }
+    pub fn branch(&self) -> Option<&str> {
+        match self.repository.as_ref()? {
+            Repository::Git { head, .. } => Some(head),
+            Repository::Plain => None,
+        }
+    }
+    // A reported branch switch is legitimate while the same session works
+    // in the same repository. Never infer one from a later disk scan alone.
+    pub fn reported_branch(&mut self, project: &Path, branch: &str) {
+        let Some(Repository::Git {
+            worktree,
+            common,
+            head,
+        }) = &mut self.repository
+        else {
+            return;
+        };
+        if !branch.is_empty()
+            && branch != head
+            && !branch.starts_with("detached ")
+            && let Ok(Repository::Git {
+                worktree: actual,
+                common: base,
+                head: name,
+            }) = Repository::inspect(project)
+            && *worktree == actual
+            && *common == base
+            && branch == name
+        {
+            *head = name;
         }
     }
     pub fn pin(&mut self, project: &Path) -> Result<()> {
         self.identity = Some(self.inspect(project)?);
+        self.repository = Some(Repository::inspect(project)?);
         Ok(())
     }
     pub fn validate(&self, project: &Path) -> Result<()> {
         ensure!(
             Some(self.inspect(project)?) == self.identity,
             "The original project or provider file was replaced."
+        );
+        ensure!(
+            Some(Repository::inspect(project)?) == self.repository,
+            "The Git checkout or branch changed. Restore the original checkout before recovery."
         );
         Ok(())
     }
@@ -260,6 +341,7 @@ impl Capture {
                             cwd,
                             transcript,
                             identity: None,
+                            repository: None,
                         };
                         if self.target.as_ref().is_none_or(|t| t == &next) {
                             if self.lease.is_none() && self.reserve(&next).is_err() {
@@ -290,6 +372,40 @@ impl Capture {
 mod tests {
     use super::*;
     use std::{fs, os::unix::net::UnixDatagram};
+    #[test]
+    fn agent_resume_worktree_and_detached_head_identity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("project");
+        let nested = project.join("nested");
+        let linked = dir.path().join("linked");
+        let common = dir.path().join("common");
+        fs::create_dir_all(&nested)?;
+        assert_eq!(Repository::inspect(&nested)?, Repository::Plain);
+        fs::write(project.join(".git"), "gitdir: ../linked\n")?;
+        assert!(Repository::inspect(&nested).is_err());
+        fs::create_dir(&linked)?;
+        fs::create_dir(&common)?;
+        fs::write(linked.join("commondir"), "../common\n")?;
+        let head = linked.join("HEAD");
+        fs::write(&head, "a".repeat(40))?;
+        let expected = Repository::inspect(&nested)?;
+        fs::write(&head, format!("aaaaaaaa{}", "b".repeat(32)))?;
+        assert_eq!(
+            crate::git_context::branch_at(&linked).as_deref(),
+            Some("detached aaaaaaaa")
+        );
+        assert_ne!(expected, Repository::inspect(&nested)?);
+        fs::write(&head, "a".repeat(40))?;
+        assert_eq!(expected, Repository::inspect(&nested)?);
+        fs::rename(&common, dir.path().join("old-common"))?;
+        assert!(Repository::inspect(&nested).is_err());
+        fs::create_dir(&common)?;
+        assert_ne!(expected, Repository::inspect(&nested)?);
+        fs::write(project.join(".git"), "not a link")?;
+        assert!(Repository::inspect(&nested).is_err());
+        Ok(())
+    }
+
     #[test]
     fn agent_resume_requires_exact_session_and_original_folder() -> Result<()> {
         let root = tempfile::tempdir()?;

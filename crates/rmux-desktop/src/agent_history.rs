@@ -34,6 +34,13 @@ pub struct Entry {
     pub resume: Option<crate::agent_resume::Target>,
 }
 impl Entry {
+    pub fn branch_label(&self) -> &str {
+        if self.branch.is_empty() {
+            self.resume.as_ref().and_then(|t| t.branch()).unwrap_or("")
+        } else {
+            &self.branch
+        }
+    }
     pub fn checked_target(&self, path: &Path) -> Result<&crate::agent_resume::Target> {
         ensure!(
             load(path)?.contains(self),
@@ -58,10 +65,10 @@ impl Entry {
     }
     pub fn matches(&self, query: &str) -> bool {
         let fields = [
-            &self.provider,
+            self.provider.as_str(),
             &self.task,
             &self.directory,
-            &self.branch,
+            self.branch_label(),
             &self.status,
         ];
         query.split_whitespace().all(|word| {
@@ -389,10 +396,22 @@ fn update(path: &Path, op: Op) -> Response {
     let mut sessions = load(path)?;
     match op {
         Op::Save(mut entry) => {
-            if let Some(target) = &mut entry.resume
-                && target.pin(Path::new(&entry.directory)).is_err()
-            {
-                entry.resume = None;
+            if let Some(target) = &mut entry.resume {
+                // Status updates must not silently authorize a replacement
+                // transcript, checkout or folder at the same path.
+                let previous = sessions
+                    .iter()
+                    .find(|e| e.id == entry.id)
+                    .and_then(|e| e.resume.as_ref());
+                if let Some(saved) = previous {
+                    entry.resume = (saved.unpinned() == target.unpinned()).then(|| {
+                        let mut original = saved.clone();
+                        original.reported_branch(Path::new(&entry.directory), &entry.branch);
+                        original
+                    });
+                } else if target.pin(Path::new(&entry.directory)).is_err() {
+                    entry.resume = None;
+                }
             }
             sessions.retain(|e| e.id != entry.id);
             sessions.insert(0, entry);
@@ -471,6 +490,7 @@ mod tests {
         entry.resume = Some(serde_json::from_value(serde_json::json!({
             "provider":"codex", "id":id, "cwd":project, "transcript":file
         }))?);
+        let report = entry.clone();
         update(&path, Op::Save(entry))?;
         let saved = load(&path)?.remove(0);
         assert_eq!(saved.checked_target(&path)?.id, id);
@@ -480,7 +500,37 @@ mod tests {
         fs::rename(&file, dir.path().join("old"))?;
         fs::write(&file, b"new")?;
         assert!(saved.checked_target(&path).is_err());
+        update(&path, Op::Save(report.clone()))?;
+        assert!(load(&path)?[0].checked_target(&path).is_err());
         fs::rename(dir.path().join("old"), &file)?;
+        saved.checked_target(&path)?;
+        // Leave the folder, HEAD text and transcript untouched while
+        // replacing just the Git metadata directory.
+        let original = project.join("saved-git");
+        fs::rename(project.join(".git"), &original)?;
+        fs::create_dir(project.join(".git"))?;
+        fs::write(&head, "ref: refs/heads/feat/pay\n")?;
+        update(&path, Op::Save(report.clone()))?;
+        assert!(load(&path)?[0].checked_target(&path).is_err());
+        fs::rename(project.join(".git"), project.join("replacement"))?;
+        fs::rename(&original, project.join(".git"))?;
+        saved.checked_target(&path)?;
+        let mut legacy = serde_json::to_value(&saved)?;
+        legacy["resume"]
+            .as_object_mut()
+            .unwrap()
+            .remove("repository");
+        let legacy: Entry = serde_json::from_value(legacy)?;
+        let target = legacy.resume.unwrap();
+        assert!(!target.pinned());
+        assert!(target.validate(&project).is_err());
+        let mut switched = report.clone();
+        switched.branch = "review".into();
+        fs::write(&head, "ref: refs/heads/review\n")?;
+        update(&path, Op::Save(switched))?;
+        load(&path)?[0].checked_target(&path)?;
+        fs::write(&head, "ref: refs/heads/feat/pay\n")?;
+        update(&path, Op::Save(report))?;
         saved.checked_target(&path)?;
         update(&path, Op::Delete(saved.id.clone()))?;
         assert!(saved.checked_target(&path).is_err());

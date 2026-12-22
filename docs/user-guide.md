@@ -1129,12 +1129,19 @@ sessions. A new workspace opens the saved conversation using
 The original task is never submitted again. Terminal scrollback, unsent
 input and running processes are outside the saved conversation.
 
-Recovery adds the provider session ID, local paths and filesystem identifiers
-to the same plain-text history file. rmux checks file metadata without reading
-the conversation. A missing or replaced session file, a changed folder or
-a different recorded branch blocks recovery. **Delete** removes the rmux
-record only. Disabling recovery hides the action and leaves existing records
-on disk.
+Recovery adds the provider session ID, local paths, checkout details and
+filesystem identifiers to the same plain-text history file. rmux checks
+file metadata without reading the conversation. A missing or replaced
+session file, project folder, Git directory or shared worktree repository
+blocks recovery. A plain folder must still be a plain folder. In Git,
+commits can advance on the recorded branch. A detached checkout must
+still point to the full saved commit. Changing branches after closing
+the session requires restoring the recorded branch before resuming.
+
+Older records without checkout identity remain searchable. Open those
+conversations directly in the provider. **Delete** removes the rmux
+record only. Disabling recovery hides the action and leaves existing
+records on disk.
 
 ### Hibernate a completed agent
 
