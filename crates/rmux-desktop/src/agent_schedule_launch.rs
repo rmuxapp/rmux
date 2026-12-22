@@ -296,11 +296,30 @@ fn scheduled_command(
     Ok(args)
 }
 
+// This check only retires pending permission. Claim and provider start
+// still revalidate the full board under the lease, even on a cache hit.
+fn check_pending(path: &Path, expected: &Schedule) -> Result<()> {
+    let board = tasks::load(path).map_err(|_| anyhow::anyhow!("Cannot verify the task board."))?;
+    let saved = board
+        .schedules
+        .iter()
+        .find(|s| s.id == expected.id)
+        .context("Schedule removed.")?;
+    ensure!(
+        saved.owner == expected.owner && saved.on_host(),
+        "Host assignment changed."
+    );
+    ensure!(!saved.paused, "Schedule paused.");
+    ensure!(saved == expected, "Schedule changed.");
+    Ok(())
+}
+
 struct Approval {
     path: PathBuf,
     id: u64,
     steps: Vec<ApprovedStep>,
     expected: Option<Schedule>,
+    invalidated_at: Option<u64>,
     deadline: Option<i64>,
     gate: Option<WorkflowGate>,
     at: i64,
@@ -316,6 +335,11 @@ fn active(cx: &App) -> Option<&Approval> {
 }
 fn approval_for<'a>(current: &Schedule, cx: &'a App) -> Option<&'a Approval> {
     active(cx).filter(|a| a.id == current.id && Some(&a.path) == tasks::path(cx).as_ref())
+}
+pub(super) fn stale_notice(seen: u64, cx: &App) -> Option<(u64, &str)> {
+    let a = cx.try_global::<Approval>()?;
+    (seen < a.invalidated_at? && tasks::path(cx).as_ref() == Some(&a.path))
+        .then_some((a.id, a.note.as_str()))
 }
 pub(super) fn has_approval(current: &Schedule, cx: &App) -> bool {
     approval_for(current, cx).is_some()
@@ -847,7 +871,10 @@ impl Root {
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
         self.tool().busy = true;
         self.tool().message = "Checking provider and Git revision…".into();
+        let file = path.clone();
         let job = cx.background_executor().spawn(async move {
+            check_pending(&file, &schedule)
+                .context("Refresh Schedules before reviewing auto-start.")?;
             let review = Review::build(schedule, resolve)?;
             if whole {
                 review.plan_chain(resolve)
@@ -931,6 +958,7 @@ impl Root {
             id: review.schedule.id,
             steps: review.approved_targets(&models),
             expected: Some(review.schedule.clone()),
+            invalidated_at: None,
             deadline: review.deadline,
             gate: None,
             at,
@@ -974,7 +1002,37 @@ impl Root {
             let now = Arc::new(now);
             loop {
                 let at = review.schedule.next.unwrap();
+                let mut stamp = None;
+                let expected = Arc::new(review.queued.as_ref().unwrap_or(&review.schedule).clone());
                 while valid.load(Ordering::Acquire) && now() < at {
+                    let file = path.clone();
+                    let saved = expected.clone();
+                    let checked = cx.background_executor().spawn(async move {
+                        let current = scheduler::board_stamp(&file);
+                        if current.is_none() || current != stamp {
+                            check_pending(&file, &saved)?;
+                        }
+                        Ok::<_, anyhow::Error>(current)
+                    }).await;
+                    // The normal scheduler may have queued this occurrence
+                    // during the read. Let the locked claim adjudicate it.
+                    if now() >= at || !valid.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match checked {
+                        Ok(current) => stamp = current,
+                        Err(error) => {
+                            let _ = cx.update(|_, cx| {
+                                if valid.load(Ordering::Acquire) {
+                                    finish(cx, &valid, format!("{error} Auto-start stopped."));
+                                    scheduler::changed(cx);
+                                    let generation = scheduler::generation(cx);
+                                    cx.global_mut::<Approval>().invalidated_at = Some(generation);
+                                }
+                            });
+                            return;
+                        }
+                    }
                     let wait = (at - now()).clamp(1, 15);
                     cx.background_executor()
                         .timer(Duration::from_secs(wait as u64))
@@ -2105,6 +2163,142 @@ exec /bin/cat
         assert_eq!(queued.items[1].phase, Phase::Queued);
         assert!(queued.schedules[0].missed.is_none());
         assert!(!tree.exists());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
+    fn agent_schedule_peer_releases_pending_approval(cx: &mut gpui::TestAppContext) {
+        const PEER: &str = "RMUX_TEST_RELEASE_PENDING_BOARD";
+        if let Some(path) = std::env::var_os(PEER) {
+            let file = PathBuf::from(path);
+            let saved = tasks::load(&file).unwrap().schedules.remove(0);
+            assert!(saved.owner.pinned());
+            tasks::change(&file, Change::Schedule(Box::new(Op::Host(saved)))).unwrap();
+            return;
+        }
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let schedule = tasks::change(&path, Change::Schedule(Box::new(Op::Host(schedule))))
+            .unwrap()
+            .schedules
+            .remove(0);
+        let at = schedule.next.unwrap();
+        let review = Review::build(schedule.clone(), fake).unwrap();
+        let tree = review.tree.path.clone();
+        let h = cx.add_window(workspace);
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "l");
+        cx.run_until_parked();
+        h.update(cx, |r, w, cx| {
+            r.arm_next(
+                review,
+                vec![String::new()],
+                path.clone(),
+                w,
+                cx,
+                fake,
+                move || at - 90,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let advance = |cx: &mut gpui::TestAppContext| {
+            cx.background_executor
+                .advance_clock(Duration::from_secs(15));
+            cx.run_until_parked();
+        };
+        // Unrelated board activity must not withdraw the grant.
+        let task = tasks::load(&path).unwrap().items.remove(0);
+        tasks::change(&path, Change::Edit(task, Action::Cancel)).unwrap();
+        advance(cx);
+        cx.update(|cx| assert!(active(cx).is_some()));
+        let peer = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "agent_schedule_peer_releases_pending_approval",
+                "--test-threads=1",
+            ])
+            .env(PEER, &path)
+            .output()
+            .unwrap();
+        assert!(peer.status.success(), "{peer:?}");
+        assert!(tasks::load(&path).unwrap().schedules[0].owner.released());
+        advance(cx);
+        cx.update(|cx| {
+            assert!(active(cx).is_none());
+            let a = cx.global::<Approval>();
+            assert!(a.note.contains("Host assignment changed"));
+            assert!(a.expected.is_none() && a.steps.is_empty() && a.dates.is_empty());
+        });
+        assert!(
+            gpui::VisualTestContext::from_window(h.into(), cx)
+                .debug_bounds("schedule-approval-ended")
+                .is_some()
+        );
+        cx.simulate_keystrokes(h.into(), "a o p delete");
+        cx.run_until_parked();
+        assert!(cx.pending_prompt().is_none());
+        h.update(cx, |r, w, cx| {
+            r.preview_next(schedule, path.clone(), w, cx, fake, false)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            assert!(r.tool().message.contains("Refresh Schedules"));
+            assert!(r.tool().tasks.schedules.as_ref().unwrap().launch.is_none());
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "r");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            assert!(r.tool().tasks.board.schedules[0].owner.released())
+        })
+        .unwrap();
+        scheduler::ensure_queued(&path, at, || true).unwrap();
+        assert_eq!(tasks::load(&path).unwrap().items.len(), 1);
+        assert!(!tree.exists());
+    }
+
+    #[gpui::test]
+    fn agent_schedule_removed_approval_cannot_block_new_review(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        let review = Review::build(schedule.clone(), fake).unwrap();
+        let h = cx.add_window(workspace);
+        h.update(cx, |r, w, cx| {
+            r.arm_next(
+                review,
+                vec![String::new()],
+                path.clone(),
+                w,
+                cx,
+                fake,
+                move || at - 90,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| assert!(active(cx).is_some()));
+        tasks::change(
+            &path,
+            Change::Schedule(Box::new(Op::Remove(schedule.clone()))),
+        )
+        .unwrap();
+        cx.background_executor
+            .advance_clock(Duration::from_secs(15));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(active(cx).is_none());
+            assert!(cx.global::<Approval>().note.contains("Schedule removed"));
+        });
+        assert!(tasks::load(&path).unwrap().schedules.is_empty());
+        fs::write(&path, "incomplete board").unwrap();
+        assert!(
+            check_pending(&path, &schedule)
+                .unwrap_err()
+                .to_string()
+                .contains("Cannot verify")
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "incomplete board");
     }
 
     #[gpui::test]

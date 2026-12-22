@@ -1195,6 +1195,14 @@ a stop on its next check after wake. It checks every five seconds while the
 terminal is running. If the system cannot provide a sleep-aware clock at
 launch, the regular timer still runs but may miss time asleep.
 
+While waiting for the approved time, rmux checks the board for changes
+every 15 seconds or sooner if the run is due. If another instance pauses,
+removes or reassigns the schedule, or rmux can no longer verify the board,
+the pending approval ends. Unrelated task edits leave it active. If you
+see **Refresh needed**, press **R** to reload the schedule and host before
+reviewing another launch. Refreshing does not restore permission.
+rmux still checks the saved schedule under the board lock at launch.
+
 A missed start ends automatic approval for the remaining dates. For a
 missed occurrence, use **C** in Schedules to queue one copy for manual
 review. If rmux already created a task and its terminal, the launcher

@@ -1645,3 +1645,22 @@ schedules, changed prerequisites and keyboard navigation. The launcher
 test used rmuxctl with local provider fixtures. Inspected offscreen GPUI
 renders at 1160 × 760 dark and 720 × 640 light. These checks used temporary
 boards on one computer. Live multi-machine coordination remains unverified.
+
+### Phase 5 · Pending approval after another instance releases the host
+
+The approving window checks the saved schedule before opening an auto-start
+review and watches for board changes while waiting for the launch minute.
+A changed assignment, missing schedule or unreadable board ends approval
+and frees the slot for another review. Stale controls give way to the
+reason and a refresh shortcut. On Unix the watcher also checks file identity
+to catch an atomic replacement with unchanged size and modification time.
+The final claim and startup checks still run under the board lock.
+
+54 scheduler tests and the macOS development build passed. A second process
+released the assignment on a temporary board. The first process retained
+approval through an unrelated edit, retired it on the next simulated
+15-second check, rejected stale controls and reloaded the released state
+with R. No worktree or task was created. Additional tests covered deletion,
+invalid board data and same-size replacement. Offscreen GPUI renders covered
+1160 × 760 dark and 720 × 640 light. This exercised two processes on one
+Mac. Shared storage on two physical machines remains unverified.

@@ -307,6 +307,16 @@ impl Root {
             return true;
         }
         #[cfg(unix)]
+        if s.launch.is_none()
+            && s.trial.is_none()
+            && s.runs.is_none()
+            && !matches!(key, "escape" | "r" | "up" | "down" | "n")
+            && let Some((id, _)) = launch::stale_notice(t.tasks.schedule_generation, cx)
+            && board.schedules.get(s.index).is_some_and(|v| v.id == id)
+        {
+            return true;
+        }
+        #[cfg(unix)]
         if s.launch.is_some() || (s.runs.is_none() && s.trial.is_none() && matches!(key, "a" | "w"))
         {
             return self.scheduled_launch_key(key, w, cx);
@@ -985,7 +995,15 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             )
             .child(action("r", "Refresh", cx)),
     );
-    body = super::schedule_notice(body, &t.tasks, cx);
+    #[cfg(unix)]
+    let invalidated = launch::stale_notice(t.tasks.schedule_generation, cx);
+    #[cfg(not(unix))]
+    let invalidated: Option<(u64, &str)> = None;
+    let stale =
+        invalidated.filter(|(id, _)| board.schedules.get(s.index).is_some_and(|v| v.id == *id));
+    if stale.is_none() {
+        body = super::schedule_notice(body, &t.tasks, cx);
+    }
     if board.schedules.is_empty() {
         return body.child(panel().p_5().child(title("Queue work on a schedule")).child(muted("Choose a saved task or workflow. Review each run in Tasks before launching it.")).when(board.items.is_empty()&&board.workflows.is_empty(),|d|d.child(muted("Save a task on the board first."))));
     }
@@ -999,7 +1017,11 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         .gap_2()
         .when(width >= 670., |d| d.w(px(242.)).flex_none());
     for (i, entry) in board.schedules.iter().enumerate() {
-        let (label, tint) = schedule_status(entry);
+        let (label, tint) = if invalidated.is_some_and(|(id, _)| id == entry.id) {
+            ("Refresh needed", color::warning())
+        } else {
+            schedule_status(entry)
+        };
         list = list.child(
             button(("schedule-row", i), "", i == s.index, cx, move |r, _, _| {
                 if let Some(v) = &mut r.tool().tasks.schedules {
@@ -1022,6 +1044,38 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         );
     }
     let current = &board.schedules[s.index];
+    let layout = |detail: Div| {
+        body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .when(width < 670., |d| d.flex_col())
+                .child(list.when(width < 670., |d| d.w_full()))
+                .child(detail.when(width < 670., |d| d.w_full().flex_none())),
+        )
+    };
+    if let Some((_, note)) = stale {
+        return layout(
+            panel()
+                .flex_1()
+                .p_4()
+                .gap_3()
+                .debug_selector(|| "schedule-approval-ended".into())
+                .child(title(current.flow.name.clone()).text_base())
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(color::warning())
+                        .child(note.to_owned()),
+                )
+                .child(
+                    row()
+                        .child(crate::keycap::cap("R"))
+                        .child(muted("Refresh to check the latest schedule and host.")),
+                ),
+        );
+    }
     #[cfg(unix)]
     let outdated = launch::outdated(current, cx);
     #[cfg(not(unix))]
@@ -1212,15 +1266,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     if !outdated {
         detail = detail.child(steps(&current.flow, approved));
     }
-    body.child(
-        div()
-            .flex()
-            .items_start()
-            .gap_3()
-            .when(width < 670., |d| d.flex_col())
-            .child(list.when(width < 670., |d| d.w_full()))
-            .child(detail.when(width < 670., |d| d.w_full().flex_none())),
-    )
+    layout(detail)
 }
 
 #[cfg(all(test, unix, feature = "ui-tests"))]
