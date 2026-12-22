@@ -73,9 +73,14 @@ impl Reading {
     }
 }
 
+struct Sample {
+    received: Instant,
+    changed: Instant,
+    packet: UsagePacket,
+}
 pub struct Monitor {
     provider: u8,
-    latest: Arc<Mutex<Option<(Instant, UsagePacket)>>>,
+    latest: Arc<Mutex<Option<Sample>>>,
     #[cfg(unix)]
     _reader: gpui::Task<()>,
 }
@@ -99,7 +104,7 @@ impl Monitor {
         let path = dir.path().join("u");
         let socket = async_io::Async::new(UnixDatagram::bind(&path)?)?;
         env.push((rmux_protocol::USAGE_CHANNEL.into(), path.into_os_string()));
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new(None::<Sample>));
         let writer = latest.clone();
         let reader = executor.spawn(async move {
             let _dir = dir;
@@ -110,8 +115,18 @@ impl Monitor {
                     && packet.0 == provider
                     && rmux_protocol::valid_usage(&packet)
                 {
-                    *writer.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some((Instant::now(), packet));
+                    let mut latest = writer.lock().unwrap_or_else(|e| e.into_inner());
+                    let received = Instant::now();
+                    // A repeated status-line redraw alone is not progress.
+                    let changed = latest
+                        .as_ref()
+                        .filter(|prev| provider == USAGE_CLAUDE && prev.packet == packet)
+                        .map_or(received, |prev| prev.changed);
+                    *latest = Some(Sample {
+                        received,
+                        changed,
+                        packet,
+                    });
                 }
                 futures_lite::future::yield_now().await;
             }
@@ -130,6 +145,13 @@ impl Monitor {
     ) -> Result<Self> {
         anyhow::bail!("Usage reporting requires Unix")
     }
+    pub(super) fn last_activity(&self) -> Option<Instant> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| s.changed)
+    }
     pub fn reading(&self, id: &str) -> Option<Reading> {
         let expected = if self.provider == USAGE_CODEX {
             "rmux-codex"
@@ -144,7 +166,7 @@ impl Monitor {
             .try_lock()
             .ok()?
             .as_ref()
-            .map(|(at, p)| (at.elapsed().as_secs() / 60, *p))
+            .map(|s| (s.received.elapsed().as_secs() / 60, s.packet))
             .unwrap_or((0, (self.provider, None, None, None, None, None)));
         Some(Reading {
             age_minutes,

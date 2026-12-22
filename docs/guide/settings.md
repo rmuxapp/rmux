@@ -304,7 +304,8 @@ hooks and existing CLI automation continue running.
 | `agents_menu_bar` | true | Show the macOS status item |
 | `agents_count` | true | Count attention requests in this window's sidebar |
 | `agents_previews` | true | Show short, read-only viewport excerpts while open |
-| `agents_notifications` | true | Show new launcher notifications while Agents is enabled |
+| `agents_notifications` | true | Show launcher and quiet-agent notifications while Agents is enabled |
+| `agents_stall_minutes` | 0 | [Quiet agent alerts](../user-guide.md#spot-quiet-agents) after 1–1440 minutes without progress. Zero disables them |
 | `agents_completed` | true | Include completed reports on the dashboard and menu bar |
 | `agents_startup` | false | Open the dashboard on a normal launch |
 | `agents_history` | false | After saving, retain 200 local session summaries including task text, folders and branches. See [agent history](../user-guide.md#search-agent-history) |

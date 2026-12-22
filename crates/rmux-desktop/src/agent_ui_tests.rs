@@ -1265,3 +1265,107 @@ fn agent_dashboard_compact_toolbar_and_modal(cx: &mut gpui::TestAppContext) {
     let dialog = cx.debug_bounds("agent-dialog").unwrap();
     assert!(dialog.right() <= gpui::px(740.) && dialog.bottom() <= gpui::px(520.));
 }
+
+#[gpui::test]
+fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppContext) {
+    use std::time::{Duration, Instant};
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    let term = h
+        .update(cx, |root, _, cx| {
+            let term = pane(root, 1, cx);
+            report(term.clone(), "Fixture", State::Working, cx);
+            term.update(cx, |view, cx| {
+                view.agent_last_report = Some(Instant::now() - Duration::from_secs(70));
+                view.refresh_stall(cx);
+                assert!(!view.agent_quiet());
+            });
+            term
+        })
+        .unwrap();
+    let mut prefs = cx.update(|cx| cx.global::<Preferences>().clone());
+    prefs.native_notifications = false;
+    prefs.agents_stall_minutes = 1;
+    cx.update(|cx| cx.set_global(prefs.clone()));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(!term.read(cx).agent_quiet());
+        term.update(cx, |v, _| v.agent_last_report = Some(Instant::now()));
+        cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(!term.read(cx).agent_quiet());
+        term.update(cx, |v, _| {
+            v.agent_last_report = Some(Instant::now() - Duration::from_secs(65))
+        });
+    });
+    cx.background_executor
+        .advance_clock(Duration::from_secs(11));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let v = term.read(cx);
+        assert!(v.agent_quiet() && v.agent_needs_attention());
+        assert_eq!(
+            v.program_status.as_ref().unwrap().record.state,
+            State::Working
+        );
+        assert_eq!(v.notifications.iter().count(), 1);
+    });
+    cx.simulate_keystrokes(h.into(), "ctrl-alt-a 2 i s");
+    cx.update(|cx| {
+        assert!(term.read(cx).agent_snooze.is_some());
+        prefs.agents_stall_minutes = 5;
+        cx.set_global(prefs.clone());
+        cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(!term.read(cx).agent_quiet());
+        assert!(term.read(cx).agent_snooze.is_none());
+        prefs.agents_stall_minutes = 1;
+        cx.set_global(prefs.clone());
+        cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(term.read(cx).agent_quiet());
+        term.update(cx, |v, cx| {
+            v.refresh_stall(cx);
+            assert_eq!(v.notifications.iter().count(), 1);
+            v.agent_progress(cx);
+            assert!(!v.agent_needs_attention());
+            assert!(v.agent_snooze.is_none());
+        });
+    });
+    cx.simulate_keystrokes(h.into(), "escape escape");
+    // A second terminal receives no external or internal notification when muted.
+    prefs.agents_notifications = false;
+    cx.update(|cx| {
+        cx.set_global(prefs.clone());
+        cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
+    });
+    h.update(cx, |root, _, cx| {
+        let first = pane(root, 0, cx);
+        report(first.clone(), "Fixture", State::Working, cx);
+        first.update(cx, |v, cx| {
+            v.agent_last_report = Some(Instant::now() - Duration::from_secs(65));
+            v.program_status.as_mut().unwrap().count = 2;
+            v.refresh_stall(cx);
+            assert!(!v.agent_quiet());
+            v.program_status.as_mut().unwrap().count = 1;
+            v.refresh_stall(cx);
+            assert!(v.agent_quiet());
+            assert_eq!(v.notifications.iter().count(), 0);
+        });
+        prefs.agents_privacy = true;
+        cx.set_global(prefs);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    h.update(cx, |root, _, cx| {
+        assert!(!pane(root, 0, cx).read(cx).agent_quiet());
+    })
+    .unwrap();
+}

@@ -3958,7 +3958,7 @@ impl WorkspaceWindow {
         self.visit_agents(current,cx,|destination,index,entry,tab_index,tab,pane_index,terminal,summary| {
             let location = if destination.is_some() { format!("Window {}", index + 1) } else { "This window".into() };
             rows.push(command_palette::AgentRow::new(
-                destination, entry.workspace.entity_id(), terminal.entity_id(), summary,
+                destination, entry.workspace.entity_id(), terminal.entity_id(), summary, terminal.read(cx).agent_quiet(),
                 format!("{}{} · {location} · Tab {} · Pane {}", entry.name,
                     tab.custom_title.as_ref().map(|s| format!(" · {s}")).unwrap_or_default(),
                     tab_index + 1, pane_index + 1),
@@ -4019,7 +4019,7 @@ impl WorkspaceWindow {
                 tab.read(app).terminals.iter().map(move |terminal| {
                     let view = terminal.read(app);
                     ((workspace.entity_id(), terminal.entity_id()),
-                     view.program_status.as_ref().map(|summary| summary.record.state),
+                     view.agent_needs_attention(),
                      view.session.process_exited())
                 })
             })
@@ -4931,7 +4931,7 @@ impl Render for WorkspaceWindow {
                     for terminal in &tab.read(cx).terminals {
                         let terminal = terminal.read(cx);
                         unread |= terminal.attention.any();
-                        if terminal.program_status.as_ref().is_some_and(|s| agent_dashboard::needs_attention(s.record.state)) && !terminal.session.process_exited() {
+                        if terminal.agent_needs_attention() && !terminal.session.process_exited() {
                             agent_attention += 1;
                         }
                         workspace_statuses.entry(entry.workspace.entity_id())

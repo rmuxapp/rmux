@@ -40,12 +40,12 @@ pub(super) fn agent_fields(summary: &Summary) -> serde_json::Value {
 /// moves, closures and status updates can all occur between invocations.
 pub(super) fn next_attention<T: Copy + Eq>(
     current: Option<T>,
-    panes: impl IntoIterator<Item = (T, Option<State>, bool)>,
+    panes: impl IntoIterator<Item = (T, bool, bool)>,
 ) -> Option<T> {
     let mut first = None;
     let mut past_current = false;
-    for (target, state, exited) in panes {
-        if !exited && matches!(state, Some(State::Blocked | State::Error)) {
+    for (target, attention, exited) in panes {
+        if !exited && attention {
             if past_current { return Some(target); }
             first.get_or_insert(target);
         }
@@ -105,12 +105,12 @@ mod tests {
     #[test]
     fn agent_navigation_uses_current_position_even_after_acknowledgement() {
         let panes = [
-            (1, Some(State::Error), false),
-            (2, None, false),
-            (3, Some(State::Blocked), true),
-            (4, Some(State::Working), false),
-            (5, Some(State::Blocked), false),
-            (6, Some(State::Done), false),
+            (1, true, false),
+            (2, false, false),
+            (3, true, true),
+            (4, false, false),
+            (5, true, false),
+            (6, false, false),
         ];
         assert_eq!(next_attention(Some(1), panes), Some(5));
         assert_eq!(next_attention(Some(2), panes), Some(5));

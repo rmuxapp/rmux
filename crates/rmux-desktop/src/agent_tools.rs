@@ -155,10 +155,10 @@ impl Tools {
     fn accepts(&self, c: &Card, local: bool) -> bool {
         (!local || c.window.is_none())
             && match self.bucket {
-                0 => needs_attention(c.state) && !c.snoozed,
+                0 => c.attention() && !c.snoozed,
                 1 => c.state == State::Done && !c.review,
                 3 => c.state == State::Done && c.review,
-                _ => needs_attention(c.state) && c.snoozed,
+                _ => c.attention() && c.snoozed,
             }
     }
     pub(super) fn sync_inbox(&mut self, cards: &[Card], local: bool) {
@@ -234,7 +234,7 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     let count = b
         .cards
         .iter()
-        .filter(|c| (!b.local || c.window.is_none()) && needs_attention(c.state) && !c.snoozed)
+        .filter(|c| (!b.local || c.window.is_none()) && c.attention() && !c.snoozed)
         .count();
     let mut row = div().flex().items_center().gap_2().flex_wrap();
     for (id, title, key) in [
@@ -614,7 +614,11 @@ impl Root {
             let until =
                 (!c.snoozed).then(|| (c.revision, Instant::now() + Duration::from_secs(900)));
             if let Some(term) = c.terminal.upgrade() {
-                term.update(cx, |v, _| v.agent_snooze = until);
+                term.update(cx, |v, _| {
+                    if v.program_status_revision == c.revision && v.agent_needs_attention() {
+                        v.agent_snooze = until;
+                    }
+                });
             }
             b.tools.request = None;
             b.tools.changed = false;
@@ -1702,10 +1706,10 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
             .filter(|c| {
                 (!b.local || c.window.is_none())
                     && match i {
-                        0 => needs_attention(c.state) && !c.snoozed,
+                        0 => c.attention() && !c.snoozed,
                         1 => c.state == State::Done && !c.review,
                         3 => c.state == State::Done && c.review,
-                        _ => c.snoozed,
+                        _ => c.attention() && c.snoozed,
                     }
             })
             .count();
@@ -1833,11 +1837,13 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                     ),
             );
         }
-        if needs_attention(c.state) {
+        if c.attention() {
             detail = detail.child(
-                muted(
-                    "Check the current prompt in the terminal. Snoozing only pauses this reminder.",
-                )
+                muted(if c.quiet {
+                    "Still marked working, with no recent progress update. Check the terminal before taking action."
+                } else {
+                    "Check the current prompt in the terminal. Snoozing only pauses this reminder."
+                })
                 .text_size(px(13.)),
             );
         }

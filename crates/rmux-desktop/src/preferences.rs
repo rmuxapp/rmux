@@ -271,6 +271,7 @@ pub struct Preferences {
     pub agents_count: bool,
     pub agents_previews: bool,
     pub agents_notifications: bool,
+    pub agents_stall_minutes: u16,
     pub agents_completed: bool,
     pub agents_startup: bool,
     pub agents_privacy: bool,
@@ -335,6 +336,7 @@ impl Default for Preferences {
             agents_count: true,
             agents_previews: true,
             agents_notifications: true,
+            agents_stall_minutes: 0,
             agents_completed: true,
             agents_startup: false,
             agents_privacy: false,
@@ -632,6 +634,7 @@ impl Preferences {
             && self.agents_count == other.agents_count
             && self.agents_previews == other.agents_previews
             && self.agents_notifications == other.agents_notifications
+            && self.agents_stall_minutes == other.agents_stall_minutes
             && self.agents_completed == other.agents_completed
             && self.agents_startup == other.agents_startup
             && self.agents_privacy == other.agents_privacy
@@ -656,6 +659,7 @@ impl Preferences {
         self.agents_count = baseline.agents_count;
         self.agents_previews = baseline.agents_previews;
         self.agents_notifications = baseline.agents_notifications;
+        self.agents_stall_minutes = baseline.agents_stall_minutes;
         self.agents_completed = baseline.agents_completed;
         self.agents_startup = baseline.agents_startup;
         self.agents_privacy = baseline.agents_privacy;
@@ -850,6 +854,7 @@ impl Preferences {
         }
         if let Some(editor) = &value.file_editor { editor.validate().context("file_editor")?; }
         ensure!(value.theme_file.as_ref().is_none_or(|path| path.is_absolute() && path.as_os_str().len() <= 8192), "theme_file must be an absolute path up to 8192 bytes");
+        ensure!(value.agents_stall_minutes <= 1440, "agents_stall_minutes must be between 0 and 1440");
         ensure!(value.terminal_padding <= 32, "terminal_padding must be between 0 and 32");
         ensure!(value.shell_history_directory.as_ref().is_none_or(|path| path.is_absolute() && path.as_os_str().len() <= 8192), "shell_history_directory must be an absolute path up to 8192 bytes");
         ensure!(value.session_file.as_ref().is_none_or(|path| path.is_absolute() && path.as_os_str().len() <= 8192), "session_file must be an absolute path up to 8192 bytes");
@@ -1978,9 +1983,12 @@ mod agent_preferences_tests {
         draft.agents_enabled=true;
         draft.agents_privacy=true;
         draft.agents_history=true;
+        draft.agents_stall_minutes=17;
+        assert!(Preferences::decode(br#"{"agents_stall_minutes":1441}"#).is_err());
         draft.agents_menu_bar=false;
         draft.save_panel_with_receipt(&prefs)?;
         let read=prefs.reload()?;
+        assert_eq!(read.agents_stall_minutes,17);
         assert!(read.agents_enabled && read.agents_history && read.agents_privacy && !read.agents_menu_bar);
         assert_eq!(read.font_size,17.);
         assert!(!read.offer_agents());

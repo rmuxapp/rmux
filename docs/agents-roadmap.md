@@ -137,3 +137,13 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   covered malformed packets, provider mismatch and cleanup. Live hook
   delivery, Claude status line compatibility, keyboard access to launch
   toggles and native layout still need verification.
+
+- Quiet alerts are disabled by default. A saved interval adds a local
+  attention indicator and at most one notice per quiet period. The
+  combined headless run passed 107 tests. Seven focused checks passed
+  after extending timeout and snooze handling. The virtual test advanced
+  the scheduler with a simulated old report, preserved Working, snoozed
+  from the Inbox, changed the saved threshold twice without a duplicate
+  notice, resumed progress and exercised muted, multiple-report and
+  privacy cases. Native notification delivery, long sleep and wake,
+  and live provider timing still need verification.

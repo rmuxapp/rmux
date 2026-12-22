@@ -13,11 +13,13 @@ impl AgentRow {
         workspace: EntityId,
         terminal: EntityId,
         summary: &Summary,
+        quiet: bool,
         location: String,
     ) -> Self {
         let record = &summary.record;
         let (badge, _) = pane_view::task_badge(record);
-        let priority = workspace_status::agent_priority(record.state);
+        let badge = if quiet { "Quiet" } else { badge };
+        let priority = if quiet { 1 } else { workspace_status::agent_priority(record.state) };
         let app = if record.app.is_empty() {
             "Program"
         } else {
@@ -190,6 +192,7 @@ mod tests {
             EntityId::from(4294967297),
             EntityId::from(4294967297 + id),
             &summary,
+            false,
             "Backend · Tab 1".into(),
         )
     }

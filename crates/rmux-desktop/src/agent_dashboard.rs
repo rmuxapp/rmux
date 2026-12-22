@@ -25,12 +25,12 @@ mod filters;
 use filters::Filter;
 
 impl Filter {
-    fn accepts(self, state: State) -> bool {
+    fn accepts(self, card: &Card) -> bool {
         match self {
             Self::All => true,
-            Self::Attention => needs_attention(state),
-            Self::Working => state == State::Working,
-            Self::Done => state == State::Done,
+            Self::Attention => card.attention(),
+            Self::Working => card.state == State::Working && !card.quiet,
+            Self::Done => card.state == State::Done,
         }
     }
 }
@@ -59,6 +59,13 @@ struct Card {
     last_report: Option<u64>,
     review: bool,
     snoozed: bool,
+    quiet: bool,
+}
+
+impl Card {
+    fn attention(&self) -> bool {
+        self.quiet || needs_attention(self.state)
+    }
 }
 
 pub(super) struct Dashboard {
@@ -100,7 +107,7 @@ impl Dashboard {
     fn visible(&self) -> impl Iterator<Item = &Card> {
         self.cards
             .iter()
-            .filter(|c| (!self.local || c.window.is_none()) && self.filter.accepts(c.state))
+            .filter(|c| (!self.local || c.window.is_none()) && self.filter.accepts(c))
     }
     fn set_filter(&mut self, filter: Filter) {
         self.filter = filter;
@@ -237,6 +244,7 @@ impl WorkspaceWindow {
                     format!("{label} · Pane {}", pane_no + 1)
                 };
                 let (badge, _) = pane_view::task_badge(record);
+                let quiet = view.agent_quiet();
                 let mut card = Card {
                     id,
                     workspace: entry.workspace.entity_id(),
@@ -248,7 +256,8 @@ impl WorkspaceWindow {
                     } else {
                         record.app.clone()
                     },
-                    badge,
+                    badge: if quiet { "Quiet" } else { badge },
+                    quiet,
                     state: record.state,
                     progress: record.progress,
                     usage: if summary.count == 1 && crate::agent_usage::allowed(cx) {
@@ -292,7 +301,7 @@ impl WorkspaceWindow {
                 };
                 if previews
                     && (!board.local || destination.is_none())
-                    && (board.tools.inbox() || board.filter.accepts(record.state))
+                    && (board.tools.inbox() || board.filter.accepts(&card))
                     && (!board.expanded || board.selected == Some(id))
                 {
                     let bytes = view.session.output_bytes();
@@ -618,7 +627,7 @@ impl WorkspaceWindow {
             let count = board
                 .cards
                 .iter()
-                .filter(|c| (!local || c.window.is_none()) && filter.accepts(c.state))
+                .filter(|c| (!local || c.window.is_none()) && filter.accepts(c))
                 .count();
             let selected = filter == board.filter;
             filters = filters.child(
@@ -693,6 +702,7 @@ impl WorkspaceWindow {
                 let selected = Some(c.id) == board.selected;
                 let id = c.id;
                 let tint = match c.state {
+                    State::Working if c.quiet => color::warning(),
                     State::Blocked => color::warning(),
                     State::Error => color::danger(),
                     State::Done => color::success(),

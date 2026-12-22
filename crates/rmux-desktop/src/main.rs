@@ -8,6 +8,7 @@ mod agent_history;
 mod agent_resume;
 mod agent_tasks;
 mod agent_usage;
+mod agent_stall;
 mod agent_channel;
 mod native_quit;
 mod updater;
@@ -679,6 +680,7 @@ struct TerminalView {
     progress: Option<rmux_terminal::Progress>,
     agent_capture: Option<agent_resume::Capture>,
     agent_usage: Option<agent_usage::Monitor>,
+    stall: agent_stall::Watch,
     agent_last_report: Option<std::time::Instant>,
     agent_history: agent_history::Session,
     agent_task: Option<String>,
@@ -908,8 +910,10 @@ impl TerminalView {
         let pane_focus_in = cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(TabMetadataChanged));
         let pane_focus_out =
             cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(TabMetadataChanged));
+        let saved_agents = cx.observe_global::<preferences::AppearanceBaseline>(|view, cx| view.refresh_stall(cx));
         let preferences = cx.observe_global::<Preferences>(|view, cx| {
             if !agent_usage::allowed(cx) {view.agent_usage=None;}
+            view.refresh_stall(cx);
             let settings = cx.global::<Preferences>();
             if settings.font_size != view.default_font_size || settings.font_family.as_str() != view.default_font_family.as_ref() {
                 let (size, family) = preferences::updated_font(view.cells.font_size, &view.font_family,
@@ -936,7 +940,7 @@ impl TerminalView {
         });
         (
             focus,
-            vec![blur, focus_in, activation, pane_focus_in, pane_focus_out, preferences],
+            vec![blur, focus_in, activation, pane_focus_in, pane_focus_out, preferences, saved_agents],
         )
     }
     fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -998,6 +1002,7 @@ impl TerminalView {
                         if view.process_exit.is_none() {
                             if let Some(status) = view.session.exit_status() {
                                 view.process_exit = Some(status);
+                                view.refresh_stall(cx);
                                 view.team_membership = None;
                                 view.agent_usage = None;
                                 if view.agent_capture.is_some() {
@@ -1073,12 +1078,14 @@ impl TerminalView {
                             view.agent_last_report = status.as_ref().map(|_| std::time::Instant::now());
                             view.program_status = status;
                             view.program_status_revision = revision;
+                            view.refresh_stall(cx);
                             events::publish("surface.status_changed", cx.entity_id(), None, cx);
                             if let Some(records) = metadata.program_status_records { view.status_details = Some(records); view.status_load = None; }
                             metadata_changed = true;
                         }
                         if view.progress != metadata.progress {
                             view.progress = metadata.progress;
+                            if view.program_status.is_some() { view.agent_progress(cx); }
                             events::publish("surface.progress_changed", cx.entity_id(), None, cx);
                             metadata_changed = true;
                         }
@@ -1214,6 +1221,7 @@ impl TerminalView {
             progress: None,
             agent_capture: None,
             agent_usage: None,
+            stall: Default::default(),
             agent_last_report: None,
             agent_history: agent_history::Session::default(),
             agent_task: None,

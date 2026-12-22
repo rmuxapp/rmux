@@ -96,7 +96,9 @@ impl Menu {
             cx,
             |_, _, entry, tab_index, tab, pane, terminal, summary| {
                 let record = &summary.record;
+                let quiet = terminal.read(cx).agent_quiet();
                 let group = match record.state {
+                    State::Working if quiet => &mut menu.pending,
                     State::Blocked | State::Error => &mut menu.pending,
                     State::Done if prefs.agents_completed => &mut menu.done,
                     State::Done => return,
@@ -121,7 +123,7 @@ impl Menu {
                     id: terminal.entity_id().as_u64(),
                     workspace: label(&entry.name),
                     detail: parts.join(" · "),
-                    status: badge,
+                    status: if quiet { "Quiet" } else { badge },
                     progress: record.progress.map(|p| p.min(100)),
                 });
             },

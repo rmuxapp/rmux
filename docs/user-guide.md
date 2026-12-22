@@ -289,7 +289,7 @@ this preview invitation. You can still change your mind in Settings.
 Choose **Agents** above Workspaces to see all reporting terminals. The
 sidebar count covers the current window. Switch between **All windows**
 and **This window** in the dashboard. **Needs attention** shows blocked and
-failed work. Cards keep their positions as status changes. Click a card or
+failed work, plus quiet agents if alerts are enabled. Cards keep their positions as status changes. Click a card or
 move with the arrow keys and press Enter to open the actual terminal.
 Space expands a preview. Escape collapses it or returns to your workspace.
 If a selected report disappears, confirm the replacement before opening it.
@@ -615,6 +615,30 @@ live terminal again after confirmation. If the turn has changed, there is
 new input, or output arrives during confirmation, inspect the terminal
 and refresh History. An agent that is working, idle, awaiting approval or
 reporting an error cannot be hibernated.
+
+### Spot quiet agents
+
+In **Settings → Agents → Quiet agent alert**, choose a timeout and save.
+The default is **Off**. Use the arrow keys to change the interval or
+Backspace to reset it. You can set any whole number of minutes from 1
+to 1440 in `agents_stall_minutes` in Settings JSON.
+
+A terminal with one **Working** report moves to **Needs attention** with
+a **Quiet** badge after the interval passes without a status report,
+terminal progress change or new usage activity. Checks run every ten
+seconds. Repeated identical Claude status line readings and ordinary
+terminal output don't reset the timer. A long-running task can still be
+healthy. rmux leaves the process and the provider's state unchanged.
+
+Open the terminal from the Inbox or use the next-attention shortcut.
+Press **S** in the Inbox to snooze the entry for 15 minutes. New progress
+clears the quiet flag and snooze. The sidebar, Mission Control and macOS
+menu bar keep showing live attention status during snooze.
+
+Each quiet period generates at most one notice. Turn off **Agent
+notifications** to keep only the live indicators. OS banners also require
+native notifications. Privacy mode and disabling Agents turn off monitoring.
+Existing notices remain in notification history.
 
 ### Triage requests
 

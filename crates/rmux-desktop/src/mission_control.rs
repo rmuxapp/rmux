@@ -237,13 +237,14 @@ impl Overview {
                         let view = terminal.read(cx);
                         let exited = view.process_exit.is_some();
                         let report = view.program_status.as_ref().filter(|_| !exited);
-                        let waiting = report
-                            .is_some_and(|s| agent_dashboard::needs_attention(s.record.state));
+                        let waiting = report.is_some() && view.agent_needs_attention();
                         if self.attention && !waiting {
                             continue;
                         }
                         let badge = if exited {
                             Some("Exited")
+                        } else if view.agent_quiet() {
+                            Some("Quiet")
                         } else {
                             report.map(|s| pane_view::task_badge(&s.record).0)
                         };
