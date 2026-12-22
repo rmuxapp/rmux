@@ -133,15 +133,42 @@ impl Cron {
             either: !day.starts_with('*') && !weekday.starts_with('*'),
         })
     }
+    fn matches_date(&self, month: i8, day: i8, weekday: i8) -> bool {
+        let dom = has(self.days, day);
+        let dow = has(self.weekdays, weekday);
+        has(self.months, month) && (if self.either { dom || dow } else { dom && dow })
+    }
+
+    // Compare every possible calendar combination, including leap day. Matching
+    // the first three preview dates alone would conflate weekdays with daily.
+    fn same_calendar(&self, other: &Self) -> bool {
+        self.minutes == other.minutes
+            && self.hours == other.hours
+            && (1..=12).all(|month| {
+                let last = match month {
+                    2 => 29,
+                    4 | 6 | 9 | 11 => 30,
+                    _ => 31,
+                };
+                (1..=last).all(|day| {
+                    (0..7).all(|weekday| {
+                        self.matches_date(month, day, weekday)
+                            == other.matches_date(month, day, weekday)
+                    })
+                })
+            })
+    }
+
     fn next(&self, tz: &TimeZone, after: Timestamp) -> Result<i64> {
         let start = tz.to_datetime(after);
         let mut day = start.date();
         // Even a leap-day schedule spanning a non-leap century fits.
         for _ in 0..(366 * 9) {
-            let dom = has(self.days, day.day());
-            let dow = has(self.weekdays, day.weekday().to_sunday_zero_offset());
-            if has(self.months, day.month()) && (if self.either { dom || dow } else { dom && dow })
-            {
+            if self.matches_date(
+                day.month(),
+                day.day(),
+                day.weekday().to_sunday_zero_offset(),
+            ) {
                 for h in 0..24 {
                     if !has(self.hours, h) || (day == start.date() && h < start.hour()) {
                         continue;
@@ -214,6 +241,13 @@ impl Timing {
         };
         Ok(Self { tz, rule })
     }
+    pub(super) fn same_runs(&self, other: &Self) -> bool {
+        match (&self.rule, &other.rule) {
+            (Rule::Once(a), Rule::Once(b)) => a == b,
+            (Rule::Recurring(a), Rule::Recurring(b)) => self.tz == other.tz && a.same_calendar(b),
+            _ => false,
+        }
+    }
     pub fn next(&self, after: i64) -> Result<Option<i64>> {
         match &self.rule {
             Rule::Once(at) => Ok((*at > after).then_some(*at)),
@@ -238,6 +272,21 @@ mod tests {
     use super::*;
     fn ts(s: &str) -> i64 {
         s.parse::<Timestamp>().unwrap().as_second()
+    }
+    #[test]
+    fn agent_schedule_equivalent_rules() -> Result<()> {
+        let utc = |expr| Timing::parse(expr, "UTC");
+        assert!(utc("00 09  * *  1,2,3,4,5")?.same_runs(&utc("0 9 * * 1-5")?));
+        assert!(utc("*/15 9 * * 0")?.same_runs(&utc("0,15,30,45 9 * * 7")?));
+        assert!(utc("0 9 * * *")?.same_runs(&utc("0 9 1-31 * 1")?));
+        assert!(!utc("0 9 * * 1")?.same_runs(&utc("0 9 1-31 * 1")?));
+        assert!(!utc("0 9 * * *")?.same_runs(&utc("0 9 * * 1-5")?));
+        assert!(!utc("0 9 1-28 2 *")?.same_runs(&utc("0 9 * 2 *")?));
+        let chicago = "America/Chicago";
+        assert!(!utc("0 9 * * *")?.same_runs(&Timing::parse("0 9 * * *", chicago)?));
+        assert!(utc("2030-01-02 15:00")?.same_runs(&Timing::parse("2030-01-02 09:00", chicago)?));
+        assert!(!utc("2030-01-02 15:00")?.same_runs(&utc("0 15 2 1 *")?));
+        Ok(())
     }
     #[test]
     fn agent_schedule_cron_dates_steps_and_limits() {

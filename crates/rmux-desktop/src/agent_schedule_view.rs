@@ -45,6 +45,7 @@ pub(super) struct Panel {
 struct Draft {
     source: usize,
     preview: Vec<i64>,
+    existing: Option<u64>,
 }
 const PRESETS: [(&str, &str); 3] = [
     ("Weekdays", "0 9 * * 1-5"),
@@ -150,6 +151,7 @@ impl Panel {
                 ("R", "Refresh"),
                 ("Esc", "Tasks"),
             ],
+            Some(d) if d.existing.is_some() => &[("Enter", "View schedule"), ("Esc", "Edit")],
             Some(d) if d.preview.is_empty() => &[
                 ("↑↓", "Source"),
                 ("Tab", "Edit"),
@@ -204,6 +206,7 @@ impl Root {
         s.draft = Some(Draft {
             source: selected,
             preview: vec![],
+            existing: None,
         });
         t.fields.clear();
         for text in [PRESETS[0].1.to_string(), time::local()] {
@@ -246,12 +249,23 @@ impl Root {
                     t.fields.clear();
                 } else {
                     draft.preview.clear();
+                    draft.existing = None;
                 }
                 return true;
             }
             if !draft.preview.is_empty() {
                 if key != "enter" {
                     return false;
+                }
+                if let Some(id) = draft.existing {
+                    if let Some(index) = board.schedules.iter().position(|v| v.id == id) {
+                        *s = Panel::at(index);
+                        t.fields.clear();
+                        b.focus.focus(w);
+                    } else {
+                        t.message = "Schedule removed. Go back and preview again.".into();
+                    }
+                    return true;
                 }
                 match t.create_schedule(cx) {
                     Ok(op) => self.confirm_schedule(op, w, cx),
@@ -275,12 +289,15 @@ impl Root {
                     b.focus.focus(w);
                     let flow = source(board, draft.source).snapshot(board);
                     let value = |i: usize| t.fields[i].read(cx).value().trim();
-                    match flow
-                        .and_then(|_| time::Timing::parse(value(0), value(1))?.preview(time::now()))
-                    {
-                        Ok(preview) => {
+                    match flow.and_then(|flow| {
+                        let timing = time::Timing::parse(value(0), value(1))?;
+                        let dates = timing.preview(time::now())?;
+                        Ok((dates, board.matching_schedule(&flow, &timing).map(|v| v.id)))
+                    }) {
+                        Ok((preview, existing)) => {
                             s.page_scroll.set_offset(Default::default());
                             draft.preview = preview;
+                            draft.existing = existing;
                         }
                         Err(e) => t.message = format!("{e:#}"),
                     }
@@ -761,6 +778,21 @@ fn steps(flow: &Workflow, approved: &[ApprovedStep]) -> Div {
     }
     d
 }
+fn schedule_status(entry: &tasks::schedules::Schedule) -> (&'static str, Rgba) {
+    if entry.needs_review {
+        ("Check timing", color::warning())
+    } else if !entry.on_host() {
+        (entry.host_label(), color::warning())
+    } else if entry.missed.is_some() && !entry.paused {
+        ("Missed run", color::warning())
+    } else if entry.paused {
+        ("Paused", color::muted())
+    } else if entry.next.is_none() {
+        ("Finished", color::muted())
+    } else {
+        ("Scheduled", color::success())
+    }
+}
 pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     let board = &t.tasks.board;
     let mut body = div()
@@ -787,7 +819,9 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     let bar = row().child(
         action(
             "escape",
-            if s.draft.is_some() {
+            if s.draft.as_ref().is_some_and(|d| d.existing.is_some()) {
+                "‹ Edit timing"
+            } else if s.draft.is_some() {
                 "‹ Back"
             } else {
                 "‹ Tasks"
@@ -808,6 +842,63 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             Source::Task(id) => format!("Task #{id}"),
             Source::Workflow(_) => "Workflow".into(),
         };
+        if let Some(id) = d.existing {
+            let Some(saved) = board.schedules.iter().find(|v| v.id == id) else {
+                return body
+                    .child(bar)
+                    .child(muted("Schedule removed. Go back and preview again."));
+            };
+            let (state, tint) = schedule_status(saved);
+            let mut card = panel()
+                .p_4()
+                .gap_3()
+                .child(
+                    row()
+                        .child(title(saved.flow.name.clone()).text_base().mr_2())
+                        .child(badge(state, tint)),
+                )
+                .child(muted(
+                    "The saved steps, prompts and timing match. No second schedule was created.",
+                ))
+                .child(
+                    row()
+                        .child(muted("Saved timing").w(px(104.)).flex_none())
+                        .child(
+                            div()
+                                .font_family(FONT_FAMILY)
+                                .text_sm()
+                                .child(saved.expression.clone()),
+                        )
+                        .child(muted(saved.zone.clone()).ml_2()),
+                );
+            if !saved.paused
+                && !saved.needs_review
+                && let Some(at) = saved.next
+            {
+                let labels = time::PreviewLabels::new(&saved.expression, &saved.zone);
+                card = card.child(
+                    row()
+                        .child(muted("Next run").w(px(104.)).flex_none())
+                        .child(run_date(&saved.zone, at, &labels, true)),
+                );
+            }
+            return body
+                .max_w(px(680.))
+                .child(bar.child(title("Already scheduled")))
+                .child(
+                    card.child(
+                        row()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(color::border())
+                            .child(
+                                primary(action("enter", "View schedule", cx))
+                                    .py_1()
+                                    .ml_auto(),
+                            ),
+                    ),
+                );
+        }
         if !d.preview.is_empty() {
             return body
                 .child(
@@ -908,19 +999,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         .gap_2()
         .when(width >= 670., |d| d.w(px(242.)).flex_none());
     for (i, entry) in board.schedules.iter().enumerate() {
-        let (label, tint) = if entry.needs_review {
-            ("Check timing", color::warning())
-        } else if !entry.on_host() {
-            (entry.host_label(), color::warning())
-        } else if entry.missed.is_some() && !entry.paused {
-            ("Missed run", color::warning())
-        } else if entry.paused {
-            ("Paused", color::muted())
-        } else if entry.next.is_none() {
-            ("Finished", color::muted())
-        } else {
-            ("Scheduled", color::success())
-        };
+        let (label, tint) = schedule_status(entry);
         list = list.child(
             button(("schedule-row", i), "", i == s.index, cx, move |r, _, _| {
                 if let Some(v) = &mut r.tool().tasks.schedules {
@@ -1261,6 +1340,49 @@ mod tests {
             cx.run_until_parked();
             let b = tasks::load(&path).unwrap();
             assert_eq!(b.items.len(), 1);
+            if verb == "Save schedule" {
+                keys(cx, "n tab");
+                h.update(cx, |r, _, cx| {
+                    r.tool().fields[0]
+                        .update(cx, |f, cx| f.replace_draft("00 09 * * 1,2,3,4,5", cx));
+                })
+                .unwrap();
+                keys(cx, "tab tab enter");
+                h.update(cx, |r, _, _| {
+                    let draft = r
+                        .tool()
+                        .tasks
+                        .schedules
+                        .as_ref()
+                        .unwrap()
+                        .draft
+                        .as_ref()
+                        .unwrap();
+                    assert_eq!(draft.existing, Some(b.schedules[0].id));
+                })
+                .unwrap();
+                keys(cx, "escape 2 enter");
+                h.update(cx, |r, _, _| {
+                    let draft = r
+                        .tool()
+                        .tasks
+                        .schedules
+                        .as_ref()
+                        .unwrap()
+                        .draft
+                        .as_ref()
+                        .unwrap();
+                    assert!(draft.existing.is_none());
+                })
+                .unwrap();
+                keys(cx, "escape 1 enter enter");
+                assert!(cx.pending_prompt().is_none());
+                h.update(cx, |r, _, _| {
+                    assert!(r.tool().tasks.schedules.as_ref().unwrap().draft.is_none())
+                })
+                .unwrap();
+                assert_eq!(tasks::load(&path).unwrap().schedules, b.schedules);
+            }
             if key == "delete" {
                 assert!(b.schedules.is_empty());
             } else {

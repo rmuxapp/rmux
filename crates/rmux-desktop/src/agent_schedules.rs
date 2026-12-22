@@ -234,6 +234,13 @@ impl Board {
         }
         Ok(Outcome::Queued(first))
     }
+    pub fn matching_schedule(&self, flow: &Workflow, timing: &Timing) -> Option<&Schedule> {
+        self.schedules.iter().find(|s| {
+            &s.flow == flow
+                && Timing::parse(&s.expression, &s.zone).is_ok_and(|saved| saved.same_runs(timing))
+        })
+    }
+
     pub(super) fn schedule_op(&mut self, path: &Path, op: Operation, now: i64) -> Result<()> {
         match op {
             Operation::Create {
@@ -251,16 +258,14 @@ impl Board {
                     source.snapshot(self)? == flow,
                     "The source changed. Refresh and review the steps again."
                 );
+                let timing = Timing::parse(&expression, &zone)?;
                 ensure!(
-                    Timing::parse(&expression, &zone)?.next(now)? == Some(first),
+                    timing.next(now)? == Some(first),
                     "Time changed. Preview again."
                 );
                 ensure!(
-                    !self
-                        .schedules
-                        .iter()
-                        .any(|s| s.flow == flow && s.expression == expression && s.zone == zone),
-                    "This schedule already exists."
+                    self.matching_schedule(&flow, &timing).is_none(),
+                    "This schedule already exists. Refresh Schedules to open it."
                 );
                 let id =
                     getrandom::u64().map_err(|_| anyhow::anyhow!("Cannot allocate schedule ID"))?;
@@ -802,6 +807,79 @@ mod tests {
         )?;
         persist(path, &b)?;
         Ok(b)
+    }
+    #[test]
+    fn agent_schedule_duplicate_after_another_window_saves() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let board = seed(&path)?;
+        let source = Source::Task(2);
+        let flow = source.snapshot(&board)?;
+        let first = time::now() + 86400;
+        let at = jiff::Timestamp::from_second(first)?;
+        let expression = jiff::tz::TimeZone::UTC
+            .to_datetime(at)
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string();
+        let other = jiff::tz::TimeZone::get("Asia/Tokyo")?
+            .to_datetime(at)
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string();
+        let save = |expression, zone: &str| {
+            change(
+                &path,
+                Change::Schedule(Box::new(Operation::Create {
+                    source: source.clone(),
+                    flow: flow.clone(),
+                    expression,
+                    zone: zone.into(),
+                    first: first - first % 60,
+                })),
+            )
+        };
+        let saved = save(expression, "UTC")?;
+        assert!(
+            save(other, "Asia/Tokyo")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("already exists")
+        );
+        assert_eq!(load(&path)?.schedules, saved.schedules);
+        Ok(())
+    }
+    #[test]
+    fn agent_schedule_duplicate_checks_saved_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let mut board = seed(&path)?;
+        let source = Source::Task(2);
+        let create = |flow| Operation::Create {
+            source: source.clone(),
+            flow,
+            expression: "*/1  * * * *".into(),
+            zone: "UTC".into(),
+            first: AT,
+        };
+        let original = source.snapshot(&board)?;
+        let paused = Operation::Pause(board.schedules[0].clone());
+        board.schedule_op(&path, paused, AT - 1)?;
+        let err = board
+            .schedule_op(&path, create(original.clone()), AT - 1)
+            .unwrap_err();
+        assert!(err.to_string().contains("already exists"));
+        assert_eq!(board.schedules.len(), 1);
+        assert!(board.schedules[0].paused);
+        board.items[0].spec.task = "New prompt for prerequisite".into();
+        assert!(
+            board
+                .schedule_op(&path, create(original.clone()), AT - 1)
+                .is_err()
+        );
+        board.schedule_op(&path, create(source.snapshot(&board)?), AT - 1)?;
+        assert_eq!(board.schedules[0].flow, original);
+        assert_ne!(board.schedules[1].flow, original);
+        board.validate()
     }
     #[test]
     fn agent_schedule_stale_dismissal_after_restart() -> Result<()> {

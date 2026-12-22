@@ -953,6 +953,16 @@ with Agents enabled and privacy mode off for the local scheduler to run.
    and **End** to read long prompts. Press **Esc** to edit or **Enter**
    to open the save confirmation.
 
+If you see **Already scheduled**, press **Enter** to view the matching
+schedule or **Esc** to edit the timing. This also works for paused
+schedules. Opening one leaves its approvals and pause state unchanged.
+
+rmux checks for an identical saved task or workflow snapshot with the same
+timing. For example, `0 9 * * 1-5` and `00 09 * * 1,2,3,4,5` match in
+the same time zone. One-time dates match by instant, even across zones.
+A changed prompt or a different task ID can create a separate schedule.
+Existing schedules stay intact, so check for overlapping work before saving.
+
 When the scheduled time differs from your computer’s time, **Local**
 shows the equivalent date and time on this computer, if available.
 Check each date separately. The difference can change during the year.

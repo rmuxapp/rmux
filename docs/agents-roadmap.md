@@ -1627,3 +1627,21 @@ GPUI captures used 51 lines from a local fixture at 1180 × 900 dark and
 the line count. Rechecked the corrected spacing and the last output line
 above the shortcut guide. Native keyboard and accessibility checks remain
 open.
+
+### Phase 5 · Duplicate schedules
+
+Scheduling the same saved snapshot with equivalent timing offers to open
+the existing schedule. Enter opens it and Esc returns to the timing editor.
+Saving checks the board again under its lock. One-time dates compare the
+instant. Recurring rules compare the zone, hours, minutes and calendar
+matches across every possible weekday and month length. An edited prompt
+or a distinct task ID still identifies separate work. Existing schedules,
+approvals and history stay intact.
+
+51 desktop scheduler tests and the macOS development build passed. Tests
+covered equivalent cron syntax, leap days, Sunday aliases, day-field
+semantics, different zones, a stale save after another writer, paused
+schedules, changed prerequisites and keyboard navigation. The launcher
+test used rmuxctl with local provider fixtures. Inspected offscreen GPUI
+renders at 1160 × 760 dark and 720 × 640 light. These checks used temporary
+boards on one computer. Live multi-machine coordination remains unverified.
