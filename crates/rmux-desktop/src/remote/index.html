@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rmux · Agents</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script></head>
+<body><main>
+<header><strong>rmux</strong><span id="host">Devices</span></header>
+<h1>Agents</h1>
+<p id="status" role="status">Pair with the window showing this port. Use a trusted SSH tunnel.</p>
+<section id="pairing">
+<p>Read-only access to current and future agent status in this window. Keep this tab open. Reloading requires pairing again.</p>
+<button id="pair">Request access</button></section>
+<output id="code" hidden></output>
+<div id="agents"></div>
+<button id="leave" hidden>Disconnect</button>
+</main></body></html>

@@ -1,0 +1,20 @@
+:root {color-scheme:dark; font:16px/1.45 system-ui,sans-serif; color:#e5e5eb; background:#12141a}
+* {box-sizing:border-box}
+main {max-width:36rem; margin:auto; padding:1.35rem}
+header, .row {display:flex; align-items:center; justify-content:space-between; gap:.65rem; flex-wrap:wrap}
+header {padding-bottom:1rem; border-bottom:1px solid #383944; color:#b7a6fa}
+header strong {font-size:1.3rem; letter-spacing:-.04em}
+header span, small, #status {font-size:.875rem; color:#b6b6c4}
+h1 {letter-spacing:-.04em; margin:1.6rem 0 0}
+section,article,output {background:#1b1e26; border:1px solid #383944; border-radius:.8rem; padding:1rem; margin:1rem 0}
+p {margin:.35rem 0 1rem}
+output {display:block; color:#b7a6fa; font:bold 2rem monospace; letter-spacing:.14em; text-align:center}
+[hidden]{display:none}
+button {min-height:48px; border:1px solid #555566; border-radius:.65rem; padding:.75rem 1rem; font:inherit; font-weight:600; background:#232631; color:inherit; width:100%}
+button:focus-visible {outline:3px solid #b7a6fa; outline-offset:3px}
+#pair {background:#b7a6fa; color:#14131b}
+.row span {color:#b7a6fa; font-weight:500}
+[data-state=Blocked] span,[data-state=Quiet] span {color:#f7c57d}
+[data-state=Error] span {color:#ff949c}
+[data-state=Done] span {color:#96d8a5}
+progress {display:block; width:100%; height:.55rem; margin-top:.8rem; accent-color:#b7a6fa}

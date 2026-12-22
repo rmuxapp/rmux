@@ -326,6 +326,42 @@ can supply their own labels. See [Codex setup](#codex-status-and-notifications)
 and [Claude Code setup](#claude-code-status-and-notifications). Neither
 provider configuration nor hook trust changes when you enable the dashboard.
 
+### Monitor one window from another device
+
+**Agents → Devices** (**D**) is an experimental, read-only view. Sharing
+starts off. Press **P** and confirm **Start pairing** to listen on a random
+IPv4 loopback port for this window. Opening Devices alone starts nothing.
+
+1. On another computer, use the SSH local forward shown in Devices. Replace
+   `user@host` with the login and hostname for the machine running rmux.
+   Verify the SSH host key. On a phone, use an SSH client with local
+   forwarding. Bind to `127.0.0.1` and use the same port on both ends.
+   Keep SSH running. Never expose this HTTP service on a public interface.
+2. On the viewing device, open the displayed `http://127.0.0.1:PORT`
+   address and choose **Request access** within two minutes. For a local
+   test on the same computer, open the URL directly.
+3. Compare the host ID and code on both screens. Press **A** on the host to
+   review and approve matching codes. Press **N** to reject unexpected
+   requests. Anyone able to reach the port can request pairing.
+4. The browser shows live status, progress, a generic provider label and
+   numbered locations for this window, including future sessions. Status is
+   reported by programs. Names, paths, prompts and terminal output stay
+   local. There are no terminal input, launch or resume controls here.
+
+A host session lasts up to eight hours. Up to four browser tabs can pair.
+Repeat on another host with a different port and use a separate tab.
+Host IDs identify sharing sessions and change on restart. The browser
+keeps access in memory. It retries while visible after a tunnel interruption
+and clears the display on connection failure. Five consecutive failures or reloading require a new
+pairing. **Disconnect** asks the host to revoke access. If offline, revoke
+on the host too.
+
+Leaving Agents keeps sharing active. Use **↑↓** and **Delete** in Devices
+to revoke a device or **X** to stop all sharing for this window. The listener
+also stops after the last grant and pairing request expire or are removed.
+Closing the window, changing profiles, turning off Agents or enabling privacy
+mode ends sharing. Already received data cannot be recalled.
+
 ### Launch an agent
 
 Open **Agents → New agent** (**N** while the cards have focus). Choose

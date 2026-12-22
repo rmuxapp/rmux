@@ -10,6 +10,7 @@ mod agent_tasks;
 mod agent_usage;
 mod agent_stall;
 mod agent_channel;
+mod agent_remote;
 mod native_quit;
 mod updater;
 mod attention;

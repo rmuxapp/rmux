@@ -440,7 +440,7 @@ impl WorkspaceWindow {
             return;
         }
         if board.tools.active()
-            || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g" | "h" | "b"))
+            || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g" | "h" | "b" | "d"))
         {
             self.agent_tool_key(key, window, cx);
             return;
@@ -537,6 +537,7 @@ impl WorkspaceWindow {
                 self.mission.is_some(),
             )
         };
+        let sharing = agents && self.remote.is_some();
         let show_hints = cx.global::<Preferences>().sidebar_shortcut_hints;
         let narrow = width < 200.
             || (width < 225. && shortcut.as_ref().is_some_and(|key| key.chars().count() > 4));
@@ -582,7 +583,8 @@ impl WorkspaceWindow {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(!narrow, |label| label.truncate())
+                    .when(!narrow && !sharing, |label| label.truncate())
+                    .when(sharing, |label| label.flex().flex_col().line_height(px(14.)))
                     .when(narrow, |label| {
                         label.whitespace_normal().line_height(px(14.))
                     })
@@ -592,7 +594,8 @@ impl WorkspaceWindow {
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .child(title),
+                    .child(title)
+                    .when(sharing, |label| label.child(div().text_size(px(10.)).text_color(color::success()).child("Sharing"))),
             )
             .when(count > 0 && cx.global::<Preferences>().agents_count, |d| {
                 d.child(
@@ -1048,7 +1051,7 @@ impl WorkspaceWindow {
                             })
                             .child("Agents"),
                     )
-                    .when(width >= 710., |d| d.child(tools::actions(board, width, cx)))
+                    .when(width >= 950., |d| d.child(tools::actions(board, width, cx)))
                     .child(
                         div()
                             .id("agent-scope")
@@ -1088,7 +1091,7 @@ impl WorkspaceWindow {
                             .child(icons::icon("close")),
                     ),
             )
-            .when(width < 710., |d| {
+            .when(width < 950., |d| {
                 d.child(div().px_3().pb_2().child(tools::actions(board, width, cx)))
             })
             .child(filters)

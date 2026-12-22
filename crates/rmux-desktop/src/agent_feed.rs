@@ -273,7 +273,7 @@ impl WorkspaceWindow {
                     board.tools.sync_inbox(&board.cards, board.local);
                 }
             }
-            "n" | "g" | "i" | "h" | "b" if !board.tools.active() => {
+            "n" | "g" | "i" | "h" | "b" | "d" if !board.tools.active() => {
                 board.summary = None;
                 board.feed = Panel::default();
                 return false;

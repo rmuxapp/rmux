@@ -467,7 +467,7 @@ impl WorkspaceWindow {
                 p.scroll.set_offset(offset);
             }
             "f" => self.toggle_activity(w, cx),
-            "i" | "b" | "h" | "g" | "n" => {
+            "i" | "b" | "h" | "g" | "n" | "d" => {
                 b.summary = None;
                 return false;
             }

@@ -1,4 +1,6 @@
 //! Secondary views owned by Agents. Review writes the Git index only after explicit confirmation.
+#[path = "agent_devices.rs"]
+mod devices;
 #[path = "agent_github.rs"]
 mod github;
 #[path = "agent_history_view.rs"]
@@ -94,6 +96,7 @@ struct PreparedLaunch {
 enum Page {
     #[default]
     Cards,
+    Devices,
     Launch,
     Inbox,
     History,
@@ -248,8 +251,12 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         ("b", "Tasks".into(), "B"),
         ("g", "Worktrees".into(), "G"),
         ("h", "History".into(), "H"),
+        ("d", "Devices".into(), "D"),
         ("n", "+ New agent".into(), "N"),
     ] {
+        if id == "d" && agent_tasks::path(cx).is_none() {
+            continue;
+        }
         if id == "h" && !cx.global::<Preferences>().agents_history {
             continue;
         }
@@ -447,6 +454,7 @@ impl Root {
         t.github = None;
         t._scan = None;
         t.page = match key {
+            "d" => Page::Devices,
             "b" => Page::Tasks,
             "i" => Page::Inbox,
             "h" => Page::History,
@@ -692,7 +700,9 @@ impl Root {
         }
         let b = self.dashboard.as_mut().unwrap();
         let t = &mut b.tools;
-        if t.github.is_some() {
+        if t.page == Page::Devices {
+            self.device_key(key, w, cx);
+        } else if t.github.is_some() {
             self.github_key(key,w,cx);
         } else if key == "escape" {
             if t.patch.is_some() {
@@ -1302,6 +1312,7 @@ impl Root {
             f32::from(w.viewport_size().width) - if self.sidebar { self.sidebar_width } else { 0. };
         let width = b.feed.width(available);
         let heading = match t.page {
+            Page::Devices => "Devices",
             Page::Inbox => "Inbox",
             Page::History => "History",
             Page::Tasks => "Task board",
@@ -1324,6 +1335,7 @@ impl Root {
             content = content.child(muted("Please wait…"));
         } else {
             content = content.child(match t.page {
+                Page::Devices => devices::view(self,t,cx),
                 Page::Inbox => inbox_view(b, width, cx),
                 Page::Tasks => task_view::view(t, width, cx),
                 Page::History => history::view(self, w, t, cx),
@@ -1449,6 +1461,8 @@ impl Root {
                             ("Enter", "Open terminal"),
                             ("Esc", "Close feed"),
                         ]
+                    } else if t.page == Page::Devices {
+                        &[("P","Pair"), ("↑↓","Device"), ("Delete","Revoke"), ("X","Stop"), ("Esc","Back")]
                     } else if t.inbox() {
                         &[
                             ("↑↓", "Select"),

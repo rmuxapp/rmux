@@ -170,6 +170,7 @@ pub(super) struct WorkspaceWindow {
     memory_rows: Option<Vec<memory_view::Row>>,
     memory_scroll: ListState,
     dashboard: Option<agent_dashboard::Dashboard>,
+    remote: Option<crate::agent_remote::Host>,
     mission: Option<mission_control::Overview>,
     memory_focus: Option<FocusHandle>,
     memory_previous_focus: Option<FocusHandle>,
@@ -202,13 +203,15 @@ pub(super) struct WorkspaceWindow {
 }
 impl WorkspaceWindow {
     fn observe_settings(cx: &mut Context<Self>) {
-        cx.observe_global::<Preferences>(|_, cx| {
+        cx.observe_global::<Preferences>(|this, cx| {
             agent_dashboard::feed::clear_if_disabled(cx);
             crate::agent_channel::enforce_preferences(cx);
+            this.enforce_device_settings(cx);
             cx.notify();
         }).detach();
         cx.observe_global::<preferences::AppearanceBaseline>(|this, cx| {
             crate::agent_channel::enforce_preferences(cx);
+            this.enforce_device_settings(cx);
             if this.settings_state.is_some() { cx.notify(); }
         }).detach();
         cx.observe_global::<preferences::LastSettingsSave>(|this, cx| {
@@ -4083,6 +4086,7 @@ impl WorkspaceWindow {
             memory_rows: None,
             memory_scroll: ListState::new(0, ListAlignment::Top, px(80.)),
             dashboard: None,
+            remote: None,
             mission: None,
             memory_focus: None,
             memory_previous_focus: None,
@@ -4282,6 +4286,7 @@ impl WorkspaceWindow {
             memory_rows: None,
             memory_scroll: ListState::new(0, ListAlignment::Top, px(80.)),
             dashboard: None,
+            remote: None,
             mission: None,
             memory_focus: None,
             memory_previous_focus: None,

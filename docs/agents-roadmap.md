@@ -48,6 +48,17 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
 
 ### Current evidence
 
+Devices has an experimental per-window, loopback-only status view. The host
+starts after confirmation and approves individual grants by matching the
+browser code. Tests exercise cross-origin refusal, pre-approval denial,
+disconnect, expiry, stale snapshots, revocation, maximum grants, denied
+control routes and privacy shutdown. A temporary headless Chrome run at
+390 × 780 paired with a real loopback listener using synthetic reports,
+displayed three agents and cleared cards after revocation. Offscreen GPUI
+renders cover the approval flow. Physical mobile devices, SSH forwarding,
+multiple machines and independent security review remain unverified.
+Push delivery, terminal access, launch and resume remain open.
+
 GitHub in Worktrees previews origin locally, then requests an explicit read
 of open issues, pull requests and combined check states. Fixture tests cover
 origin changes before and during lookup, malformed and partial responses,
