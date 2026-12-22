@@ -653,7 +653,11 @@ They can predate the current changes. Privacy mode hides these summaries.
 Select a tracked text file in Staged or Unstaged and press **S** to
 request **Unstage** or **Stage**. Confirm the folder, branch and file in
 the dialog. The action applies the entire reviewed patch to the Git index
-and preserves your working copy. Refresh if the file or branch changed.
+and preserves your working copy. If the selected change disappears,
+**R** returns to all tracked changes in that scope. If the branch or
+checkout changes, press **Esc**, refresh Worktrees and review again.
+On Unix, rmux also compares the Git directory's filesystem identity to
+detect a replacement clone at the same path.
 For locked or detached worktrees, binary files, clipped lines and
 untracked files, use Git directly.
 
@@ -668,8 +672,9 @@ same review. **Enter** asks for confirmation before saving to Tasks.
 The suggestion includes the scope, selected filename or file count and
 short commit ID. Check this text before saving. Only the edited prompt and
 task settings are saved locally in plain text. No patch or terminal transcript
-is attached. If the branch or selected diff changes before saving, refresh
-the review and draft again. Handoff requires the local board, privacy mode
+is attached. If the selected diff changes before saving, refresh the review
+and draft again. If the checkout changes or becomes locked, return to
+Worktrees and refresh. Handoff requires the local board, privacy mode
 off and an unlocked worktree on a branch.
 
 The original session stays open. Launch the task separately when ready.

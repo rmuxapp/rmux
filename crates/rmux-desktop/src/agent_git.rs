@@ -1,4 +1,5 @@
 //! Local Git operations for explicitly selected repositories. Never run on the UI thread.
+use crate::agent_tasks::Checkout;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeSet,
@@ -265,7 +266,7 @@ pub(super) fn worktree_root(dir: &Path) -> Result<PathBuf> {
 
 /// Match the concrete checkout even if a different repository later occupies
 /// the same path. Commits may advance while the agent is working.
-pub(super) fn task_checkout(dir: &Path) -> Result<crate::agent_tasks::Checkout> {
+pub(super) fn task_checkout(dir: &Path) -> Result<Checkout> {
     let root = worktree_root(dir)?;
     let git_dir = git(&root, &["rev-parse", "--absolute-git-dir"])?;
     let git_dir = Path::new(git_dir.trim_end_matches(['\r', '\n'])).canonicalize()?;
@@ -281,7 +282,7 @@ pub(super) fn task_checkout(dir: &Path) -> Result<crate::agent_tasks::Checkout> 
     };
     #[cfg(not(unix))]
     let filesystem_id = None;
-    Ok(crate::agent_tasks::Checkout {
+    Ok(Checkout {
         root,
         git_dir,
         branch: branch.trim().to_owned(),
@@ -387,6 +388,8 @@ pub(super) enum ReviewScope {
 }
 
 pub(super) struct Review {
+    pub checkout: Checkout,
+    pub locked: bool,
     pub scope: ReviewScope,
     pub paths: Vec<String>,
     pub selected: Option<usize>,
@@ -406,6 +409,23 @@ pub(super) fn review(
     scope: ReviewScope,
     file: Option<&str>,
 ) -> Result<Review> {
+    read_review(path, main, scope, file, false)
+}
+
+// A path removed during navigation can fall back to the scope overview.
+// Confirmation must always fail if the selected path has disappeared.
+pub(super) fn read_review(
+    path: &Path,
+    main: &Path,
+    scope: ReviewScope,
+    file: Option<&str>,
+    allow_missing: bool,
+) -> Result<Review> {
+    let checkout = task_checkout(path).context("Checkout unavailable. Reopen Worktrees.")?;
+    ensure!(
+        checkout.root == path.canonicalize()?,
+        "The repository moved. Reopen Worktrees."
+    );
     let mut args = vec![
         "--literal-pathspecs",
         "-c",
@@ -435,23 +455,24 @@ pub(super) fn review(
         .split_terminator('\0')
         .map(str::to_owned)
         .collect();
-    let selected = file
-        .map(|name| {
-            paths
-                .iter()
-                .position(|p| p == name)
-                .context("This path has changed. Refresh the review.")
-        })
-        .transpose()?;
+    let selected = file.and_then(|name| paths.iter().position(|p| p == name));
+    ensure!(
+        allow_missing || file.is_none() || selected.is_some(),
+        "This path has changed. Refresh the review."
+    );
     args.extend(["--src-prefix=a/", "--dst-prefix=b/", "--full-index", "--"]);
 
-    if let Some(name) = file {
-        args.push(name);
+    if let Some(i) = selected {
+        args.push(&paths[i]);
     }
     // Keep the path list available even if the combined diff exceeds the
     // output limit or one file contains non-UTF-8 data.
     let diff = git(path, &args);
+    let locked = checkout.branch.starts_with("Detached · ")
+        || checkout.git_dir.join("locked").try_exists()?;
     Ok(Review {
+        checkout,
+        locked,
         scope,
         paths,
         selected,
@@ -462,6 +483,7 @@ pub(super) fn review(
 
 #[derive(Clone, PartialEq)]
 pub(super) struct IndexChange {
+    checkout: Checkout,
     scope: ReviewScope,
     head: String,
     name: String,
@@ -472,7 +494,8 @@ impl Review {
     pub fn action(&self) -> Option<&'static str> {
         let diff = self.diff.as_deref().ok()?;
         self.file()?;
-        if !diff.starts_with("diff --git ")
+        if self.locked
+            || !diff.starts_with("diff --git ")
             || diff.contains("\nBinary files ")
             || diff.contains("\ndiff --git ")
             || diff.lines().any(|l| l.chars().nth(2048).is_some())
@@ -489,6 +512,7 @@ impl Review {
     pub fn index_change(&self) -> Option<IndexChange> {
         self.action()?;
         Some(IndexChange {
+            checkout: self.checkout.clone(),
             scope: self.scope,
             head: self.head.clone(),
             name: self.file()?.to_owned(),
@@ -507,6 +531,10 @@ pub(super) fn matches_branch(dir: &Path, branch: &str) -> Result<bool> {
 impl IndexChange {
     pub fn apply(&self, dir: &Path, branch: &str) -> Result<()> {
         let current = review(dir, dir, self.scope, Some(&self.name))?;
+        ensure!(
+            !current.locked,
+            "Worktree locked. Return to Worktrees and refresh."
+        );
         ensure!(
             current.index_change().as_ref() == Some(self) && matches_branch(dir, branch)?,
             "The branch or changes moved. Refresh and review the file again."
@@ -557,9 +585,64 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, PathBuf)> {
     )?;
     Ok((dir, repo))
 }
+#[cfg(all(test, unix))]
+pub(super) fn replace_fixture(dir: &Path, repo: &Path) -> Result<PathBuf> {
+    let old = dir.join("original");
+    std::fs::rename(repo, &old)?;
+    git(dir, &["clone", "--no-hardlinks", "original", "store front"])?;
+    std::fs::copy(old.join("shared file"), repo.join("shared file"))?;
+    Ok(old)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_git_review_locked_and_removed_file() -> Result<()> {
+        let (_dir, repo) = fixture()?;
+        let tree = create(&repo, "HEAD", "review")?;
+        let file = Some("shared file");
+        let scope = ReviewScope::Unstaged;
+        std::fs::write(tree.join("shared file"), "preview\n")?;
+        let pending = review(&tree, &repo, scope, file)?.index_change().unwrap();
+        git(&repo, &["worktree", "lock", tree.to_str().unwrap()])?;
+        assert!(pending.apply(&tree, "review").is_err());
+        let locked = review(&tree, &repo, scope, file)?;
+        assert!(locked.locked && locked.action().is_none());
+        assert!(git(&tree, &["diff", "--cached"])?.is_empty());
+        git(&repo, &["worktree", "unlock", tree.to_str().unwrap()])?;
+        std::fs::write(tree.join("shared file"), "base\n")?;
+        assert!(pending.apply(&tree, "review").is_err());
+        let refreshed = read_review(&tree, &repo, scope, file, true)?;
+        assert!(refreshed.paths.is_empty() && refreshed.selected.is_none());
+        assert!(refreshed.action().is_none());
+        std::fs::create_dir(tree.join("nested"))?;
+        assert!(review(&tree.join("nested"), &repo, scope, None).is_err());
+        git(&tree, &["checkout", "--detach"])?;
+        std::fs::write(tree.join("shared file"), "preview\n")?;
+        assert!(review(&tree, &repo, scope, file)?.action().is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_git_review_replaced_checkout() -> Result<()> {
+        let (dir, repo) = fixture()?;
+        let read = || review(&repo, &repo, ReviewScope::Unstaged, Some("shared file"));
+        std::fs::write(repo.join("shared file"), "preview\n")?;
+        let pending = read()?.index_change().unwrap();
+        replace_fixture(dir.path(), &repo)?;
+        let replacement = read()?.index_change().unwrap();
+        assert_eq!(pending.head, replacement.head);
+        assert_eq!(pending.patch, replacement.patch);
+        assert_ne!(pending.checkout, replacement.checkout);
+        assert!(pending.apply(&repo, "main").is_err());
+        assert!(git(&repo, &["diff", "--cached"])?.is_empty());
+        replacement.apply(&repo, "main")?;
+        assert!(git(&repo, &["diff", "--cached"])?.contains("+preview"));
+        Ok(())
+    }
+
     #[test]
     fn agent_git_inspector_file_counts() -> Result<()> {
         let (_d, repo) = fixture()?;

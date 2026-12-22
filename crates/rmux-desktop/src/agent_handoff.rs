@@ -80,7 +80,10 @@ impl Root {
             return;
         }
         let Some(review) = &mut t.patch else { return };
-        if review.draft.is_some() || !review.data.diff.as_ref().is_ok_and(|s| !s.is_empty()) {
+        if review.data.locked
+            || review.draft.is_some()
+            || !review.data.diff.as_ref().is_ok_and(|s| !s.is_empty())
+        {
             return;
         }
         let field = cx.new(TextField::task);
@@ -211,8 +214,8 @@ impl Root {
                 Some(cx.background_executor().spawn(async move {
                     let current = git::review(&path, &main, scope, file.as_deref())?;
                     ensure!(
-                        git::matches_branch(&path, &branch)?,
-                        "The branch changed. Reopen Worktrees and review the branch again."
+                        !current.locked && git::matches_branch(&path, &branch)?,
+                        "The branch changed or the worktree is locked. Reopen Worktrees."
                     );
                     Ok::<_, anyhow::Error>(current)
                 }))
@@ -240,7 +243,8 @@ impl Root {
                         let data = &t.patch.as_ref().unwrap().data;
                         match result {
                             Ok(current)
-                                if current.head == data.head
+                                if current.checkout == data.checkout
+                                    && current.head == data.head
                                     && current.paths == data.paths
                                     && current.diff.as_ref().is_ok_and(|diff| {
                                         Some(diff) == data.diff.as_ref().ok()
@@ -351,6 +355,25 @@ mod tests {
         cx.run_until_parked();
         assert!(!board.exists());
         keys(cx, "enter");
+        // A replacement at the same path can have the same HEAD, branch
+        // and patch. Restoring the original should permit a new review.
+        let moved = git::replace_fixture(dir.path(), &path).unwrap();
+        cx.simulate_prompt_answer("Save task");
+        cx.run_until_parked();
+        assert!(!board.exists());
+        h.update(cx, |r, _, _| {
+            assert!(
+                r.tool().message.contains("checkout changed"),
+                "{}",
+                r.tool().message
+            )
+        })
+        .unwrap();
+        std::fs::rename(&path, dir.path().join("replacement")).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+        for k in ["escape", "r", "h", "2", "enter"] {
+            keys(cx, k);
+        }
         std::fs::write(&file, "changed during confirmation\n").unwrap();
         cx.simulate_prompt_answer("Save task");
         cx.run_until_parked();

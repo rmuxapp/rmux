@@ -13,7 +13,7 @@ const SCOPES: [(git::ReviewScope, &str); 3] = [
 
 pub(super) struct Review {
     draft: Option<handoff::Draft>,
-    data: git::Review,
+    pub(super) data: git::Review,
     files: usize,
     scroll: ScrollHandle,
     page: usize,
@@ -187,7 +187,7 @@ pub(super) fn view(
     }
     let data = &review.data;
     let scope = data.scope;
-    let stacked = width < 520.;
+    let stacked = width < 650.;
     let mut controls = row()
         .child(
             button("patch-back", "‹ Worktrees", false, cx, |r, _, _| {
@@ -199,8 +199,10 @@ pub(super) fn view(
             .child(crate::keycap::cap("Esc")),
         )
         .child(title(tree.branch.clone()).mx_2().min_w_0().truncate());
+    // Wrap the scope selector as a unit before wrapping its own tabs.
+    let mut scopes = row().when(width >= 410., |d| d.flex_none());
     for (i, (kind, label)) in SCOPES.into_iter().enumerate() {
-        controls = controls.child(tab(
+        scopes = scopes.child(tab(
             button(
                 ("review-scope", i),
                 label,
@@ -212,7 +214,9 @@ pub(super) fn view(
             scope == kind,
         ));
     }
+    controls = controls.child(scopes);
     if !tree.locked
+        && !data.locked
         && board.tools.message.is_empty()
         && agent_tasks::path(cx).is_some()
         && data.diff.as_ref().is_ok_and(|s| !s.is_empty())
@@ -314,6 +318,7 @@ pub(super) fn view(
         .when(stacked, |d| d.w_full())
         .child(title(display_path(data.file().unwrap_or("All tracked changes"))).text_base());
     if !tree.locked
+        && !data.locked
         && board.tools.message.is_empty()
         && let Some(action) = review.action
     {
@@ -378,6 +383,16 @@ pub(super) fn view(
         }
     }
     let mut content = div().flex().flex_col().gap_3().child(controls);
+    if tree.locked || data.locked {
+        let reason = if data.checkout.branch.starts_with("Detached · ") {
+            "Read only · Detached HEAD"
+        } else if data.locked {
+            "Read only · Git has locked this worktree"
+        } else {
+            "Read only · Refresh Worktrees to check access"
+        };
+        content = content.child(muted(reason));
+    }
     let prefs = cx.global::<Preferences>();
     if prefs.agents_previews && !prefs.agents_privacy {
         for card in board.cards.iter().filter(|c| {
@@ -567,6 +582,13 @@ mod tests {
         let mut r = Review::new(git::Review {
             scope: Branch,
             head: String::new(),
+            locked: false,
+            checkout: crate::agent_tasks::Checkout {
+                root: Default::default(),
+                git_dir: Default::default(),
+                branch: String::new(),
+                filesystem_id: None,
+            },
             paths: (0..18).map(|n| format!("src/{n}")).collect(),
             selected: Some(17),
             diff: Ok("x\n".repeat(501)),
@@ -625,6 +647,23 @@ mod keyboard {
                 .is_empty()
         );
         cx.simulate_keystrokes(h.into(), "s");
+        std::fs::write(path.join("shared file"), "base\n").unwrap();
+        cx.simulate_prompt_answer("Stage");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| assert!(!r.tool().message.is_empty()))
+            .unwrap();
+        cx.simulate_keystrokes(h.into(), "r");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            assert!(r.tool().message.is_empty());
+            assert!(r.tool().patch.as_ref().unwrap().data.paths.is_empty());
+        })
+        .unwrap();
+        std::fs::write(path.join("shared file"), "new value\n").unwrap();
+        for key in ["r", "down", "s"] {
+            cx.simulate_keystrokes(h.into(), key);
+            cx.run_until_parked();
+        }
         cx.simulate_prompt_answer("Stage");
         cx.run_until_parked();
         assert_eq!(

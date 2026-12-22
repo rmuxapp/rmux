@@ -1051,11 +1051,25 @@ impl Root {
         };
         let path = tree.path.clone();
         let main = t.trees[tree.base_index].path.clone();
+        let branch = tree.branch.clone();
+        let previous = t.patch.as_ref().map(|review| review.data.checkout.clone());
         t.message = "Comparing tracked files…".into();
         let dir = path.clone();
         let job = cx
             .background_executor()
-            .spawn(async move { git::review(&dir, &main, scope, file.as_deref()) });
+            .spawn(async move {
+                let patch = git::read_review(&dir, &main, scope, file.as_deref(), true)?;
+                ensure!(
+                    previous.as_ref().is_none_or(|checkout| *checkout == patch.checkout)
+                        && (if branch.starts_with("Detached · ") {
+                            patch.checkout.branch.starts_with(&branch)
+                        } else {
+                            git::matches_branch(&dir, &branch)?
+                        }),
+                    "Checkout changed. Return to Worktrees and refresh."
+                );
+                Ok::<_, anyhow::Error>(patch)
+            });
         t._scan = Some(cx.spawn(async move |r, cx| {
             let result = job.await;
             let _ = r.update(cx, |r, cx| {

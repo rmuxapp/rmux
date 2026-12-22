@@ -471,3 +471,23 @@ Revoking one device while its tab was hidden left the other connected.
 Both listeners ended with no paired devices. This exercises two sharing
 sessions on one Mac. Separate machines, physical phones, SSH forwarding
 and a live tailnet remain unverified.
+
+### Review checkout identity and recovery
+
+Review rechecks the checkout before changing the index or saving a handoff.
+On Unix this includes the Git directory device and inode. A refresh can
+fall back to the scope overview when the selected file disappears.
+Confirmation still requires the original file. Locked and detached
+checkouts show a read-only explanation. Narrow layouts group scope tabs
+and stack the file list above the patch.
+
+Eight focused Git and Review tests passed on macOS. Temporary repositories
+covered an identical replacement clone for both staging and handoff,
+locking after preview, detached HEAD, missing paths, a reverted selection,
+binary and oversized diffs and independent index and working-copy edits.
+Virtual keyboard tests covered cancel, stale approval, refresh and retry.
+Offscreen GPUI rendered a temporary linked worktree at 1280 × 880 dark and
+720 × 740 light, including a lock acquired while confirmation was open.
+These checks cannot exclude a filesystem change after final validation.
+A saved handoff uses the live directory at launch. Terminal test summaries
+still lack revision provenance.
