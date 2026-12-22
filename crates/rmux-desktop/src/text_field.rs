@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "task_editor.rs"]
+mod task_editor;
 
 // Accept only editing combinations owned by the field. Other combinations
 // must reach parent actions (preview links/scrolling) or the platform.
@@ -52,6 +55,9 @@ pub(super) struct TextField {
     text: composition::Composition,
     bounds: Bounds<Pixels>,
     scroll_x: Pixels,
+    multiline: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    scroll_y: Pixels,
     reversed: bool,
     pointer_anchor: Option<usize>,
     history: edit_history::EditHistory,
@@ -99,6 +105,9 @@ impl TextField {
             text: document,
             bounds: Bounds::default(),
             scroll_x: px(0.),
+            multiline: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            scroll_y: px(0.),
             reversed: false,
             pointer_anchor: None,
             history: Default::default(),
@@ -120,7 +129,7 @@ impl TextField {
                 .unwrap_or_else(|| self.text.selected.clone())
         });
         let bytes = self.text.byte_range(range.clone());
-        // Newline normalization preserves UTF-8 byte length. Reject before
+        // Check the input size before normalizing line endings or
         // allocating another copy of a potentially very large clipboard value.
         if text.len() > 4096usize.saturating_sub(self.text.text.len() - bytes.len()) {
             self.rejected_edit = true;
@@ -128,7 +137,9 @@ impl TextField {
             return;
         }
         self.rejected_edit = false;
-        let text = text.replace(['\r', '\n'], " ");
+        let text = if self.multiline {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else { text.replace(['\r', '\n'], " ") };
         let composing = self.is_composing();
         let changed = self.text.text[bytes] != text;
         if !composing && changed {
@@ -149,7 +160,7 @@ impl TextField {
     pub fn cancel(&self, cx: &mut Context<Self>) {
         if !self.is_composing() { cx.emit(EditEvent::Cancelled); }
     }
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.pointer_anchor = None;
         if self.text.marked.is_some() {
             return;
@@ -160,6 +171,11 @@ impl TextField {
         let mac = crate::terminal_engine::is_mac();
         #[cfg(not(target_arch = "wasm32"))]
         let mac = cfg!(target_os = "macos");
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.multiline && matches!(key.key.as_str(), "up" | "down")
+            && !key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform {
+            return self.task_vertical(key, _window, cx);
+        }
         if !owns_edit_key(key, mac) { return; }
         let word = if mac {
             key.modifiers.alt
@@ -177,6 +193,7 @@ impl TextField {
         } else { key.key.as_str() };
         match name {
             "escape" => self.cancel(cx),
+            "enter" if self.multiline && key.modifiers.shift => self.insert(None, "\n", cx),
             "enter" => self.submit(key.modifiers.shift, cx),
             "backspace" | "delete" => {
                 let range = if (mac && key.modifiers.platform) || (control_edit && key.key == "k") {
@@ -222,7 +239,10 @@ impl TextField {
             self.changed(cx);
         }
     }
-    fn pointer_offset(&self, x: Pixels, window: &Window) -> usize {
+    fn pointer_offset(&self, position: Point<Pixels>, window: &Window) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.multiline { return self.task_hit(position, window); }
+        let x = position.x;
         let line = self.line(window);
         let x = x - self.bounds.origin.x + self.scroll_x;
         let bounds = self.text.grapheme_bounds(line.closest_index_for_x(x));
@@ -242,11 +262,15 @@ impl TextField {
 
 impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(target_arch = "wasm32"))]
+        let editor = self.multiline.then(|| Self::task_canvas(cx));
+        #[cfg(target_arch = "wasm32")]
+        let editor: Option<AnyElement> = None;
         let prepaint = cx.entity();
         let paint = cx.entity();
         div()
             .cursor_text()
-            .h(px(24.))
+            .h(px(if self.multiline { 63. } else { 24. }))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -266,7 +290,7 @@ impl Render for TextField {
                 if event.pressed_button != Some(MouseButton::Left) || this.is_composing() {
                     this.pointer_anchor = None;
                 } else if let Some(anchor) = this.pointer_anchor {
-                    let offset = this.pointer_offset(event.position.x, window);
+                    let offset = this.pointer_offset(event.position, window);
                     this.text.selected = anchor.min(offset)..anchor.max(offset);
                     this.reversed = offset < anchor;
                     cx.notify();
@@ -320,7 +344,7 @@ impl Render for TextField {
                     .id("text-input")
                     .flex_1()
                     .min_w_0()
-                    .h(px(24.))
+                    .h(px(if self.multiline { 63. } else { 24. }))
                     .overflow_hidden()
                     .bg(crate::chrome_style::background())
                     .on_mouse_down(
@@ -331,7 +355,7 @@ impl Render for TextField {
                                 cx.stop_propagation();
                                 return;
                             }
-                            let offset = this.pointer_offset(event.position.x, window);
+                            let offset = this.pointer_offset(event.position, window);
                             let anchor = if event.modifiers.shift {
                                 if this.reversed {
                                     this.text.selected.end
@@ -358,7 +382,7 @@ impl Render for TextField {
                         }),
                     )
                     .child(
-                        canvas(
+                        editor.unwrap_or_else(|| canvas(
                             move |bounds, window, cx| {
                                 prepaint.update(cx, |this, _| {
                                     this.bounds = bounds;
@@ -425,7 +449,7 @@ impl Render for TextField {
                                 });
                             },
                         )
-                        .size_full(),
+                        .size_full().into_any_element()),
                     ),
             )
             .when(self.rejected_edit, |field| field.child(
@@ -513,6 +537,8 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.multiline { return Some(self.task_bounds(range, window)); }
         let line = self.line(window);
         let range = self.text.byte_range(range);
         let start = line.x_for_index(range.start);
@@ -528,6 +554,8 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.multiline { return Some(self.task_hit(point, window)); }
         Some(
             self.text.utf16_offset(
                 self.line(window)

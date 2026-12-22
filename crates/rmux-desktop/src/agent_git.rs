@@ -12,7 +12,7 @@ use std::{
 pub(super) struct Tree {
     pub path: PathBuf,
     pub branch: String,
-    pub changes: String,
+    pub changes: Option<Changes>,
     pub files: BTreeSet<String>,
     pub comparison: String,
     pub clean: bool,
@@ -123,7 +123,14 @@ pub(super) fn destination(root: &Path, branch: &str) -> Result<PathBuf> {
         .context("Choose a repository folder")?;
     Ok(root.with_file_name(format!("{name}-{}", branch.replace('/', "-"))))
 }
-fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, String)> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Changes {
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, Changes)> {
     let mut files = BTreeSet::new();
     let (mut add, mut del) = (0usize, 0usize);
     let output = git(
@@ -155,10 +162,14 @@ fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, String)> {
     }
     let untracked = git(path, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     files.extend(untracked.split_terminator('\0').map(str::to_owned));
-    let label = format!("{} files  +{add}  −{del}", files.len());
+    let label = Changes {
+        files: files.len(),
+        added: add,
+        removed: del,
+    };
     Ok((files, label))
 }
-pub(super) fn stats(path: &Path) -> Result<String> {
+pub(super) fn stats(path: &Path) -> Result<Changes> {
     Ok(changes(path, "HEAD")?.1)
 }
 
@@ -213,12 +224,14 @@ pub(super) fn inspect(dir: &Path) -> Result<Vec<Tree>> {
                 &["status", "--porcelain", "--untracked-files=normal"],
             )?
             .is_empty();
-            (t.files, t.changes) = changes(&t.path, base.trim())?;
+            let (paths, counts) = changes(&t.path, base.trim())?;
+            t.files = paths;
+            t.changes = Some(counts);
             Ok(())
         })();
         if result.is_err() {
             t.locked = true;
-            t.changes = "Unavailable · refresh to retry".into();
+            t.changes = None;
         }
     }
     Ok(trees)
@@ -281,7 +294,14 @@ mod tests {
         let first = trees.iter().find(|t| t.path == a).unwrap();
         let second = trees.iter().find(|t| t.path == b).unwrap();
         assert_eq!(first.files.intersection(&second.files).count(), 1);
-        assert_eq!(first.changes, "2 files  +1  −1");
+        assert_eq!(
+            first.changes,
+            Some(Changes {
+                files: 2,
+                added: 1,
+                removed: 1
+            })
+        );
         assert!(patch(&a, &repo)?.contains("+from first"));
         assert!(trees[0].clean);
         assert!(!first.clean);

@@ -38,7 +38,7 @@ pub(super) struct Tools {
     changed: bool,
     bucket: usize,
     list_scroll: ScrollHandle,
-    pub(super) stats: HashMap<PathBuf, String>,
+    pub(super) stats: HashMap<PathBuf, git::Changes>,
     next_stats: Option<Instant>,
     _scan: Option<Task<()>>,
 }
@@ -103,6 +103,7 @@ fn button(
     cx: &Cx,
     click: impl Fn(&mut Root, &mut Window, &mut Cx) + 'static,
 ) -> Stateful<Div> {
+    let title = title.into();
     div()
         .id(id)
         .flex()
@@ -129,7 +130,7 @@ fn button(
             color::elevated()
         })
         .cursor_pointer()
-        .hover(|d| d.bg(color::hover()))
+        .hover(|d| d.border_color(color::accent()).opacity(0.86))
         .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
             if e.standard_click() {
                 cx.stop_propagation();
@@ -137,7 +138,7 @@ fn button(
                 cx.notify();
             }
         }))
-        .child(title.into())
+        .when(!title.is_empty(), |d| d.child(title))
 }
 pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     let count = b
@@ -155,6 +156,8 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
             button(id, title, id == "n", cx, move |r, w, cx| {
                 r.show_agent_tools(id, None, w, cx)
             })
+            .when(id == "n", primary)
+            .when(id != "n", |d| d.py_2())
             .debug_selector(move || format!("agents-action-{id}"))
             .when(width > 830. || (440.0..710.).contains(&width), |d| {
                 d.child(crate::keycap::cap(key))
@@ -162,6 +165,65 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         );
     }
     row
+}
+fn primary(d: Stateful<Div>) -> Stateful<Div> {
+    d.px_3()
+        .py_2()
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(color::accent())
+        .text_color(color::on_accent())
+        .border_color(color::accent())
+}
+fn tab(d: Stateful<Div>, selected: bool) -> Stateful<Div> {
+    d.bg(color::background())
+        .rounded_none()
+        .border_0()
+        .border_b_2()
+        .pb_2()
+        .border_color(if selected {
+            color::accent()
+        } else {
+            color::background()
+        })
+        .text_color(if selected {
+            color::accent()
+        } else {
+            color::muted()
+        })
+}
+pub(super) fn badge(label: impl Into<SharedString>, tint: Rgba) -> Div {
+    div()
+        .flex()
+        .gap_1()
+        .items_center()
+        .flex_shrink_0()
+        .text_size(px(13.))
+        .text_color(tint)
+        .child(div().size(px(7.)).rounded_full().bg(tint))
+        .child(label.into())
+}
+pub(super) fn counts(changes: git::Changes) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(13.))
+        .text_color(color::muted())
+        .child(format!(
+            "{} {}",
+            changes.files,
+            if changes.files == 1 { "file" } else { "files" }
+        ))
+        .child(
+            div()
+                .text_color(color::success())
+                .child(format!("+{}", changes.added)),
+        )
+        .child(
+            div()
+                .text_color(color::danger())
+                .child(format!("−{}", changes.removed)),
+        )
 }
 fn panel() -> Div {
     div()
@@ -194,7 +256,18 @@ fn field(t: &Tools, i: usize, label: &str) -> Div {
         .gap_1()
         .flex_1()
         .min_w_0()
-        .child(muted(label.to_owned()))
+        .child(
+            row()
+                .justify_between()
+                .child(muted(label.to_owned()).text_size(px(13.)))
+                .when(i == 3, |d| {
+                    d.child(
+                        crate::keycap::pair("Shift+Enter", "New line")
+                            .text_xs()
+                            .text_color(color::muted()),
+                    )
+                }),
+        )
         .child(
             div()
                 .bg(color::elevated())
@@ -203,6 +276,11 @@ fn field(t: &Tools, i: usize, label: &str) -> Div {
                 .rounded_md()
                 .px_2()
                 .py_1()
+                .when(i == 3, |d| {
+                    d.bg(color::background())
+                        .py_2()
+                        .border_color(color::selected_border())
+                })
                 .child(t.fields[i].clone()),
         )
 }
@@ -280,7 +358,11 @@ impl Root {
             .into_iter()
             .take(len)
         {
-            let f = cx.new(|cx| TextField::new(text, cx));
+            let f = if t.fields.len() == 3 {
+                cx.new(TextField::task)
+            } else {
+                cx.new(|cx| TextField::new(text, cx))
+            };
             cx.subscribe_in(&f, w, |r, field, e: &EditEvent, w, cx| {
                 let Some(b) = &mut r.dashboard else { return };
                 let Some(i) = b.tools.fields.iter().position(|f| f == field) else {
@@ -358,7 +440,7 @@ impl Root {
                 .collect()
         });
         cx.spawn(async move |root, cx| {
-            let stats: HashMap<PathBuf, String> = job.await;
+            let stats: HashMap<PathBuf, git::Changes> = job.await;
             let _ = root.update(cx, |r, cx| {
                 if let Some(b) = &mut r.dashboard
                     && b.focus == focus
@@ -583,7 +665,11 @@ impl Root {
                             if let Some(dir) = &c.directory
                                 && let Some(tree) = trees.iter().find(|tree| &tree.path == dir)
                             {
-                                t.stats.insert(dir.clone(), tree.changes.clone());
+                                if let Some(counts) = tree.changes {
+                                    t.stats.insert(dir.clone(), counts);
+                                } else {
+                                    t.stats.remove(dir);
+                                }
                             }
                         }
                         t.trees = trees;
@@ -948,14 +1034,21 @@ impl Root {
                     .when(!self.sidebar && cfg!(target_os = "macos"), |d| {
                         d.pl(px(80.))
                     })
-                    .child(button(
-                        "agents-back",
-                        "‹ Agents",
-                        false,
-                        cx,
-                        |r, w, cx| r.back_to_cards(w, cx),
-                    ))
-                    .child(title(heading))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .flex_shrink_0()
+                            .child(button(
+                                "agents-back",
+                                "‹ Agents",
+                                false,
+                                cx,
+                                |r, w, cx| r.back_to_cards(w, cx),
+                            ))
+                            .child(title(heading)),
+                    )
                     .when(t.inbox(), |d| {
                         d.child(
                             button(
@@ -1012,10 +1105,10 @@ impl Root {
 }
 fn launch_view(t: &Tools, cx: &Cx) -> Div {
     let agent = t.page == Page::Launch;
-    let mut form = panel().p_5().gap_3().child(
+    let mut form = panel().px_5().py_4().gap_3().child(
         row()
             .justify_between()
-            .child(title(if agent { "New agent" } else { "New worktree" }))
+            .child(title(if agent { "New agent" } else { "New worktree" }).text_size(px(23.)))
             .child(button("close-agent-dialog", "×", false, cx, |r, w, cx| {
                 r.back_to_cards(w, cx)
             })),
@@ -1049,69 +1142,66 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
         if !t.presets.is_empty() {
             form = form.child(muted("Presets")).child(presets);
         }
-        form = form.child(
-            row()
-                .child(button("codex", "Codex", t.provider == 0, cx, |r, _, _| {
-                    r.tool().provider = 0
-                }))
-                .child(button(
-                    "claude",
-                    "Claude Code",
-                    t.provider == 1,
-                    cx,
-                    |r, _, _| r.tool().provider = 1,
-                )),
+    }
+    let mut source = row().items_end();
+    if agent {
+        source = source.child(
+            div().flex().flex_col().gap_1().child(muted("Agent")).child(
+                row()
+                    .gap_1()
+                    .child(
+                        button("codex", "Codex", t.provider == 0, cx, |r, _, _| {
+                            r.tool().provider = 0
+                        })
+                        .h(px(34.)),
+                    )
+                    .child(
+                        button("claude", "Claude Code", t.provider == 1, cx, |r, _, _| {
+                            r.tool().provider = 1
+                        })
+                        .h(px(34.)),
+                    ),
+            ),
         );
     }
     form = form.child(
-        row()
-            .child(field(t, 0, "Repository · absolute folder path"))
-            .child(button(
-                "choose-folder",
-                "Browse…",
-                false,
-                cx,
-                Root::choose_repo,
-            )),
+        source
+            .child(field(t, 0, "Repository"))
+            .child(button("choose-folder", "Browse…", false, cx, Root::choose_repo).h(px(34.))),
     );
     if agent {
-        form = form
-            .child(field(
-                t,
-                3,
-                "Task · passed to the agent as a command argument",
-            ))
-            .child(
-                row()
-                    .child(button(
-                        "isolate",
-                        if t.isolated {
-                            "✓ Isolate in a Git worktree"
-                        } else {
-                            "+ Isolate in a Git worktree"
-                        },
-                        t.isolated,
-                        cx,
-                        |r, _, _| {
-                            let t = r.tool();
-                            t.isolated = !t.isolated;
-                        },
-                    ))
-                    .child(button(
-                        "split",
-                        if t.split {
-                            "✓ Add shell split"
-                        } else {
-                            "+ Add shell split"
-                        },
-                        t.split,
-                        cx,
-                        |r, _, _| {
-                            let t = r.tool();
-                            t.split = !t.split;
-                        },
-                    )),
-            );
+        form = form.child(field(t, 3, "Task")).child(
+            row()
+                .gap_3()
+                .child(button(
+                    "isolate",
+                    if t.isolated {
+                        "✓  Isolate in a Git worktree"
+                    } else {
+                        "+  Isolate in a Git worktree"
+                    },
+                    t.isolated,
+                    cx,
+                    |r, _, _| {
+                        let t = r.tool();
+                        t.isolated = !t.isolated;
+                    },
+                ))
+                .child(button(
+                    "split",
+                    if t.split {
+                        "✓  Add shell split"
+                    } else {
+                        "+  Add shell split"
+                    },
+                    t.split,
+                    cx,
+                    |r, _, _| {
+                        let t = r.tool();
+                        t.split = !t.split;
+                    },
+                )),
+        );
     }
     if t.isolated {
         form = form.child(
@@ -1126,17 +1216,45 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
         }
     }
     if agent {
-        form=form.child(field(t,4,"Workspace name"))
-            .child(row().child(field(t,5,"Preset name · excludes task and new branch")).child(button("save-preset","Save preset",false,cx,|r,_,cx|r.save_preset(cx))))
-            .child(muted("Uses rmuxctl. Review permissions in the terminal. Codex status requires configured hooks."));
+        form = form
+            .child(
+                row()
+                    .items_end()
+                    .child(field(t, 4, "Workspace"))
+                    .child(field(t, 5, "Preset name"))
+                    .child(
+                        button("save-preset", "Save preset", false, cx, |r, _, cx| {
+                            r.save_preset(cx)
+                        })
+                        .h(px(34.)),
+                    ),
+            )
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(color::background())
+                    .p_3()
+                    .child(
+                        muted("The task is sent as a command argument and excluded from presets.")
+                            .text_size(px(13.)),
+                    )
+                    .child(
+                        muted("Review permissions in the terminal. Codex status requires hooks.")
+                            .text_size(px(13.)),
+                    ),
+            );
     }
     form.child(
         row()
             .justify_end()
-            .child(button("cancel-launch", "Cancel", false, cx, |r, w, cx| {
-                r.back_to_cards(w, cx)
-            }))
-            .child(button(
+            .child(
+                button("cancel-launch", "Cancel", false, cx, |r, w, cx| {
+                    r.back_to_cards(w, cx)
+                })
+                .py_2()
+                .px_3(),
+            )
+            .child(primary(button(
                 "launch",
                 if agent {
                     "Launch agent"
@@ -1146,14 +1264,14 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                 true,
                 cx,
                 |r, w, cx| r.launch_agent(w, cx),
-            )),
+            ))),
     )
 }
 fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     let t = &b.tools;
     let prefs = cx.global::<Preferences>();
     let previews = prefs.agents_previews && !prefs.agents_privacy;
-    let mut filters = row();
+    let mut filters = row().border_b_1().border_color(color::border());
     for (i, name) in ["Needs attention", "Completed", "Snoozed", "Review"]
         .into_iter()
         .enumerate()
@@ -1174,7 +1292,7 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                     }
             })
             .count();
-        filters = filters.child(
+        filters = filters.child(tab(
             button(
                 ("inbox-bucket", i),
                 format!("{name}  {n}"),
@@ -1183,7 +1301,8 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                 move |r, _, _| r.change_bucket(i),
             )
             .child(crate::keycap::cap((i + 1).to_string())),
-        );
+            t.bucket == i,
+        ));
     }
     let mut list = div()
         .id("inbox-list")
@@ -1202,54 +1321,109 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
             State::Done => color::success(),
             _ => color::warning(),
         };
+        let task = if previews && !c.task.is_empty() {
+            &c.task
+        } else {
+            &c.name
+        };
         list = list.child(
-            button(
-                ("request", c.id),
-                c.name.clone(),
-                selected,
-                cx,
-                move |r, _, _| {
-                    let t = r.tool();
-                    t.request = Some(target);
-                    t.changed = false;
-                },
-            )
+            button(("request", c.id), "", selected, cx, move |r, _, _| {
+                let t = r.tool();
+                t.request = Some(target);
+                t.changed = false;
+            })
             .flex_shrink_0()
             .flex_col()
             .items_start()
+            .gap_1()
             .overflow_hidden()
             .p_3()
             .child(
-                muted(format!("{} · {} · {}", c.app, c.badge, duration(c.elapsed)))
-                    .text_color(tint),
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(badge(c.badge, tint))
+                    .child(muted(duration(c.elapsed)).text_xs()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color::foreground())
+                    .child(task.clone()),
+            )
+            .child(
+                muted(format!("{} · {}", c.app, c.name))
+                    .truncate()
+                    .w_full()
+                    .text_xs(),
             ),
         );
         if !selected {
             continue;
         }
         detail = detail
-            .child(title(format!("{} · {}", c.app, c.badge)).text_color(tint))
-            .child(muted(format!("{} · {}", c.name, c.location)));
+            .p_5()
+            .gap_3()
+            .child(
+                row()
+                    .justify_between()
+                    .child(badge(c.badge, tint))
+                    .child(muted(duration(c.elapsed))),
+            )
+            .child(
+                div()
+                    .child(title(task.clone()).text_size(px(21.)).truncate())
+                    .child(muted(format!("{} · {} / {}", c.app, c.name, c.location))),
+            )
+            .when(previews && !c.message.is_empty(), |d| {
+                d.child(div().text_sm().child(c.message.clone()))
+            });
         if previews {
-            detail = detail
-                .child(title(c.task.clone()))
-                .child(div().text_sm().child(c.message.clone()));
             let mut log = div()
                 .bg(color::background())
-                .p_3()
+                .p_4()
                 .rounded_md()
                 .font_family(FONT_FAMILY)
-                .text_xs();
+                .text_size(px(13.))
+                .line_height(px(21.));
             for l in &c.lines {
-                log = log.child(div().truncate().child(l.clone()));
+                log = log.child(
+                    div()
+                        .truncate()
+                        .when(l.starts_with("$ "), |d| d.text_color(color::warning()))
+                        .child(l.clone()),
+                );
             }
-            detail = detail.child(log);
+            detail =
+                detail.child(log.child(muted("Terminal preview · Read only").mt_3().text_xs()));
         } else {
             detail = detail.child(muted("Terminal previews are hidden."));
         }
-        detail = detail.child(muted(
-            "Review the current prompt in the original terminal. Snoozing affects only this inbox.",
-        ));
+        if let Some(branch) = &c.branch {
+            detail = detail.child(
+                row()
+                    .child(
+                        row()
+                            .child(icons::icon("branch"))
+                            .child(div().text_sm().child(branch.clone())),
+                    )
+                    .when_some(
+                        c.directory.as_ref().and_then(|p| t.stats.get(p)),
+                        |d, stats| d.child(counts(*stats).ml_auto()),
+                    ),
+            );
+        }
+        if needs_attention(c.state) {
+            detail = detail.child(
+                muted(
+                    "Check the current prompt in the terminal. Snoozing only pauses this reminder.",
+                )
+                .text_size(px(13.)),
+            );
+        }
         if t.changed {
             detail = detail.child(
                 muted("Selection changed. Press Enter to confirm the highlighted request.")
@@ -1280,18 +1454,22 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                         move |r, w, cx| r.request_action(target, true, w, cx),
                     ))
                 })
-                .child(button(
-                    "request-open",
-                    "Open terminal",
-                    true,
-                    cx,
-                    move |r, w, cx| r.request_action(target, false, w, cx),
-                )),
+                .child(
+                    primary(button(
+                        "request-open",
+                        "Open terminal",
+                        true,
+                        cx,
+                        move |r, w, cx| r.request_action(target, false, w, cx),
+                    ))
+                    .ml_auto()
+                    .child(crate::keycap::cap("↵")),
+                ),
         );
     }
     let body = div()
         .flex()
-        .gap_3()
+        .gap_4()
         .when(width < 650., |d| d.flex_col())
         .child(list.when(width >= 650., |d| d.w(px(275.))))
         .child(detail);
@@ -1308,6 +1486,7 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
 fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
     let mut view = div().flex().flex_col().gap_3().child(
         row()
+            .items_end()
             .child(field(t, 0, "Local repository"))
             .child(button(
                 "choose-folder",
@@ -1319,7 +1498,7 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .child(button("refresh-trees", "Refresh", false, cx, |r, w, cx| {
                 r.scan_trees(w, cx)
             }))
-            .child(button(
+            .child(primary(button(
                 "new-tree",
                 "+ New worktree",
                 true,
@@ -1328,7 +1507,7 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     let path = r.tool().repo(cx);
                     r.show_agent_tools("create", Some(path), w, cx);
                 },
-            )),
+            ))),
     );
     if t.trees.is_empty() {
         return view;
@@ -1362,27 +1541,34 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
         }
         return view.child(log);
     }
-    let mut filters = row();
+    let mut filters = row().border_b_1().border_color(color::border());
     for (i, label) in ["All worktrees", "Clean & merged"].into_iter().enumerate() {
-        filters = filters.child(button(
-            ("tree-filter", i),
-            label,
+        filters = filters.child(tab(
+            button(
+                ("tree-filter", i),
+                label,
+                t.clean_only == (i == 1),
+                cx,
+                move |r, _, _| {
+                    let t = r.tool();
+                    t.clean_only = i == 1;
+                    t.index = t
+                        .trees
+                        .iter()
+                        .enumerate()
+                        .position(|(i, tree)| t.tree_visible(i, tree))
+                        .unwrap_or(usize::MAX);
+                },
+            ),
             t.clean_only == (i == 1),
-            cx,
-            move |r, _, _| {
-                let t = r.tool();
-                t.clean_only = i == 1;
-                t.index = t
-                    .trees
-                    .iter()
-                    .enumerate()
-                    .position(|(i, tree)| t.tree_visible(i, tree))
-                    .unwrap_or(usize::MAX);
-            },
         ));
     }
-    view = view.child(filters.child(muted(format!("Base · {}", t.trees[0].branch))));
-    let mut list = div().flex().flex_col().gap_2();
+    view = view.child(filters.child(muted(format!("Base · {}", t.trees[0].branch)).ml_auto()));
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .when(width < 650., |d| d.w_full());
     let mut detail = panel().flex_1().child(muted(
         "Select a worktree. Clean & merged excludes the primary and locked trees.",
     ));
@@ -1393,31 +1579,60 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
         .filter(|(i, tree)| t.tree_visible(*i, tree))
     {
         list = list.child(
-            button(
-                ("tree", i),
-                tree.branch.clone(),
-                i == t.index,
-                cx,
-                move |r, _, _| {
-                    let t = r.tool();
-                    t.index = i;
-                    t._scan = None;
-                    t.message.clear();
-                },
-            )
+            button(("tree", i), "", i == t.index, cx, move |r, _, _| {
+                let t = r.tool();
+                t.index = i;
+                t._scan = None;
+                t.message.clear();
+            })
             .flex_col()
             .items_start()
             .p_3()
             .overflow_hidden()
-            .child(muted(tree.changes.clone())),
+            .child(
+                row().child(icons::icon("branch")).child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_base()
+                        .child(tree.branch.clone()),
+                ),
+            )
+            .when_some(tree.changes, |d, c| d.child(counts(c)))
+            .when(tree.changes.is_none(), |d| {
+                d.child(muted("Unavailable · refresh to retry"))
+            }),
         );
         if i != t.index {
             continue;
         }
         let path = tree.path.clone();
-        detail=panel().flex_1().child(title(tree.branch.clone())).child(muted(path.display().to_string()))
-            .child(row().child(tree.comparison.clone()).child(muted(tree.changes.clone())))
-            .child(muted("File counts include untracked files. Line totals cover tracked changes since the common ancestor."));
+        detail = panel()
+            .when(width < 650., |d| d.w_full())
+            .when(width >= 650., |d| d.flex_1())
+            .gap_3()
+            .p_5()
+            .child(
+                row()
+                    .child(
+                        row()
+                            .child(icons::icon("branch"))
+                            .child(title(tree.branch.clone())),
+                    )
+                    .when_some(tree.changes, |d, c| d.child(counts(c).ml_auto())),
+            )
+            .child(
+                muted(path.display().to_string())
+                    .text_size(px(13.))
+                    .truncate(),
+            )
+            .child(
+                row()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(color::border())
+                    .child(muted(tree.comparison.clone()))
+                    .child(muted(format!("vs {}", t.trees[0].branch)).ml_auto()),
+            );
         let mut shared = false;
         for other in t.trees.iter().filter(|other| other.path != tree.path) {
             let files: Vec<_> = tree.files.intersection(&other.files).collect();
@@ -1425,23 +1640,78 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 continue;
             }
             shared = true;
-            detail = detail.child(
-                muted(format!(
-                    "{} shared files with {}",
-                    files.len(),
-                    other.branch
-                ))
-                .text_color(color::warning()),
-            );
+            let n = files.len();
+            let mut overlap = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .bg(color::background())
+                .rounded_md()
+                .p_3();
             for f in files.iter().take(12) {
-                detail = detail.child(div().text_sm().truncate().child((*f).clone()));
+                overlap = overlap.child(
+                    div()
+                        .font_family(FONT_FAMILY)
+                        .text_sm()
+                        .truncate()
+                        .child((*f).clone()),
+                );
             }
+            for branch in [tree, other] {
+                overlap = overlap
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(muted(branch.branch.clone()))
+                            .child(
+                                muted(format!("{n} of {} shared", branch.files.len())).text_xs(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.))
+                            .bg(color::border())
+                            .rounded_full()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(if branch.path == tree.path {
+                                        color::accent()
+                                    } else {
+                                        color::warning()
+                                    })
+                                    .w(relative(n as f32 / branch.files.len() as f32)),
+                            ),
+                    );
+            }
+            detail = detail
+                .child(badge(
+                    format!(
+                        "{n} shared {} with {}",
+                        if n == 1 { "file" } else { "files" },
+                        other.branch
+                    ),
+                    color::warning(),
+                ))
+                .child(overlap);
         }
         if !shared {
             detail = detail.child(muted("No shared paths found in the available changes."));
         }
         detail = detail.child(
+            muted(if shared {
+                "Shared paths may contain independent edits. Compare the changes before merging."
+            } else {
+                "File counts include untracked files. Line totals cover tracked changes only."
+            })
+            .text_size(px(13.)),
+        );
+        detail = detail.child(
             row()
+                .justify_between()
+                .mt_2()
                 .child(button(
                     "reveal-tree",
                     "Reveal folder",
@@ -1449,13 +1719,13 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     cx,
                     move |_, _, cx| cx.reveal_path(&path),
                 ))
-                .child(button(
+                .child(primary(button(
                     "compare",
                     "Compare changes",
                     true,
                     cx,
                     |r, _, cx| r.inspect_patch(cx),
-                )),
+                ))),
         );
     }
     view.child(
@@ -1624,7 +1894,12 @@ mod tests {
         let h = cx.add_window(workspace);
         cx.run_until_parked();
         cx.simulate_keystrokes(h.into(), "ctrl-alt-a n");
-        let task = "Check $HOME; $(false) and 'quotes'";
+        cx.simulate_keystrokes(h.into(), "shift-enter");
+        h.update(cx, |root, _, cx| {
+            assert_eq!(root.tool().fields[3].read(cx).value(), "\n");
+        })
+        .unwrap();
+        let task = "Check $HOME; $(false) and 'quotes'\nThen test café ☕";
         h.update(cx, |root, w, cx| {
             let t = root.tool();
             assert!(t.dialog());

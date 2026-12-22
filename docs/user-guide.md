@@ -330,7 +330,8 @@ provider configuration nor hook trust changes when you enable the dashboard.
 
 Open **Agents → New agent** (**N** while the cards have focus). Choose
 Codex or Claude Code, browse to a trusted local project, enter the task
-and name the workspace. Enable **Add shell split** for a second terminal
+and name the workspace. The task wraps as you type. Press **Shift+Enter**
+to insert a new line. Enable **Add shell split** for a second terminal
 in the same directory. **Isolate in a Git worktree** checks out a new
 branch beside the repository root, starting from HEAD or the revision
 you enter. Existing uncommitted edits stay in their original directory.
@@ -365,7 +366,8 @@ opens a shell workspace without starting a provider. The first worktree
 is the comparison base. Each row includes tracked changes since the
 common ancestor and untracked file names. Line totals and **Compare
 changes** cover tracked files only. The preview shows up to 500 lines.
-Shared paths flag possible overlapping edits, even when Git can merge
+The bars show how many of each branch’s changed files also changed on the
+other branch. Shared paths flag possible overlapping edits, even when Git can merge
 them cleanly. **Clean & merged** lists unlocked secondary worktrees with
 no local edits or unique commits. Review and remove them yourself in Git.
 

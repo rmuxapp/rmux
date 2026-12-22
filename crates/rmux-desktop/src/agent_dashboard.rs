@@ -551,9 +551,9 @@ impl WorkspaceWindow {
         }
         let width =
             f32::from(window.viewport_size().width) - if self.sidebar { sidebar_width } else { 0. };
-        board.columns = if width < 520. {
+        board.columns = if width < 640. {
             1
-        } else if width < 1060. {
+        } else if width < 1120. {
             2
         } else if width < 1480. {
             3
@@ -681,7 +681,27 @@ impl WorkspaceWindow {
                 } else {
                     c.badge.to_string()
                 };
-                let line_count = (((card_height - 172.) / 18.).floor() as usize).clamp(2, 14);
+                let line_count = (((card_height - 165.) / 18.).floor() as usize).clamp(2, 14);
+                let task = if previews && !c.task.is_empty() {
+                    &c.task
+                } else {
+                    &c.name
+                };
+                let mut context = format!(
+                    "{} · {}",
+                    c.app,
+                    if task == &c.name {
+                        &c.location
+                    } else {
+                        &c.name
+                    }
+                );
+                if let Some(branch) = &c.branch {
+                    context.push_str(&format!(" / {branch}"));
+                }
+                if task != &c.name && (expanded || c.window.is_some()) {
+                    context.push_str(&format!(" · {}", c.location));
+                }
                 let mut pane = div()
                     .id(("agent-card", id))
                     .flex_1()
@@ -691,7 +711,7 @@ impl WorkspaceWindow {
                     .flex_col()
                     .overflow_hidden()
                     .p_3()
-                    .gap_1()
+                    .gap_2()
                     .border_2()
                     .rounded_lg()
                     .border_color(if selected {
@@ -717,9 +737,26 @@ impl WorkspaceWindow {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(17.))
+                                    .text_size(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(c.name.clone()),
+                                    .child(task.clone()),
+                            )
+                            .child(tools::badge(status, tint)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .mb_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(color::muted())
+                                    .child(context),
                             )
                             .child(
                                 div()
@@ -727,52 +764,35 @@ impl WorkspaceWindow {
                                     .text_color(color::muted())
                                     .child(tools::duration(c.elapsed)),
                             ),
-                    )
-                    .child(div().text_xs().truncate().text_color(color::muted()).child(
-                        if let Some(branch) = &c.branch {
-                            format!("{} · {}", c.location, branch)
-                        } else {
-                            c.location.clone()
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .pb_2()
-                            .border_b_1()
-                            .border_color(color::border())
-                            .child(div().min_w_0().truncate().child(c.app.clone()))
-                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(tint))
-                            .child(div().flex_shrink_0().text_color(tint).child(status)),
                     );
                 if previews {
-                    let activity = if c.task.is_empty() {
-                        c.message.clone()
-                    } else if !c.message.is_empty() && c.message != c.task {
-                        format!("{} · {}", c.message, c.task)
-                    } else {
-                        c.task.clone()
-                    };
-                    if !activity.is_empty() {
-                        pane = pane.child(div().text_sm().truncate().child(activity));
+                    if !c.message.is_empty() && &c.message != task && !c.lines.contains(&c.message)
+                    {
+                        pane = pane.child(div().text_sm().truncate().child(c.message.clone()));
                     }
                     let mut output = div()
                         .flex_1()
                         .min_h_0()
-                        .pt_1()
+                        .bg(color::background())
+                        .rounded_md()
+                        .py_2()
+                        .px_3()
                         .overflow_hidden()
                         .font_family(FONT_FAMILY)
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .line_height(px(18.));
                     for line in c
                         .lines
                         .iter()
                         .skip(c.lines.len().saturating_sub(line_count))
                     {
-                        output = output.child(div().truncate().child(line.clone()));
+                        output = output.child(
+                            div()
+                                .truncate()
+                                .when(line.starts_with("$ "), |d| d.text_color(color::warning()))
+                                .when(line.starts_with('✓'), |d| d.text_color(color::success()))
+                                .child(line.clone()),
+                        );
                     }
                     pane = pane.child(output);
                 }
@@ -813,7 +833,8 @@ impl WorkspaceWindow {
                                     .flex_1()
                                     .truncate()
                                     .text_color(color::accent())
-                                    .child(stats.unwrap_or_else(|| "Worktrees ↗".into()))
+                                    .when_some(stats, |d, stats| d.child(tools::counts(stats)))
+                                    .when(stats.is_none(), |d| d.child("Worktrees ↗"))
                                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                                         cx.stop_propagation();
                                         if e.standard_click() {
@@ -840,13 +861,21 @@ impl WorkspaceWindow {
                                     })),
                             )
                         })
-                        .child(div().ml_auto().text_color(color::muted()).child(
-                            if needs_attention(c.state) {
-                                "Open request ↗"
-                            } else {
-                                "Open terminal ↗"
-                            },
-                        )),
+                        .child(
+                            div()
+                                .ml_auto()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(color::border())
+                                .text_color(color::foreground())
+                                .child(if needs_attention(c.state) {
+                                    "Open request ↗"
+                                } else {
+                                    "Open terminal ↗"
+                                }),
+                        ),
                 );
                 row = row.child(pane);
             }
