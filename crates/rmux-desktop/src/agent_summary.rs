@@ -1039,7 +1039,7 @@ mod tests {
         cx.run_until_parked();
         tasks::change(
             &path,
-            tasks::Change::Schedule(Box::new(tasks::schedules::Operation::Toggle(
+            tasks::Change::Schedule(Box::new(tasks::schedules::Operation::Pause(
                 board.schedules[0].clone(),
             ))),
         )
@@ -1086,7 +1086,18 @@ mod tests {
         assert!(cx.debug_bounds("agent-schedules-panel").is_some());
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("agent-schedules-panel").is_none());
+        // GPUI retains debug bounds across frame reuse. Check the live
+        // navigation state as well as the newly rendered task list.
+        cx.update(|_, cx| {
+            assert!(
+                root.read(cx)
+                    .dashboard
+                    .as_ref()
+                    .unwrap()
+                    .tools
+                    .at_task_list()
+            )
+        });
         assert!(cx.debug_bounds("task-list").is_some());
     }
 

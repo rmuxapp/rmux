@@ -928,7 +928,15 @@ checks below. If the schedule differs from the approval, refresh with
 
 Schedules keep independent plain-text copies of prompts and settings in
 the local board. Avoid secrets. Changing or deleting the source leaves the
-schedule intact. Use **P** to pause or resume from the next future time.
+schedule intact.
+
+Use **P** to pause or resume. **Next run if resumed** shows the next eligible
+time and its local equivalent when the offsets differ. Confirm the date in
+the Resume dialog. If that date changes before rmux saves your choice, the
+schedule stays paused. Review the new date and press **P** again. Resuming
+skips paused times and keeps future tasks on manual launch. If a one-time
+run passed while paused, create a new schedule for a future time.
+
 **Delete** removes the schedule and history after confirmation. Existing
 tasks and terminals remain. Recreate a schedule to change its settings or
 if **Check timing** appears after time-zone rules change.

@@ -13,7 +13,8 @@ pub(super) fn awaiting_review(board: &Board, item: &Item, cx: &App) -> bool {
     #[cfg(unix)]
     {
         board.schedules.iter().any(|schedule| {
-            Some(schedule.id) == item.schedule && launch::pending_task(schedule, cx) == Some(item.id)
+            Some(schedule.id) == item.schedule
+                && launch::pending_task(schedule, cx) == Some(item.id)
         })
     }
     #[cfg(not(unix))]
@@ -66,7 +67,11 @@ impl Panel {
     pub fn guide(&self, board: &Board, cx: &App) -> &'static [(&'static str, &'static str)] {
         #[cfg(unix)]
         if self.inputs.is_some() {
-            if self.launch.as_ref().is_some_and(|review| review.pages() > 1) {
+            if self
+                .launch
+                .as_ref()
+                .is_some_and(|review| review.pages() > 1)
+            {
                 return &[("←→", "Page"), ("PgUp/PgDn", "Scroll"), ("Esc", "Review")];
             }
             return &[("PgUp/PgDn", "Scroll"), ("Esc", "Review")];
@@ -298,7 +303,18 @@ impl Root {
                 self.confirm_schedule(op, w, cx);
             }
             "p" if current.is_some_and(|v| v.on_host() && !v.needs_review && v.next.is_some()) => {
-                let op = Op::Toggle(current.unwrap().clone());
+                let schedule = current.unwrap();
+                let op = if schedule.paused {
+                    match schedule.resume_at(time::now()) {
+                        Ok(at) => Op::Resume(schedule.clone(), at),
+                        Err(e) => {
+                            t.message = e.to_string();
+                            return true;
+                        }
+                    }
+                } else {
+                    Op::Pause(schedule.clone())
+                };
                 self.confirm_schedule(op, w, cx)
             }
             "delete" | "backspace" if current.is_some() => {
@@ -361,12 +377,18 @@ impl Root {
                 &s.flow.name,
                 "Only this computer will queue and launch new runs. rmux saves a schedule-specific fingerprint of the system ID in this board. This clears missed runs and automatic approvals. Paused schedules stay paused. Use one authoritative board. Independent copies cannot coordinate.",
             ),
-            Op::Toggle(s) if s.paused => (
-                "Resume",
-                &s.flow.name,
-                "Continue from the next future occurrence. Paused times are skipped.",
-            ),
-            Op::Toggle(s) => (
+            Op::Resume(s, at) => {
+                let local = schedule_local(s, *at)
+                    .map(|date| format!("\n{date}"))
+                    .unwrap_or_default();
+                recovery_note = format!(
+                    "Next run · {} · {}{local}\n\nRuns skipped during the pause won’t be queued. New tasks will wait for manual launch.",
+                    time::display(&s.zone, *at),
+                    s.zone
+                );
+                ("Resume", &s.flow.name, recovery_note.as_str())
+            }
+            Op::Pause(s) => (
                 "Pause",
                 &s.flow.name,
                 "Stop future runs. Existing tasks and terminals stay open.",
@@ -399,7 +421,7 @@ impl Root {
                         "Clear this catch-up option without queuing work. Run history and future dates stay unchanged.",
                     )
                 };
-                let local = missed_local(s, at)
+                let local = schedule_local(s, at)
                     .map(|date| format!("\n{date}"))
                     .unwrap_or_default();
                 recovery_note = format!(
@@ -443,14 +465,14 @@ impl Root {
                                 && b.tools.tasks.board.schedules.get(s.index) == Some(v)
                                 && s.selected_miss(v, cx)
                         }
-                        Op::Host(v) | Op::Toggle(v) | Op::Remove(v) => {
+                        Op::Host(v) | Op::Pause(v) | Op::Resume(v, _) | Op::Remove(v) => {
                             s.draft.is_none()
                                 && b.tools.tasks.board.schedules.get(s.index) == Some(v)
                         }
                     };
                     if same {
                         #[cfg(unix)]
-                        if let Op::Host(v) | Op::Toggle(v) | Op::Remove(v) = &op {
+                        if let Op::Host(v) | Op::Pause(v) | Op::Resume(v, _) | Op::Remove(v) = &op {
                             launch::revoke(cx, v.id);
                         }
                         r.task_request(Some(Change::Schedule(Box::new(op))), w, cx);
@@ -494,7 +516,7 @@ fn starting_steps(schedule: &tasks::schedules::Schedule) -> Option<String> {
     }
     Some(format!("Ready first · {}", ready.join(", ")))
 }
-fn missed_local(schedule: &tasks::schedules::Schedule, at: i64) -> Option<String> {
+fn schedule_local(schedule: &tasks::schedules::Schedule, at: i64) -> Option<String> {
     time::PreviewLabels::new(&schedule.expression, &schedule.zone)?.local_date(at)
 }
 fn missed_panel(schedule: &tasks::schedules::Schedule, at: i64, cx: &Cx) -> Div {
@@ -508,7 +530,7 @@ fn missed_panel(schedule: &tasks::schedules::Schedule, at: i64, cx: &Cx) -> Div 
                 .child(muted(step_count(schedule)).ml_auto()),
         )
         .child(title(time::display(&schedule.zone, at)).text_base())
-        .when_some(missed_local(schedule, at), |d, date| d.child(muted(date)));
+        .when_some(schedule_local(schedule, at), |d, date| d.child(muted(date)));
     if !can_resolve_missed(schedule, cx) {
         return card.child(muted("Wait for automatic approval to end or revoke it in Schedules before resolving this run."));
     }
@@ -886,6 +908,8 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     let pending = launch::pending_task(current, cx);
     #[cfg(not(unix))]
     let pending: Option<u64> = None;
+    let resume = (current.paused && current.on_host() && !current.needs_review)
+        .then(|| current.resume_at(time::now()));
     let mut detail = div()
         .flex()
         .flex_col()
@@ -914,7 +938,10 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         .child(
             row()
                 .when(
-                    current.on_host() && !current.needs_review && current.next.is_some(),
+                    current.on_host()
+                        && !current.needs_review
+                        && current.next.is_some()
+                        && !matches!(resume, Some(Err(_))),
                     |r| {
                         r.child(action(
                             "p",
@@ -967,6 +994,22 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
     }
     if current.needs_review {
         detail = detail.child(muted("The saved time no longer matches the time zone. Delete and recreate this schedule to review new dates.").text_color(color::warning()));
+    } else if let Some(result) = resume {
+        let labels = time::PreviewLabels::new(&current.expression, &current.zone);
+        let card = panel()
+            .gap_2()
+            .child(title("Next run if resumed").text_base())
+            .child(muted(current.zone.clone()));
+        detail = detail.child(match result {
+            Ok(at) => card
+                .child(
+                    row()
+                        .child(run_date(&current.zone, at, &labels, true))
+                        .child(badge("Queue only", color::muted()).ml_auto()),
+                )
+                .child(muted("Runs skipped during the pause won’t be queued.").text_xs()),
+            Err(e) => card.child(muted(e.to_string()).text_color(color::warning())),
+        });
     } else if !outdated
         && !current.paused
         && let Some(next) = current.next
@@ -1161,6 +1204,13 @@ mod tests {
             ("delete", "Delete schedule"),
         ] {
             keys(cx, key);
+            if verb == "Resume" {
+                let paused = tasks::load(&path).unwrap().schedules.remove(0);
+                let at = paused.resume_at(super::time::now()).unwrap();
+                let detail = cx.pending_prompt().unwrap().1;
+                assert!(detail.contains(&super::time::display(&paused.zone, at)));
+                assert!(detail.contains(&paused.zone));
+            }
             cx.simulate_prompt_answer(verb);
             cx.run_until_parked();
             let b = tasks::load(&path).unwrap();

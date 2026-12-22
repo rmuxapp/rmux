@@ -185,6 +185,10 @@ impl Tools {
     pub(super) fn active(&self) -> bool {
         self.page != Page::Cards
     }
+    #[cfg(all(test, unix, feature = "ui-tests"))]
+    pub(super) fn at_task_list(&self) -> bool {
+        self.page == Page::Tasks && !self.tasks.nested() && self.tasks.list_selection().is_some()
+    }
     pub(super) fn dialog(&self) -> bool {
         matches!(self.page, Page::Launch | Page::Create)
     }

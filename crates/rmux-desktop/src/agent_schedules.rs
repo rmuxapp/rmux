@@ -62,7 +62,8 @@ pub enum Operation {
         first: i64,
     },
     Host(Schedule),
-    Toggle(Schedule),
+    Pause(Schedule),
+    Resume(Schedule, i64),
     Remove(Schedule),
     CatchUp(Schedule),
     DismissMissed(Schedule),
@@ -83,6 +84,24 @@ impl Source {
     }
 }
 impl Schedule {
+    pub fn resume_at(&self, now: i64) -> Result<i64> {
+        ensure!(
+            self.paused && !self.needs_review,
+            "Check schedule timing before resuming."
+        );
+        let next = self.next.context("Schedule already finished.")?;
+        // A prior wake may have skipped a backlog without recording every
+        // minute. A clock rollback must not make those minutes eligible again.
+        let after = self
+            .history
+            .iter()
+            .fold(now.max(next.saturating_sub(1)), |latest, e| {
+                latest.max(e.at)
+            });
+        Timing::parse(&self.expression, &self.zone)?
+            .next(after)?
+            .context("This one-time run has passed. Create a new schedule to choose a future time.")
+    }
     fn record(&mut self, at: i64, outcome: Outcome) -> Result<()> {
         self.revision = self
             .revision
@@ -240,7 +259,8 @@ impl Board {
                 });
             }
             Operation::Host(ref expected)
-            | Operation::Toggle(ref expected)
+            | Operation::Pause(ref expected)
+            | Operation::Resume(ref expected, _)
             | Operation::Remove(ref expected)
             | Operation::DismissMissed(ref expected)
             | Operation::CatchUp(ref expected) => {
@@ -260,23 +280,24 @@ impl Board {
                     Operation::Remove(_) => {
                         self.schedules.remove(index);
                     }
-                    Operation::Toggle(_) => {
+                    Operation::Pause(_) | Operation::Resume(_, _) => {
                         let s = &mut self.schedules[index];
                         ensure!(
                             s.on_host(),
                             "Only the assigned host can pause or resume this schedule."
                         );
                         ensure!(s.next.is_some(), "Schedule already finished.");
-                        if s.paused {
-                            let timing = Timing::parse(&s.expression, &s.zone)?;
-                            let after = s.history.iter().fold(now, |latest, e| latest.max(e.at));
-                            s.next = Some(
-                                timing
-                                    .next(after)?
-                                    .context("This one-time schedule has passed.")?,
+                        if let Operation::Resume(_, reviewed) = op {
+                            ensure!(
+                                s.resume_at(now)? == reviewed,
+                                "Next run changed. Review the new time before resuming."
                             );
+                            s.next = Some(reviewed);
+                            s.paused = false;
+                        } else {
+                            ensure!(!s.paused, "Schedule already paused.");
+                            s.paused = true;
                         }
-                        s.paused = !s.paused;
                         s.revision = s
                             .revision
                             .checked_add(1)
@@ -893,7 +914,7 @@ mod tests {
         let stale = b.schedules[0].clone();
         assert!(stale.needs_review);
         assert!(
-            b.schedule_op(&path, Operation::Toggle(stale.clone()), AT)
+            b.schedule_op(&path, Operation::Pause(stale.clone()), AT)
                 .is_err()
         );
         b.schedule_op(&path, Operation::Remove(stale), AT)?;
@@ -903,16 +924,61 @@ mod tests {
     }
 
     #[test]
+    fn agent_schedule_resume_after_restart_and_clock_rollback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        seed(&path)?;
+        assert!(tick(&path, AT + 3600, || true)?);
+        let mut b = load(&path)?;
+        b.schedule_op(&path, Operation::Pause(b.schedules[0].clone()), AT + 3601)?;
+        persist(&path, &b)?;
+        let mut b = load(&path)?;
+        let paused = b.schedules[0].clone();
+        assert_eq!(paused.missed, Some(AT));
+        let reviewed = paused.resume_at(AT + 60)?;
+        assert_eq!(reviewed, AT + 3660);
+        let resume = Operation::Resume(paused.clone(), reviewed);
+        assert!(b.schedule_op(&path, resume.clone(), reviewed).is_err());
+        assert_eq!(b.schedules[0], paused);
+        b.schedule_op(&path, resume, AT + 60)?;
+        persist(&path, &b)?;
+        assert!(!tick(&path, AT + 3600, || true)?);
+        assert!(tick(&path, reviewed, || true)?);
+        assert!(!tick(&path, reviewed, || true)?);
+        assert_eq!(load(&path)?.items.len(), 4);
+        Ok(())
+    }
+    #[test]
+    fn agent_schedule_pause_expired_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        let mut b = seed(&path)?;
+        let s = &mut b.schedules[0];
+        s.expression = "2030-01-02 08:30".into();
+        s.next = Timing::parse(&s.expression, &s.zone)?.next(AT)?;
+        s.paused = true;
+        let first = s.resume_at(AT)?;
+        assert!(s.resume_at(first).is_err());
+        let op = Operation::Resume(s.clone(), first);
+        assert!(b.schedule_op(&path, op, first).is_err());
+        assert!(b.schedules[0].paused);
+        Ok(())
+    }
+    #[test]
     fn agent_schedule_pause_stale_delete_and_limits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("board");
         let mut b = seed(&path)?;
-        let toggle = Operation::Toggle(b.schedules[0].clone());
+        let toggle = Operation::Pause(b.schedules[0].clone());
         b.schedule_op(&path, toggle.clone(), AT - 1)?;
         assert!(b.schedule_op(&path, toggle, AT - 1).is_err());
         b.advance(&path, AT + 120)?;
         assert!(b.schedules[0].history.is_empty());
-        b.schedule_op(&path, Operation::Toggle(b.schedules[0].clone()), AT + 120)?;
+        b.schedule_op(
+            &path,
+            Operation::Resume(b.schedules[0].clone(), AT + 180),
+            AT + 120,
+        )?;
         assert_eq!(b.schedules[0].next, Some(AT + 180));
         while b.items.len() < LIMIT - 1 {
             let mut extra = b.items[0].clone();
@@ -961,7 +1027,7 @@ mod tests {
             assert!(
                 change(
                     &path,
-                    Change::Schedule(Box::new(Operation::Toggle(first.clone())))
+                    Change::Schedule(Box::new(Operation::Pause(first.clone())))
                 )
                 .is_err()
             );
@@ -1004,7 +1070,11 @@ mod tests {
         let mut moved = load(&path)?;
         assert!(moved.schedules[0].paused);
         assert!(owner_op(&path, stopped).is_err());
-        moved.schedule_op(&path, Operation::Toggle(new.schedules[0].clone()), AT - 1)?;
+        moved.schedule_op(
+            &path,
+            Operation::Resume(new.schedules[0].clone(), AT + 60),
+            AT - 1,
+        )?;
         assert_eq!(moved.schedules[0].next, Some(AT + 60));
         persist(&path, &moved)?;
         computer(Some(1));

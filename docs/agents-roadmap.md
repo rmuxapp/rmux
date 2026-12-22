@@ -1319,3 +1319,25 @@ the template under the same name cleared a second brief. Page Up, Page
 Down, Home, End and Tab were exercised at 740 × 480. Offscreen renders
 at 1180 × 900 dark and 740 × 850 light used synthetic checkout tasks.
 The queue test used local files and started no provider.
+
+### Phase 5 follow-up — resume after a clock change
+
+A paused schedule previews the next eligible run in the saved zone and
+shows the local equivalent when the offset differs. Resume confirms that
+date and checks it again under the board lock. A missed confirmation
+window leaves the schedule paused. The saved next occurrence sets a lower
+bound even after a clock rollback, so resuming cannot replay minutes
+skipped during an earlier wake. Expired one-time runs explain how to
+schedule a new date.
+
+A board fixture simulated an hour of missed runs, persisted a pause,
+reloaded the board, rolled the clock back and checked that only one
+workflow entered the queue at the saved boundary. Additional checks
+covered stale confirmations and one-time expiry. Offscreen GPUI renders
+used a New York schedule with Chicago local time at 1200 × 820 dark and
+740 × 850 light. These checks used synthetic dates and a test profile.
+Physical sleep and host clock changes remain unverified.
+
+All 47 focused schedule and summary tests and a macOS desktop development
+build passed. The keyboard test also checked the date and zone in the
+Resume prompt.
