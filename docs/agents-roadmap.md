@@ -1574,3 +1574,22 @@ keyboard navigation and date alignment at 720 × 640. Offscreen workflow
 renders used synthetic tasks at 1160 × 880 dark and 770 × 870 light.
 Sleep was simulated with timestamps. Physical suspend during startup and
 live provider charges were not tested.
+
+### Phase 4 · Device request recovery
+
+Each pairing numbers launch and resume offers independently. The desktop
+shows the same number in Devices and during approval. After a new offer
+arrives, the phone can recover the last submitted outcome from the same
+grant. The receipt retains only action, number and outcome in memory.
+Unused offers cannot displace it. The random single-use ticket still
+authorizes submission and withdrawal. Desktop approval remains mandatory.
+
+Four focused macOS checks and the development build passed. Headless
+Chrome used two local listeners and synthetic tasks. The test discarded
+successful submission and withdrawal responses, recovered the pending
+state, then showed the prior cancellation alongside a fresh offer for
+the same task. It checked the exact POST sequence and clearing on loss
+of contact. Inspected 390 × 740 dark and 320 × 740 light captures.
+Rust tests covered peer separation, expiry, revocation, simulated outcomes,
+background launch and resume after hibernation. Physical phones, a live
+tailnet and paid provider sessions remain unverified in this check.

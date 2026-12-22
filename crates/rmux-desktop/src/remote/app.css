@@ -66,6 +66,7 @@ button:disabled {opacity:.65}
 #offer {border-color:#8072bb}
 #offerLabel {font-weight:600; overflow-wrap:anywhere; margin:.9rem 0 .35rem}
 #offerState {color:#b6b6c4; font-size:.9rem}
+#offerPrevious {display:block; margin-top:1rem; padding-top:.8rem; border-top:1px solid #88889a66; font-variant-numeric:tabular-nums}
 #offerConfirm {margin-top:.65rem}
 @media (prefers-color-scheme:light) {
   #offer {border-color:#6397cf}

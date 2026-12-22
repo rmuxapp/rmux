@@ -467,6 +467,14 @@ mode ends sharing. Already received data cannot be recalled.
    **Resume**. A new workspace opens in the background. Resume reopens
    the conversation without submitting the original task.
 
+Match the request number on the phone and desktop before approving. Numbers
+start at 1 for each pairing and are separate from saved task numbers. If
+the connection drops, reconnect to check the outcome. The phone never
+automatically resubmits a request. When a new offer arrives, the previous
+submitted request’s action, number and result stay visible below it until
+another submitted request finishes or the pairing ends. **Workspace opened**
+confirms that the desktop opened a workspace. Check Agents for task progress.
+
 Press **K** to cancel an outstanding offer. Each offer is single-use,
 expires after five minutes and ends if the device loses contact for ten
 seconds. Revocation stops pending requests. After approval, disconnecting

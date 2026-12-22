@@ -59,7 +59,7 @@ async function capture(name) {
 }
 const online = "document.querySelectorAll('article').length === 1 && el('connection').textContent === 'Connected'";
 const hiddenText = "el('output').hidden && !el('output').textContent";
-const empty = "!document.querySelector('article') && el('offer').hidden && el('filters').hidden && !el('attentionCount').textContent && !el('total').textContent && el('caughtUp').hidden && " + hiddenText;
+const empty = "!document.querySelector('article') && el('offer').hidden && !el('offerTitle').textContent && !el('offerPrevious').textContent && el('filters').hidden && !el('attentionCount').textContent && !el('total').textContent && el('caughtUp').hidden && " + hiddenText;
 async function openScreen() {
     await until("!el('screen').hidden && " + hiddenText);
     await evaluate("el('read').click()");
@@ -439,6 +439,42 @@ try {
     await until("el('offerState').textContent.includes('cancelled')");
     assert(await evaluate("el('offerAction').hidden && el('offerWithdraw').hidden"));
     await capture("mobile-offer-cancelled");
+    writeFileSync(join(dir, "offer"), "");
+    await until("!el('offerAction').hidden");
+    assert.equal(await evaluate("el('offerPrevious').textContent"), "Launch #1 · Cancelled");
+    assert.equal(await evaluate("el('offerTitle').textContent"), "Launch request #2");
+    // Lose the response after the host has accepted the request. Reconnect
+    // to the pending request without sending it again.
+    await evaluate(`const monitored = window.fetch;
+        window.fetch = async (path, options) => {
+            const response = await monitored(path, options);
+            if (path === "/request" || path === "/withdraw") {
+                window.dispatchEvent(new Event("offline"));
+                clearTimeout(timer);
+                throw Error("lost response");
+            }
+            return response;
+        };
+        el("offerAction").click(); el("offerConfirm").click()`);
+    await until("el('connection').textContent === 'Reconnecting' && " + empty);
+    await evaluate('window.dispatchEvent(new Event("online"))');
+    await until("!el('offerWithdraw').hidden");
+    assert.equal(await evaluate("el('offerTitle').textContent"), "Launch request #2");
+    await evaluate("el('offerWithdraw').click()");
+    await until("el('connection').textContent === 'Reconnecting' && " + empty);
+    // A new offer for the same task arrives before the device returns.
+    writeFileSync(join(dir, "offer"), "");
+    await sleep(250);
+    await evaluate('window.fetch = monitored; window.dispatchEvent(new Event("online"))');
+    await until("!el('offerAction').hidden");
+    assert.equal(await evaluate("el('offerPrevious').textContent"), "Launch #2 · Cancelled");
+    assert.equal(await evaluate("el('offerTitle').textContent"), "Launch request #3");
+    await evaluate("el('offerConfirm').click()");
+    assert.deepEqual(await evaluate("calls"), ["/request", "/withdraw", "/request", "/withdraw"]);
+    await capture("mobile-receipt-dark");
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, deviceScaleFactor: 2, mobile: true });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    await capture("mobile-receipt-light");
     await evaluate("el('leave').click()");
     await until("el('identity').hidden && " + empty);
     await sleep(300);

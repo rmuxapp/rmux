@@ -88,12 +88,27 @@ impl Target {
 #[derive(Clone)]
 pub(crate) struct Offer {
     pub id: String,
+    pub number: u32,
     pub target: Target,
     pub pending: bool,
     until: DeviceTime,
 }
 #[derive(Default)]
-pub(super) enum Dispatch {
+pub(super) struct Dispatch {
+    number: u32,
+    action: &'static str,
+    phase: Phase,
+    latest: Option<Outcome>,
+}
+// A grant holds just the last submitted outcome. Never retain a ticket or target here.
+#[derive(serde::Serialize)]
+struct Outcome {
+    number: u32,
+    action: &'static str,
+    state: &'static str,
+}
+#[derive(Default)]
+enum Phase {
     #[default]
     Empty,
     Open(Box<Offer>),
@@ -101,28 +116,49 @@ pub(super) enum Dispatch {
     Finished(&'static str),
 }
 impl Dispatch {
+    fn finish(&mut self, state: &'static str) {
+        if matches!(&self.phase, Phase::Starting(_))
+            || matches!(&self.phase, Phase::Open(o) if o.pending)
+        {
+            self.latest = Some(Outcome {
+                number: self.number,
+                action: self.action,
+                state,
+            });
+        }
+        self.phase = Phase::Finished(state);
+    }
+
     pub(super) fn status(&self, now: DeviceTime) -> serde_json::Value {
-        match self {
-            Self::Empty => serde_json::Value::Null,
-            Self::Starting(_) => serde_json::json!({"state":"starting"}),
-            Self::Finished(state) => serde_json::json!({"state":state}),
-            Self::Open(o) => serde_json::json!({
+        let mut data = match &self.phase {
+            Phase::Empty => return serde_json::Value::Null,
+            Phase::Starting(_) => serde_json::json!({"state":"starting"}),
+            Phase::Finished(state) => serde_json::json!({"state":state}),
+            Phase::Open(o) => serde_json::json!({
                 "state": if o.pending {"pending"} else {"open"},
-                "action":o.target.action(),"label":o.target.label(),"id":o.id,
+                "label":o.target.label(),"id":o.id,
                 "seconds":o.until.saturating_sub(now).as_secs()
             }),
+        };
+        data["number"] = self.number.into();
+        data["action"] = self.action.into();
+        if let Some(previous) = &self.latest
+            && previous.number != self.number
+        {
+            data["previous"] = serde_json::json!(previous);
         }
+        data
     }
 }
 impl State {
     pub(super) fn expire_dispatch(&mut self, now: DeviceTime) {
         for g in &mut self.devices {
-            if let Dispatch::Open(o) = &g.dispatch
+            if let Phase::Open(o) = &g.dispatch.phase
                 && (now >= o.until
                     || now.saturating_sub(g.last) >= Duration::from_secs(10)
                     || now.saturating_sub(self.updated) > Duration::from_secs(6))
             {
-                g.dispatch = Dispatch::Finished("expired");
+                g.dispatch.finish("expired");
             }
         }
     }
@@ -137,14 +173,14 @@ impl State {
         let Some(g) = self.devices.iter_mut().find(|g| g.matches(key)) else {
             return false;
         };
-        let Dispatch::Open(o) = &mut g.dispatch else {
+        let Phase::Open(o) = &mut g.dispatch.phase else {
             return false;
         };
         if o.id != id || o.pending != withdraw {
             return false;
         }
         if withdraw {
-            g.dispatch = Dispatch::Finished("cancelled");
+            g.dispatch.finish("cancelled");
         } else {
             o.pending = true;
         }
@@ -163,9 +199,10 @@ impl Drop for Receipt {
             && let Some(g) = s
                 .devices
                 .iter_mut()
-                .find(|g| matches!(&g.dispatch, Dispatch::Starting(id) if id == &self.id))
+                .find(|g| matches!(&g.dispatch.phase, Phase::Starting(id) if id == &self.id))
         {
-            g.dispatch = Dispatch::Finished(if self.started { "started" } else { "failed" });
+            g.dispatch
+                .finish(if self.started { "started" } else { "failed" });
         }
     }
 }
@@ -174,7 +211,7 @@ impl Host {
         self.lock()
             .devices
             .iter()
-            .any(|g| matches!(&g.dispatch, Dispatch::Open(o) if o.pending))
+            .any(|g| matches!(&g.dispatch.phase, Phase::Open(o) if o.pending))
     }
     pub fn request_changed(&self) -> bool {
         let pending = self.request_pending();
@@ -191,7 +228,7 @@ impl Host {
         ensure!(
             !s.devices
                 .iter()
-                .any(|g| matches!(&g.dispatch,Dispatch::Open(o) if o.target == target)),
+                .any(|g| matches!(&g.dispatch.phase,Phase::Open(o) if o.target == target)),
             "Already offered to a device."
         );
         let g = s
@@ -204,11 +241,20 @@ impl Host {
             "Device offline."
         );
         ensure!(
-            matches!(g.dispatch, Dispatch::Empty | Dispatch::Finished(_)),
+            matches!(g.dispatch.phase, Phase::Empty | Phase::Finished(_)),
             "Device busy."
         );
-        g.dispatch = Dispatch::Open(Box::new(Offer {
-            id: random::<16>()?,
+        let id = random::<16>()?;
+        let number = g
+            .dispatch
+            .number
+            .checked_add(1)
+            .context("Pair again to reset request numbers.")?;
+        g.dispatch.number = number;
+        g.dispatch.action = target.action();
+        g.dispatch.phase = Phase::Open(Box::new(Offer {
+            id,
+            number,
             target,
             pending: false,
             until: g.expires.min(now + Duration::from_secs(300)),
@@ -218,15 +264,15 @@ impl Host {
     pub fn offered(&self, code: &str) -> Option<Offer> {
         let mut s = self.lock();
         s.prune(device_time());
-        match &s.devices.iter().find(|g| g.code == code)?.dispatch {
-            Dispatch::Open(o) => Some(*o.clone()),
+        match &s.devices.iter().find(|g| g.code == code)?.dispatch.phase {
+            Phase::Open(o) => Some(*o.clone()),
             _ => None,
         }
     }
     pub fn clear_invalid(&self, cx: &gpui::App) {
         for g in &mut self.lock().devices {
-            if matches!(&g.dispatch,Dispatch::Open(o) if !o.target.valid(cx)) {
-                g.dispatch = Dispatch::Finished("cancelled");
+            if matches!(&g.dispatch.phase,Phase::Open(o) if !o.target.valid(cx)) {
+                g.dispatch.finish("cancelled");
             }
         }
     }
@@ -234,20 +280,20 @@ impl Host {
         let mut s = self.lock();
         s.prune(device_time());
         let g = s.devices.iter_mut().find(|g| g.code == code)?;
-        let Dispatch::Open(o) = &g.dispatch else {
+        let Phase::Open(o) = &g.dispatch.phase else {
             return None;
         };
         if o.id != id {
             return None;
         }
         if !approve {
-            g.dispatch = Dispatch::Finished("cancelled");
+            g.dispatch.finish("cancelled");
             return None;
         }
         if !o.pending {
             return None;
         }
-        g.dispatch = Dispatch::Starting(id.into());
+        g.dispatch.phase = Phase::Starting(id.into());
         Some(Receipt {
             shared: self.state.clone(),
             id: id.into(),
@@ -312,7 +358,11 @@ mod tests {
                 .clone();
             h.status(&key, device_time()).1
         };
+        let dispatch = |code: &str| {
+            serde_json::from_str::<serde_json::Value>(&status(code)).unwrap()["dispatch"].clone()
+        };
         let first = offer();
+        assert_eq!(dispatch(&a)["number"], 1);
         assert!(status(&a).contains("folder"));
         assert!(!status(&a).contains("secret"));
         assert!(!status(&a).contains("private"));
@@ -324,6 +374,10 @@ mod tests {
         assert_eq!(host.request_fixture(&a, &first, true), 204);
         assert!(host.decide(&a, &first, true).is_none());
         let second = offer();
+        assert_eq!(
+            dispatch(&a)["previous"],
+            serde_json::json!({"number":1,"action":"Resume","state":"cancelled"})
+        );
         assert_eq!(host.request_fixture(&a, &first, false), 403);
         assert_eq!(host.request_fixture(&a, &second, false), 204);
         let receipt = host.decide(&a, &second, true).unwrap();
@@ -331,12 +385,26 @@ mod tests {
         assert_eq!(host.request_fixture(&a, &second, true), 403);
         assert!(status(&a).contains("starting"));
         drop(receipt);
-        assert!(status(&a).contains("failed"));
+        let failed = serde_json::json!({"number":2,"action":"Resume","state":"failed"});
+        assert_eq!(dispatch(&a), failed);
+        assert!(dispatch(&b).is_null());
         let expired = offer();
         host.lock()
             .expire_dispatch(device_time() + Duration::from_secs(11));
         assert_eq!(host.request_fixture(&a, &expired, false), 403);
+        let success = offer();
+        assert_eq!(dispatch(&a)["previous"], failed);
+        assert_eq!(dispatch(&a)["number"], 4);
+        assert_eq!(host.request_fixture(&a, &success, false), 204);
+        let mut receipt = host.decide(&a, &success, true).unwrap();
+        receipt.started = true;
+        drop(receipt);
         let revoked = offer();
+        assert_eq!(
+            dispatch(&a)["previous"],
+            serde_json::json!({"number":4,"action":"Resume","state":"started"})
+        );
+        assert!(dispatch(&b).is_null());
         assert_eq!(host.request_fixture(&a, &revoked, false), 204);
         host.revoke(&a);
         assert!(host.decide(&a, &revoked, true).is_none());

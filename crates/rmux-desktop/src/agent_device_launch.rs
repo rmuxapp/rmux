@@ -44,11 +44,13 @@ impl Root {
         let Some(permit) = cx.global::<PromptGate>().acquire() else {
             return;
         };
-        let (title, msg, accept) = if offer.is_some() {
+        let (title, msg, accept) = if let Some(o) = &offer {
             (
                 "Approve this device request?",
                 format!(
-                    "Device {code} · Host {host_id}\nOpen in a background workspace on this computer. Approval is final even if the device disconnects.\n\n{}",
+                    "Device {code} · Host {host_id} · {} request #{}\nOpen in a background workspace on this computer. Approval is final even if the device disconnects.\n\n{}",
+                    target.action(),
+                    o.number,
                     target.detail()
                 ),
                 target.action(),
@@ -130,8 +132,9 @@ pub(super) fn controls(body: Div, host: &Host, code: &str, job: Option<&Job>, cx
                 .p_3()
                 .gap_2()
                 .child(muted(format!(
-                    "{} · {}",
+                    "{} request #{} · {}",
                     o.target.action(),
+                    o.number,
                     o.target.label()
                 )))
                 .child(line),

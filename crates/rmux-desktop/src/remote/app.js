@@ -332,7 +332,17 @@ function renderOffer() {
     el("offerBack").hidden = !confirming || !!submitting;
     el("offerHost").hidden = !confirming;
     el("offerHost").textContent = confirming ? "Host " + session.host : "";
-    el("offerTitle").textContent = !next ? "" : next.action ? next.action + " request" : "Device request";
+    el("offerTitle").textContent = !next ? "" : next.action ? next.action + " request" + (next.number ? " #" + next.number : "") : "Device request";
+    const previous = next?.previous;
+    const outcome = {
+        started: "Workspace opened",
+        cancelled: "Cancelled",
+        expired: "Expired",
+        failed: "Startup unconfirmed. Check the desktop before retrying."
+    }[previous?.state];
+    const receipt = outcome ? `${previous.action} #${previous.number} · ${outcome}` : "";
+    if (el("offerPrevious").textContent !== receipt) el("offerPrevious").textContent = receipt;
+    el("offerPrevious").hidden = !receipt;
     const messages = {
         open: confirming ? "Check the host and target. Someone at the desktop must approve this request."
             : "Open a background workspace on the paired desktop with approval.",
@@ -380,7 +390,7 @@ async function sendOffer(withdraw) {
     if (session !== peer || submitting !== version) return;
     submitting = undefined;
     offerVersion++;
-    showOffer({state});
+    showOffer({state, action: offer?.action, number: offer?.number, previous: offer?.previous});
 }
 el("offerConfirm").onclick = () => sendOffer(false);
 el("offerWithdraw").onclick = () => sendOffer(true);
