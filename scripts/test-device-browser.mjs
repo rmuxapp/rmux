@@ -306,8 +306,11 @@ try {
     await evaluate(`clearTimeout(timer);
         const replyFetch = window.fetch.bind(window);
         const replyCalls = [];
+        let screenReads = 0;
         window.fetch = async (path, options) => {
-            if (path === "/draft") replyCalls.push(options.body);
+            if (path === "/screen") screenReads++;
+            if (path === "/draft" || path === "/withdraw-draft")
+                replyCalls.push([path, options.body ?? null]);
             const response = await replyFetch(path, options);
             if (path === "/status" && !window.deliverOldStatus)
                 await new Promise(resolve => window.deliverOldStatus = resolve);
@@ -332,13 +335,26 @@ try {
     assert(await evaluate("el('compose').hidden && el('withdraw').hidden && !el('answer').value"));
     await until("!el('withdraw').hidden && !el('withdraw').disabled");
     await capture("mobile-terminal-pending");
-    await evaluate("el('withdraw').click(); el('withdraw').click()");
+    // Reconnect with a submitted draft. Cancellation needs no frame, even
+    // if the user never taps View terminal again.
+    assert(await evaluate(`el("read").click();
+        !el("withdraw").hidden && !draftTicket && !reading && ` + hiddenText));
+    assert(await evaluate(`const lastRead = screenReads;
+        window.dispatchEvent(new Event("offline"));
+        el("withdraw").hidden && !draftId && !el("replyTarget").textContent && ` + empty));
+    await evaluate("window.dispatchEvent(new Event('online'))");
+    await until(online + " && !el('withdraw').hidden");
+    assert(await evaluate(`!reading && !draftTicket && el("compose").hidden &&
+        el("replyTarget").textContent.includes(session.host) &&
+        !document.body.textContent.includes("Review the tests") && ` + hiddenText));
+    await evaluate("el('screen').scrollIntoView({block:'start'})");
+    await capture("mobile-hidden-pending");
+    await evaluate("el('sendDraft').click(); el('withdraw').click(); el('withdraw').click()");
     await until("el('replyState').textContent.includes('cancelled')");
-    assert.deepEqual(await evaluate("replyCalls"), ["Review the tests", ""]);
+    assert.deepEqual(await evaluate("replyCalls"), [["/draft", "Review the tests"], ["/withdraw-draft", null]]);
+    assert(await evaluate("screenReads === lastRead && !draftTicket && !el('answer').value && " + hiddenText));
     await evaluate("window.fetch = replyFetch");
-    assert(await evaluate("!el('answer').value"));
-    await evaluate("el('read').click()");
-    assert(await evaluate("!el('screen').hidden && el('reply').hidden && " + hiddenText));
+    await capture("mobile-hidden-cancelled");
     await openScreen();
     if (tunnel) {
         assert.equal(await tunnelReply("stop"), "stopped");
@@ -380,7 +396,48 @@ try {
     await activate(0);
     await until(online);
     await openScreen();
-    await evaluate("el('answer').value = 'unsubmitted'");
+    await until("!el('compose').hidden");
+    // The host receives both operations but neither response reaches the UI.
+    // Recover using status alone. Never retry the mutation or open a frame.
+    await evaluate(`const originalFetch = window.fetch.bind(window);
+        const interrupted = [];
+        window.fetch = async (path, options) => {
+            if (path === "/screen" || path === "/draft" || path === "/withdraw-draft") interrupted.push(path);
+            const response = await originalFetch(path, options);
+            if (path === "/draft" || path === "/withdraw-draft") {
+                window.dispatchEvent(new Event("offline"));
+                clearTimeout(timer);
+                throw Error("lost acknowledgement");
+            }
+            return response;
+        };
+        el("answer").value = "One more check";
+        validateDraft();
+        el("sendDraft").click()`);
+    await until("el('connection').textContent === 'Reconnecting' && " + empty);
+    await evaluate("window.dispatchEvent(new Event('online'))");
+    await until(online + " && !el('withdraw').hidden");
+    assert(await evaluate("!draftTicket && !el('answer').value && el('replyHeading').textContent === 'Draft pending' && " + hiddenText));
+    await evaluate("el('screen').scrollIntoView({block:'start'})");
+    await capture("mobile-hidden-pending-light");
+    await evaluate("el('withdraw').click()");
+    await until("el('connection').textContent === 'Reconnecting' && " + empty);
+    await evaluate("window.dispatchEvent(new Event('online'))");
+    await until(online + " && !el('reply').hidden && el('replyState').textContent.includes('cancelled')");
+    assert.deepEqual(await evaluate("interrupted"), ["/draft", "/withdraw-draft"]);
+    assert(await evaluate("!draftId && el('withdraw').hidden && " + hiddenText));
+    // Same view, new question. Status must retire the old result without
+    // restoring permission to type or fetching any terminal contents.
+    writeFileSync(join(dir, "next-question"), "");
+    await until("screenGrant?.reply?.state === 'open' && el('reply').hidden");
+    assert(await evaluate("!draftTicket && el('compose').hidden && !reading && " + hiddenText));
+    assert.deepEqual(await evaluate("interrupted"), ["/draft", "/withdraw-draft"]);
+    await evaluate("window.fetch = originalFetch");
+    await openScreen();
+    await until("!!draftTicket && !el('compose').hidden");
+    await evaluate("el('answer').focus()");
+    await send("Input.insertText", { text: "unsubmitted" });
+    assert(await evaluate("el('answer').value === 'unsubmitted' && !el('sendDraft').disabled"));
     writeFileSync(join(dir, "revoke"), "");
     await until("el('identity').hidden && el('status').textContent.includes('Access ended') && " + empty);
     assert.equal(await evaluate("document.title"), "rmux · Agents");

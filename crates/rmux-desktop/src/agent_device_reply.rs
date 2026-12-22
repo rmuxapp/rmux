@@ -58,6 +58,36 @@ impl Exchange {
     }
 }
 impl State {
+    // Revocation only. A status response can identify a pending draft but
+    // cannot supply the private frame ticket required to submit text.
+    pub(in super::super) fn withdraw_draft(
+        &mut self,
+        key: &str,
+        view_id: &str,
+        question: &str,
+        now: DeviceTime,
+    ) -> bool {
+        self.prune(now);
+        let Some(view) = self
+            .devices
+            .iter_mut()
+            .find(|d| d.matches(key))
+            .and_then(|d| d.view.as_mut())
+            .filter(|v| v.id == view_id)
+        else {
+            return false;
+        };
+        if !view
+            .exchange
+            .active()
+            .is_some_and(|t| t.public_id == question && t.draft.is_some())
+        {
+            return false;
+        }
+        view.exchange = Exchange::Finished("cancelled");
+        true
+    }
+
     pub(in super::super) fn propose(
         &mut self,
         key: &str,
@@ -332,6 +362,15 @@ pub(crate) mod tests {
                 .insert("x-rmux-ticket", question.parse().unwrap());
             route(req, 4593, &host.state)
         };
+        let withdraw = |peer: &str, grant: &str, question: &str| {
+            let mut req = crate::agent_remote::tests::post("/withdraw-draft", peer);
+            req.headers_mut()
+                .insert("x-rmux-view", grant.parse().unwrap());
+            req.headers_mut()
+                .insert("x-rmux-ticket", question.parse().unwrap());
+            route(req, 4593, &host.state).status().as_u16()
+        };
+        assert_eq!(withdraw(&key, &view, &ticket.public_id), 403);
         let status = host.lock().status(&key, device_time()).1;
         assert!(status.contains(&ticket.public_id) && !status.contains(&id));
         assert_eq!(frame(&key, &ticket.public_id).status(), 204);
@@ -366,8 +405,18 @@ pub(crate) mod tests {
                 .contains("withdraw me")
         );
         assert_eq!(post(&key, &id, "replace"), 403);
-        assert_eq!(post(&key, &id, ""), 204);
+        assert_eq!(withdraw(&foreign, &view, &ticket.public_id), 403);
+        assert_eq!(withdraw(&key, "stale", &ticket.public_id), 403);
+        assert_eq!(withdraw(&key, &view, &id), 403);
+        assert_eq!(withdraw(&key, &view, &ticket.public_id), 204);
+        assert_eq!(withdraw(&key, &view, &ticket.public_id), 403);
         assert!(host.consume_reply(&code, &old, |_| panic!()).is_err());
+        host.invite_reply(&code, target, stamp).unwrap();
+        host.refresh_views(|_| Some(Some("Question?".into())));
+        // Existing devices can still withdraw with the original frame ticket.
+        let legacy = host.ticket(&code).unwrap().id;
+        assert_eq!(post(&key, &legacy, "legacy"), 204);
+        assert_eq!(post(&key, &legacy, ""), 204);
         host.invite_reply(&code, target, stamp).unwrap();
         host.refresh_views(|_| Some(Some("Question?".into())));
         let current = host.ticket(&code).unwrap().id;
@@ -378,12 +427,14 @@ pub(crate) mod tests {
         );
         assert_eq!(post(&key, &id, "replay"), 403);
         assert_eq!(post(&key, &current, "Check totals ✓"), 204);
+        assert_eq!(withdraw(&key, &view, &ticket.public_id), 403);
         let ticket = host.ticket(&code).unwrap();
         host.consume_reply(&code, &ticket, |text| {
             s.paste_reviewed_answer("rmux-codex", stamp, text)
         })
         .unwrap();
         assert!(host.consume_reply(&code, &ticket, |_| panic!()).is_err());
+        assert_eq!(withdraw(&key, &view, &ticket.public_id), 403);
         assert!(
             s.paste_reviewed_answer("rmux-codex", stamp, "again")
                 .is_err()

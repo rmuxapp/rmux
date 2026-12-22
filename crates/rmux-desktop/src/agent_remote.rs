@@ -590,6 +590,13 @@ fn route_body<B>(req: Request<B>, port: u16, shared: &Shared, body: &[u8]) -> Re
         {
             respond(204, "text/plain", "")
         }
+        "/withdraw-draft"
+            if header("x-rmux-view")
+                .zip(header("x-rmux-ticket"))
+                .is_some_and(|(view, question)| state.withdraw_draft(key, view, question, now)) =>
+        {
+            respond(204, "text/plain", "")
+        }
         "/draft" if header("x-rmux-ticket").is_some_and(|id| state.propose(key, id, body, now)) => {
             respond(204, "text/plain", "")
         }
@@ -913,15 +920,19 @@ mod tests {
                     host.offer(&code, dispatch::Target::Task(path, board.items[0].clone()))?;
                 }
                 let renew = dir.path().join("renew");
-                if index == 0 && renew.exists() {
-                    std::fs::remove_file(renew)?;
+                let question = dir.path().join("next-question");
+                if index == 0 && (renew.exists() || question.exists()) {
+                    let new_view = renew.exists();
+                    std::fs::remove_file(if new_view { renew } else { question })?;
                     let (code, _, _) = host
                         .info()
                         .devices
                         .into_iter()
                         .next()
                         .context("No device")?;
-                    host.allow_view(&code, target)?;
+                    if new_view {
+                        host.allow_view(&code, target)?;
+                    }
                     host.refresh_views(|_| Some(Some("Synthetic terminal text".into())));
                     host.invite_reply(&code, target, stamp)?;
                 }

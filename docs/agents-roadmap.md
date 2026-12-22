@@ -2057,3 +2057,21 @@ provider.
 63 focused tests and the macOS development build passed. Offscreen GPUI
 renders covered the toolbar at 1150 × 880 dark and 740 × 860 light and
 the invalid workflow field at 720 × 640 in both themes.
+
+### Phase 4 · Withdraw a pending reply with the terminal hidden
+
+While sharing remains active, the paired device can inspect reply status
+and withdraw its pending draft without requesting another terminal frame.
+The host checks the device, live screen grant and question together under
+the same lock as desktop approval. Status alone cannot submit text.
+Existing clients can still cancel using the original frame ticket.
+
+All 20 remote tests and the macOS development build passed. The two-host
+Chrome fixture used two disposable OpenSSH forwards on one Mac. It lost
+the responses after sending and withdrawing a draft, then recovered the
+desktop decision from status. The browser recorded one submission, one
+withdrawal and no extra frame reads. A new question on the same view
+kept the editor closed until a fresh frame arrived. The host tests also
+rejected a different device, a mismatched view, replay and withdrawal
+after approval. Screenshots covered 390 × 740 dark and 320 × 740 light.
+Physical phones, separate computers and a live tailnet remain unverified.

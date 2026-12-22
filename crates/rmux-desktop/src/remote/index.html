@@ -52,13 +52,13 @@
 <small id="offerPrevious" role="status" hidden></small>
 </section>
 <section id="screen" hidden aria-label="Shared terminal">
-<div class="row"><strong>Terminal</strong><small id="remaining"></small></div>
+<div class="row"><strong>Terminal · Read only</strong><small id="remaining"></small></div>
 <p id="screenTarget"></p>
-<button id="read" aria-controls="output" aria-expanded="false">View terminal</button>
+<button id="read" aria-describedby="screenTarget screenHint" aria-controls="output" aria-expanded="false">View terminal</button>
 <pre id="output" tabindex="0" aria-label="Live terminal text" dir="ltr" translate="no" hidden></pre>
 <p id="screenHint"></p>
 <div id="reply" hidden>
-<div class="row"><strong>Reply request</strong><small id="replyTime"></small></div>
+<div class="row"><strong id="replyHeading">Reply request</strong><small id="replyTime"></small></div>
 <small id="replyTarget"></small>
 <p id="replyState" role="status"></p>
 <div id="compose">

@@ -138,14 +138,19 @@ function validateDraft() {
 
 function replyPanel(info, ticket = draftTicket) {
     clearTimeout(replyTimer);
-    const visible = reading && info && !el("output").hidden;
+    // Status alone can revoke a pending draft. Only a live frame with its
+    // private ticket can open the editor, even after a short reconnect.
+    const visible = info && (info.state !== "open" ||
+        (reading && !el("output").hidden && ticket));
     const remaining = timeLeft(info?.until);
     const active = visible && info.id && Number.isFinite(remaining) && remaining > 0;
     const state = visible && info.id && !active ? "elapsed" : info?.state;
     if (!active || info.id !== draftId || state !== "open") el("answer").value = "";
     draftId = active ? info.id : undefined;
-    draftTicket = active ? ticket : undefined;
-    const target = visible ? screenGrant.label + "\nHost " + session.host : "";
+    draftTicket = active && state === "open" ? ticket : undefined;
+    const heading = state === "pending" ? "Draft pending" : state === "open" ? "Reply request" : "Reply status";
+    if (el("replyHeading").textContent !== heading) el("replyHeading").textContent = heading;
+    const target = visible ? (reading ? screenGrant.label + "\n" : "") + "Host " + session.host : "";
     if (el("replyTarget").textContent !== target) el("replyTarget").textContent = target;
     el("reply").hidden = !visible;
     el("compose").hidden = !active || state !== "open";
@@ -170,8 +175,9 @@ function replyPanel(info, ticket = draftTicket) {
 }
 async function propose(withdraw) {
     const peer = session, id = draftId, ticket = draftTicket, info = screenGrant?.reply;
-    if (!checkStatus() || !peer || !id || !ticket || id !== info?.id || document.hidden || !reading ||
+    if (!checkStatus() || !peer || !id || id !== info?.id || document.hidden ||
         info.state !== (withdraw ? "pending" : "open")) return;
+    if (!withdraw && (!ticket || !reading || el("output").hidden)) return;
     if (timeLeft(info.until) <= 0) return replyPanel(info);
     if (!withdraw && !validateDraft()) return;
     const text = withdraw ? "" : el("answer").value;
@@ -181,7 +187,9 @@ async function propose(withdraw) {
     replyPanel(screenGrant.reply);
     let state = "uncertain";
     try {
-        const result = await request("/draft", peer.key, null, null, ticket, text);
+        const result = withdraw
+            ? await request("/withdraw-draft", peer.key, null, screenGrant.id, id)
+            : await request("/draft", peer.key, null, null, ticket, text);
         if (result.ok) state = withdraw ? "cancelled" : "checking";
     } catch {
         // Only a fresh desktop status can resolve an interrupted submission.
@@ -200,19 +208,19 @@ function hideScreen() {
     frameUntil = undefined;
     screenEpoch++;
     reading = false;
-    replyPanel(null);
+    replyPanel(screenGrant?.reply);
     fetchingScreen = false;
     el("output").hidden = true;
     el("output").textContent = "";
-    el("screenHint").textContent = "Visible text only. Check your surroundings before opening.";
+    el("screenHint").textContent = "Desktop controls input. Check your surroundings before viewing.";
     el("read").textContent = "View terminal";
     el("read").setAttribute("aria-expanded", "false");
 }
 function clearScreen() {
+    screenGrant = undefined;
     hideScreen();
     clearTimeout(grantTimer);
     replyVersion++;
-    screenGrant = undefined;
     grantUntil = undefined;
     el("remaining").textContent = "";
     el("screen").hidden = true;
@@ -240,13 +248,13 @@ function showScreen(info, start, version = replyVersion) {
     }
     // Clear a replaced ticket immediately. A new question needs a fresh frame.
     if (previous?.id !== reply?.id || previous?.state !== reply?.state) replyPanel(null);
-    else if (draftId) replyPanel(reply);
     screenGrant = {...info, reply};
+    if (reply && (reply.state !== "open" || draftId)) replyPanel(reply);
     el("screen").hidden = false;
     updateJump();
     el("screenTarget").textContent = info.label;
     countdown("remaining", remaining);
-    if (!reading) el("screenHint").textContent = "Visible text only. Check your surroundings before opening.";
+    if (!reading) el("screenHint").textContent = "Desktop controls input. Check your surroundings before viewing.";
 }
 async function readScreen() {
     const peer = session, id = screenGrant?.id;
@@ -273,9 +281,7 @@ async function readScreen() {
         // The status ID alone cannot submit a draft. A stale screen request
         // must never arm the editor for a replacement question.
         const ticket = result.headers.get("X-Rmux-Reply");
-        if (output.hidden || (reply?.id && !ticket)) {
-            replyPanel(null);
-        } else if (reply?.id === screenGrant.reply?.id && reply?.state === screenGrant.reply?.state) {
+        if (reply?.id === screenGrant.reply?.id && reply?.state === screenGrant.reply?.state) {
             replyPanel(screenGrant.reply, ticket);
         }
         el("screenHint").textContent = output.hidden

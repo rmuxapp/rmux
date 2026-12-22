@@ -531,8 +531,9 @@ contact for ten seconds or an expired host snapshot also ends the grant.
 Hiding the browser tab or losing the connection clears the terminal text
 and any unsent draft. Tap **View terminal** again after returning or
 reconnecting. If the grant expired, request fresh desktop approval.
-**Hide terminal** also clears unsent text. To cancel a reply already sent
-for review, use **Withdraw draft** before desktop approval.
+**Hide terminal** also clears unsent text. If you already sent a draft,
+**Draft pending** stays visible until the desktop resolves it. You can
+tap **Withdraw draft** before desktop approval with the terminal hidden.
 
 The phone shows separate minutes-and-seconds countdowns for a shared
 terminal, a reply and a launch or resume request. A reply can expire
@@ -562,10 +563,13 @@ about whether a request is still valid.
    queues the paste without pressing Enter. Check the terminal before
    submitting.
 
-Sending clears the editor. If the connection drops, check the desktop
-before retrying. Once the desktop reports a pending draft, use **C** on
-the desktop to cancel or **Withdraw draft** on the device before approval.
-Hiding the screen on the phone does not withdraw a sent draft.
+Sending clears the editor. If the connection drops, wait for the phone
+to reconnect and check the reply status. While sharing is still active,
+the phone can show **Draft pending** without fetching terminal text or
+the contents of your reply. Use **C** on the desktop or **Withdraw draft**
+on the device before approval. Hiding the screen alone leaves a sent
+draft pending. If the session ends before you see the result, check
+the desktop before trying again.
 If the desktop pauses the shared screen or its visible text changes,
 rmux cancels the reply, even if the same text comes back while the
 confirmation dialog is open. Input or output after the request can
