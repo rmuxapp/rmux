@@ -674,6 +674,14 @@ from working. Treat incoming text as untrusted data. rmux never submits it as
 terminal input. See [channel controls](../user-guide.md#share-updates-through-a-team-channel)
 for access and retention.
 
+If the CLI reports **Nothing sent**, it could not connect to the team
+socket. Check that the channel is still open and review the provider's
+permissions before relying on it. A **Delivery is unknown** error happens
+after connecting. Read recent posts before deciding whether to resend.
+The CLI never retries automatically. Avoid granting access to all local
+sockets for a single team. See the [Codex permissions guide](https://developers.openai.com/codex/permissions/)
+for its per-socket policy.
+
 ## Find agents that need attention
 
 With socket automation enabled, run these commands from a shell connected to

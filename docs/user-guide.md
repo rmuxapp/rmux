@@ -1389,6 +1389,13 @@ grant was used. Use **↑↓** to select a member and **X** to revoke that
 grant, or **Delete** to close the whole channel. Both actions require
 confirmation and leave running agents alone.
 
+**No contact yet** lists tasks whose channel grant has seen no valid read,
+post, reply or wait. Check the terminal for a permission prompt or a
+blocked socket before relying on a response. A task may simply be busy.
+Contact can come from a child process and does not prove the agent read
+a particular message or is still listening. rmux leaves provider permissions
+unchanged. If the provider blocks the channel, coordinate manually.
+
 Agents can [read, post and wait for messages](guide/automation.md#team-channels).
 For example, Task 2 can ask Task 3 to check a timeout and wait up to a minute
 for an explicit reply to that question. Task 3 can post other updates

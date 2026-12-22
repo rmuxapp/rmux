@@ -39,7 +39,11 @@ def conversation(request):
                     yield message["role"], block["text"]
 
 
-def events(path, model):
+READ = '"$RMUX_CLI" channel read'
+REPLY = 'printf verified | "$RMUX_CLI" channel reply 1'
+
+
+def events(path, model, command=None):
     usage = dict(input_tokens=120, output_tokens=8)
     if path == "/responses":
         item = dict(id="msg_1", type="message", role="assistant", status="completed",
@@ -56,10 +60,17 @@ def events(path, model):
                        usage=dict(usage, output_tokens=1, cache_read_input_tokens=0,
                                   cache_creation_input_tokens=0))
         yield dict(type="message_start", message=message)
-        yield dict(type="content_block_start", index=0, content_block=dict(type="text", text=""))
-        yield dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text=ANSWER))
+        if command:
+            block = dict(type="tool_use", id="tool_" + ("read" if command == READ else "reply"),
+                         name="Bash", input={})
+            delta = dict(type="input_json_delta", partial_json=json.dumps(dict(command=command)))
+        else:
+            block = dict(type="text", text="")
+            delta = dict(type="text_delta", text=ANSWER)
+        yield dict(type="content_block_start", index=0, content_block=block)
+        yield dict(type="content_block_delta", index=0, delta=delta)
         yield dict(type="content_block_stop", index=0)
-        yield dict(type="message_delta", delta=dict(stop_reason="end_turn", stop_sequence=None),
+        yield dict(type="message_delta", delta=dict(stop_reason="tool_use" if command else "end_turn", stop_sequence=None),
                    usage=dict(output_tokens=8))
         yield dict(type="message_stop")
 
@@ -94,7 +105,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for event in events(path, model):
+        command = None
+        if self.server.team and self.server.literal.is_set():
+            results = [item.get("content") for message in request.get("messages", [])
+                       if isinstance(message.get("content"), list)
+                       for item in message["content"] if item.get("type") == "tool_result"]
+            if not results and not self.server.step:
+                command = READ
+                self.server.step = 1
+            elif results:
+                result = str(results[-1])
+                if (self.server.step == 1 and "Verify the offline check." in result
+                        and '"waiting_task":1' in result):
+                    command = REPLY
+                    self.server.step = 2
+                elif (self.server.step == 2 and '"sequence":2' in result
+                      and '"reply_to":1' in result):
+                    self.server.step = 3
+        for event in events(path, model, command):
             self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
 
 
@@ -113,7 +141,7 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                           ["sandbox-exec", "-p", profile, str(CLIENT), provider, *args], env)
             finally:
                 os._exit(127)
-        server.prompt = PROMPTS[provider]
+        server.prompt = server.team_prompt if server.team else PROMPTS[provider]
         server.rejected = threading.Event()
         server.literal = threading.Event()
         server.continued = threading.Event()
@@ -171,7 +199,7 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                         continue
                     if session and (captured != session or not server.continued.is_set()):
                         continue
-                    if metered and b"idle working done" in b" ".join(states):
+                    if metered and re.search(rb"idle (?:working )+done", b" ".join(states)):
                         return captured
             raise RuntimeError(f"{provider} reject={reject} resume={bool(session)} states={states} "
                                f"literal={server.literal.is_set()} continued={server.continued.is_set()} "
@@ -190,7 +218,7 @@ def run(provider, root, server, env, profile, args, session=None, *, reject=Fals
                 Path(env[name]).unlink()
 
 
-def check(provider):
+def check(provider, team):
     program = Path(shutil.which(provider) or "").resolve()
     if not program.is_file():
         raise SystemExit(f"Missing installed {provider} CLI")
@@ -242,6 +270,47 @@ trust_level="trusted"
 ''')
             args = ["--no-daemon", "--no-alt-screen", "--sandbox", "read-only"]
             flag = "resume"
+        server.team = team
+        if team:
+            channel = Path(os.environ["RMUX_TEAM_SOCKET"])
+            assert channel.parent.parent == Path("/tmp") and channel.name == "team"
+            assert channel.parent.name.startswith("rmux-team-") and channel.is_socket()
+            env.update(RMUX_CLI=str(CLIENT), RMUX_TEAM_SOCKET=str(channel),
+                       RMUX_TEAM_GRANT=os.environ["RMUX_TEAM_GRANT"])
+            if provider == "codex":
+                # macOS cannot nest Codex's sandbox inside the offline PTY profile.
+                # Run only the two fixed commands under the installed sandbox CLI.
+                def sandbox(extra, operation, data=b""):
+                    return subprocess.run(
+                        [program, "sandbox", *extra, "--", CLIENT, "channel", *operation],
+                        cwd=repo, env=env, input=data, capture_output=True, timeout=8)
+
+                restricted = sandbox([], ["read"])
+                if restricted.returncode:
+                    assert b"Team socket access denied. Nothing sent." in restricted.stderr
+                    print("codex sandbox default denied, verified no delivery", flush=True)
+                else:
+                    print("codex sandbox default allowed", flush=True)
+                allow = ["--allow-unix-socket", str(channel)]
+                result = sandbox(allow, ["read"])
+                assert result.returncode == 0
+                read = json.loads(result.stdout)
+                assert read["reply_requests"] == [{"waiting_task": 1, "from": 2, "reply_to": 1}]
+                assert read["messages"][0]["text"] == "Verify the offline check."
+                result = sandbox(allow, ["reply", "1"], b"verified")
+                assert result.returncode == 0 and json.loads(result.stdout)["reply_to"] == 1
+                print("codex sandbox with fixture socket allowed, read and reply passed", flush=True)
+                return
+            server.step = 0
+            profile += (f'(allow network-outbound (remote unix-socket '
+                        f'(literal {json.dumps(str(channel.resolve()))})))')
+            args = ["--strict-mcp-config", "--tools", "Bash", "--allowedTools",
+                    f"Bash({READ})", f"Bash({REPLY})", "--model", "sonnet"]
+            server.team_prompt = "Check the team channel.\n\n" + os.environ["RMUX_TEST_TEAM_PROMPT"]
+            run(provider, root, server, env, profile, [*args, "--", server.team_prompt])
+            assert server.step == 3, (provider, server.step)
+            print(provider, "channel read and directed reply passed", flush=True)
+            return
         context = provider, root, server, env, profile
         sid = run(*context, [*args, "--", PROMPTS[provider]])
         print(provider, "literal prompt, lifecycle, usage and session capture passed", flush=True)
@@ -254,7 +323,9 @@ trust_level="trusted"
 if __name__ == "__main__":
     if sys.platform != "darwin" or not __debug__:
         sys.exit("Requires macOS sandbox-exec and Python assertions")
-    for name in sys.argv[1:] or ["claude", "codex"]:
+    team = sys.argv[1:2] == ["--team"]
+    providers = sys.argv[2:] if team else sys.argv[1:]
+    for name in providers or ["claude", "codex"]:
         if name not in ("codex", "claude"):
             sys.exit("Choose claude or codex")
-        check(name)
+        check(name, team)

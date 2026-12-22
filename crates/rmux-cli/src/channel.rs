@@ -89,18 +89,16 @@ fn operation(args: &[OsString], input: impl std::io::Read) -> Result<serde_json:
 }
 
 #[cfg(unix)]
-fn exchange(
+fn connect(
     socket: &std::path::Path,
     grant: &str,
-    operation: serde_json::Value,
-) -> std::io::Result<serde_json::Value> {
+) -> std::io::Result<std::os::unix::net::UnixStream> {
     use std::{
-        io::{Error, ErrorKind, Read, Write},
+        io::{Error, ErrorKind},
         os::unix::{
             fs::{FileTypeExt, MetadataExt},
             net::UnixStream,
         },
-        time::Duration,
     };
     let denied = || Error::from(ErrorKind::PermissionDenied);
     let parent = socket.parent().ok_or_else(denied)?;
@@ -124,7 +122,19 @@ fn exchange(
     {
         return Err(denied());
     }
-    let mut stream = UnixStream::connect(socket)?;
+    UnixStream::connect(socket)
+}
+
+#[cfg(unix)]
+fn exchange(
+    mut stream: std::os::unix::net::UnixStream,
+    grant: &str,
+    operation: serde_json::Value,
+) -> std::io::Result<serde_json::Value> {
+    use std::{
+        io::{Error, ErrorKind, Read, Write},
+        time::Duration,
+    };
     let seconds = operation
         .pointer("/wait/seconds")
         .and_then(|v| v.as_u64())
@@ -148,7 +158,14 @@ pub fn run(args: &[OsString]) -> Result<i32, String> {
         .ok_or("No local team channel for this process.")?;
     let grant = std::env::var(rmux_protocol::TEAM_GRANT).map_err(|_| "No team access.")?;
     let request = operation(args, std::io::stdin().lock())?;
-    let response = exchange(std::path::Path::new(&socket), &grant, request).map_err(
+    let stream = connect(std::path::Path::new(&socket), &grant).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            "Team socket access denied. Nothing sent. Check provider permissions with the user."
+        } else {
+            "Team channel unavailable or closed. Nothing sent."
+        }
+    })?;
+    let response = exchange(stream, &grant, request).map_err(
         |_| "Channel unavailable or closed. Delivery is unknown. The request was not retried.",
     )?;
     println!("{response}");

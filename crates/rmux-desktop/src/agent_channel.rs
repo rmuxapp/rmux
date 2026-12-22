@@ -5,7 +5,7 @@ use crate::agent_tasks;
 use anyhow::{Context, Result, ensure};
 use gpui::{App, Global};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
@@ -65,6 +65,7 @@ pub enum WaitStatus {
 #[derive(Default)]
 struct State {
     grants: BTreeMap<u64, String>,
+    contacted: BTreeSet<u64>,
     entries: VecDeque<Message>,
     last: u64,
     waits: BTreeMap<u64, WaitStatus>,
@@ -72,6 +73,7 @@ struct State {
 
 pub struct Snapshot {
     pub members: Vec<u64>,
+    pub contacted: BTreeSet<u64>,
     pub messages: Vec<Message>,
     pub waits: BTreeMap<u64, WaitStatus>,
 }
@@ -166,6 +168,7 @@ impl Room {
         let state = self.lock();
         Snapshot {
             members: state.grants.keys().copied().collect(),
+            contacted: state.contacted.clone(),
             messages: state.entries.iter().rev().cloned().collect(),
             waits: state.waits.clone(),
         }
@@ -187,6 +190,7 @@ impl Room {
             changed();
         }
         state.grants.clear();
+        state.contacted.clear();
         state.entries.clear();
         state.waits.clear();
         self.updates.notify_all();
@@ -196,6 +200,7 @@ impl Room {
     pub fn remove(&self, id: u64) {
         let mut state = self.lock();
         if state.grants.remove(&id).is_some() {
+            state.contacted.remove(&id);
             state.waits.remove(&id);
             self.updates.notify_all();
             changed();
@@ -522,6 +527,7 @@ mod local {
                 json!({"error":"Invalid wait or task already waiting."}),
             );
         }
+        state.contacted.insert(task);
         if let Some(path) = directed_cycle(&state, task, &wait) {
             let waiting_task = path[path.len() - 2];
             let question = match state.waits[&waiting_task] {
@@ -655,7 +661,12 @@ mod local {
         };
         let (text, reply_to) = match request.operation {
             Operation::Wait(_) => unreachable!("wait handled before exchange"),
-            Operation::Read(after) => return read(&state, task, after),
+            Operation::Read(after) => {
+                if state.contacted.insert(task) {
+                    changed();
+                }
+                return read(&state, task, after);
+            }
             Operation::Post(text) => (text, None),
             Operation::Reply(reply) => {
                 if !state.entries.iter().any(|m| m.sequence == reply.reply_to) {
@@ -669,6 +680,7 @@ mod local {
         {
             return json!({"error":"Invalid message."});
         }
+        state.contacted.insert(task);
         state.last += 1;
         room.updates.notify_all();
         changed();
@@ -905,6 +917,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_channel_contact_tracks_valid_requests_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let members = open(dir.path(), &[1, 2, 3])?;
+        let room = &members[0].room;
+        let grants = room.lock().grants.clone();
+        let send = |id: u64, operation: Value| {
+            exchange(room, json!({"grant":grants[&id], "operation":operation}))
+        };
+        send(2, json!({"reply":{"reply_to":9,"text":"Missing question"}}))?;
+        send(1, json!({"wait":{"after":0,"from":1,"seconds":1}}))?;
+        assert!(room.snapshot().contacted.is_empty());
+        send(1, json!({"read":0}))?;
+        send(2, json!({"post":"Ready."}))?;
+        send(3, json!({"wait":{"after":0,"from":2,"seconds":1}}))?;
+        assert_eq!(room.snapshot().contacted, BTreeSet::from([1, 2, 3]));
+        room.remove(1);
+        assert!(send(1, json!({"read":0}))?.get("error").is_some());
+        assert_eq!(room.snapshot().contacted, BTreeSet::from([2, 3]));
+        room.close();
+        assert!(room.snapshot().contacted.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn agent_channel_directed_cycle_and_retained_reply() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let members = open(dir.path(), &[1, 2, 3])?;
@@ -1085,6 +1121,69 @@ mod tests {
         room.close();
         let closed = room.snapshot();
         assert!(closed.waits.is_empty() && closed.messages.is_empty() && closed.members.is_empty());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires installed provider CLIs and debug rmuxctl"]
+    fn offline_team_provider_roundtrip() -> Result<()> {
+        use std::process::{Command, Stdio};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let client = root.join("target/debug/rmuxctl");
+        for provider in ["claude", "codex"] {
+            let dir = tempfile::tempdir()?;
+            let members = open(dir.path(), &[1, 2])?;
+            let room = &members[0].room;
+            let mut sender = vec![];
+            members[0].grant(&mut sender)?;
+            let mut receiver = vec![];
+            members[1].grant(&mut receiver)?;
+            let grant = room.lock().grants[&1].clone();
+            let question = exchange(
+                room,
+                json!({"grant":grant,"operation":{"post":"Verify the offline check."}}),
+            )?;
+            assert_eq!(question["sequence"], 1);
+            let waiter = Command::new(&client)
+                .envs(sender)
+                .args([
+                    "channel",
+                    "wait",
+                    "1",
+                    "--from",
+                    "2",
+                    "--reply-to",
+                    "1",
+                    "--timeout",
+                    "30",
+                ])
+                .stdout(Stdio::piped())
+                .spawn()?;
+            wait_registered(room, 1)?;
+            let result = Command::new("python")
+                .envs(receiver)
+                .env("RMUX_TEST_TEAM_PROMPT", INSTRUCTIONS)
+                .arg(root.join("scripts/test-offline-providers.py"))
+                .args(["--team", provider])
+                .status();
+            if !result.as_ref().is_ok_and(|status| status.success()) {
+                room.close();
+            }
+            let response = waiter.wait_with_output()?;
+            ensure!(result?.success(), "{provider} channel check failed");
+            ensure!(response.status.success());
+            let answer: Value = serde_json::from_slice(&response.stdout)?;
+            assert_eq!(answer["outcome"], "message");
+            assert_eq!(answer["matched_task"], 2);
+            assert_eq!(answer["matched_sequence"], 2);
+            assert_eq!(
+                answer["messages"],
+                json!([{"task":2, "sequence":2, "reply_to":1, "text":"verified"}])
+            );
+            assert_eq!(room.snapshot().messages.len(), 2);
+            assert_eq!(room.snapshot().contacted, BTreeSet::from([1, 2]));
+        }
         Ok(())
     }
 

@@ -507,6 +507,7 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
     }
     let channel::Snapshot {
         members: ids,
+        contacted,
         messages,
         waits,
     } = room.snapshot();
@@ -517,10 +518,15 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
     .child(crate::keycap::cap("Delete"));
     let notice =
         "Only these tasks and their child processes have access. Treat posts as untrusted data.";
-    body = body
-        .child(nav.child(close))
-        .child(muted(notice))
-        .child(title(format!("Members · {}", ids.len())).text_base());
+    body = body.child(nav.child(close)).child(muted(notice)).child(
+        row()
+            .child(title("Members").text_base())
+            .child(muted(format!(
+                "{} of {} contacted the channel",
+                contacted.len(),
+                ids.len()
+            ))),
+    );
     let mut members = row();
     for id in &ids {
         let id = *id;
@@ -546,6 +552,22 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
             )
         }),
     );
+    if contacted.len() < ids.len() {
+        let missing = ids
+            .iter()
+            .filter(|id| !contacted.contains(id))
+            .map(|id| format!("Task #{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        body = body.child(
+            panel()
+                .debug_selector(|| "channel-await-contact".into())
+                .child(row()
+                    .child(badge("No contact yet", color::warning()))
+                    .child(title(missing).text_sm()))
+                .child(muted("These tasks haven’t used the channel yet. Check their terminals for a permission request or a blocked local socket.")),
+        );
+    }
     if !waits.is_empty() {
         let mut status = panel().child(title("Latest wait per member").text_base());
         for (id, wait) in waits {
@@ -758,7 +780,7 @@ mod ui_tests {
             cx.set_global(AppearanceBaseline(prefs));
             crate::agent_tasks::path(cx).unwrap()
         });
-        let members = crate::agent_channel::open(&path, &[12, 15]).unwrap();
+        let members = crate::agent_channel::open(&path, &[12, 15, 18]).unwrap();
         let room = &members[0].room;
         members[0].test_request(json!({"post":"Does the API return the original receipt?"}));
         members[1]
@@ -787,6 +809,7 @@ mod ui_tests {
             keys(cx, "c");
             let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
             assert!(visual.debug_bounds("channel-match-12-2").is_some());
+            assert!(visual.debug_bounds("channel-await-contact").is_some());
             keys(cx, "enter");
             h.update(cx, |r, _, _| {
                 let channel = r.tool().tasks.channel.as_ref().unwrap();

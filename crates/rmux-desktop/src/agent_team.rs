@@ -534,7 +534,7 @@ pub(super) fn review(team: &Team, cx: &Cx) -> Div {
         .child(crate::keycap::cap("C"));
         let info=panel().child(row().child(toggle))
             .child(muted("Optional · Shared by these agents and their child processes. Last 64 messages kept in memory. Revoke access from Tasks."))
-            .when(team.messaging,|d|d.child(title("Added to every prompt").text_base()).child(muted(channel::INSTRUCTIONS)));
+            .when(team.messaging,|d|d.child(muted("Provider permissions can block local sockets. Check Team channel after launch to see which tasks reached it.")).child(title("Added to every prompt").text_base()).child(muted(channel::INSTRUCTIONS)));
         body = body.child(info);
     }
     for member in &team.review {

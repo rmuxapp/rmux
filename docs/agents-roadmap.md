@@ -1931,3 +1931,35 @@ GPUI exercised Enter on the affected task and checked the reply shortcut
 before and after an answer. Offscreen renders covered 1120 × 800 dark
 and 740 × 850 light. These tests did not exercise live model decisions
 about whether to read or answer a request.
+
+### Phase 2 · Channel contact and installed providers
+
+Team channel counts the current members whose grant has made a valid
+read, post, reply or wait. A grant can be used by a child process.
+The count proves contact only. It cannot prove message comprehension
+or ongoing connectivity. Revocation and closure clear the corresponding
+contact records. The CLI now distinguishes failure to connect from an
+unconfirmed delivery after connecting.
+
+Run the optional macOS test with installed CLIs and disposable profiles.
+
+```sh
+mise exec -- cargo build --locked -p rmux-cli
+mise exec -- cargo test --locked -p rmux-desktop --features ui-tests,gpui/runtime_shaders \
+  offline_team_provider_roundtrip -- --ignored --nocapture
+```
+
+Claude Code 2.1.263 ran in a PTY with local model responses requesting
+two fixed Bash commands. It read the waiting task's question and replied
+through the room socket. A separate rmuxctl process matched the sender,
+post and text. Codex CLI 0.179.0 could not nest its command sandbox inside
+the offline PTY sandbox on this Mac. The separate codex sandbox command
+denied the default connection and passed both operations with only the
+fixture socket explicitly allowed. This does not establish that the
+interactive Codex provider can use the channel under its normal policy.
+No production provider permission changes were made.
+
+20 focused tests and the macOS development build passed. The original
+offline tests for session capture, usage, resume and failure reporting
+also passed for both providers. Offscreen GPUI renders covered 1120 × 800
+dark and 740 × 850 light. Live model behavior remains unverified.
