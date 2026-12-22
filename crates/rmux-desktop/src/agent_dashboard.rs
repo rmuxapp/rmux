@@ -7,6 +7,13 @@ use super::*;
 use crate::chrome_style as color;
 use rmux_terminal::program_status::State;
 
+fn test_summary(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("test result: ")
+        || line.starts_with("Tests: ")
+        || line.starts_with("Test Suites: ")
+}
+
 pub(super) fn needs_attention(state: State) -> bool {
     matches!(state, State::Blocked | State::Error)
 }
@@ -287,12 +294,7 @@ impl WorkspaceWindow {
                 }
                 // Highlight an actual test summary from the visible terminal, never infer a result from progress.
                 if card.message.is_empty()
-                    && let Some(summary) = card.lines.iter().rev().find(|s| {
-                        let line = s.trim_start();
-                        line.starts_with("test result: ")
-                            || line.starts_with("Tests: ")
-                            || line.starts_with("Test Suites: ")
-                    })
+                    && let Some(summary) = card.lines.iter().rev().find(|s| test_summary(s))
                 {
                     card.message = summary.clone();
                 }

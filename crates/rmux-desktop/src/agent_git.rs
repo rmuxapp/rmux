@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeSet,
-    io::{Read, Seek},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -21,6 +21,10 @@ pub(super) struct Tree {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    git_with_input(dir, args, Stdio::null())
+}
+
+fn git_with_input(dir: &Path, args: &[&str], input: Stdio) -> Result<String> {
     let mut file = tempfile::tempfile()?;
     let mut command = Command::new("git");
     command
@@ -35,7 +39,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(file.try_clone()?)
         .stderr(Stdio::null());
     for key in [
@@ -173,6 +177,17 @@ pub(super) fn stats(path: &Path) -> Result<Changes> {
     Ok(changes(path, "HEAD")?.1)
 }
 
+// Git typically reports physical paths, even when the user opened a
+// symlink. Resolve these off the UI thread, and never silently select main.
+pub(super) fn selected_worktree(dir: &Path, trees: &[Tree]) -> Result<usize> {
+    let root = git(dir, &["rev-parse", "--show-toplevel"])?;
+    let root = Path::new(root.trim_end_matches(['\r', '\n'])).canonicalize()?;
+    trees
+        .iter()
+        .position(|tree| tree.path == root || tree.path.canonicalize().as_ref().ok() == Some(&root))
+        .context("The selected worktree is no longer available. Refresh the repository.")
+}
+
 pub(super) fn inspect(dir: &Path) -> Result<Vec<Tree>> {
     ensure!(dir.is_absolute(), "Use an absolute repository path");
     let output = git(dir, &["worktree", "list", "--porcelain", "-z"])?;
@@ -236,50 +251,186 @@ pub(super) fn inspect(dir: &Path) -> Result<Vec<Tree>> {
     }
     Ok(trees)
 }
-pub(super) fn patch(path: &Path, main: &Path) -> Result<String> {
-    let head = git(main, &["rev-parse", "--verify", "HEAD"])?;
-    let base = git(path, &["merge-base", "HEAD", head.trim()])?;
-    let patch = git(
-        path,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ReviewScope {
+    #[default]
+    Branch,
+    Staged,
+    Unstaged,
+}
+
+pub(super) struct Review {
+    pub scope: ReviewScope,
+    pub paths: Vec<String>,
+    pub selected: Option<usize>,
+    pub diff: Result<String>,
+    pub head: String,
+}
+
+impl Review {
+    pub fn file(&self) -> Option<&str> {
+        self.selected.map(|i| self.paths[i].as_str())
+    }
+}
+
+pub(super) fn review(
+    path: &Path,
+    main: &Path,
+    scope: ReviewScope,
+    file: Option<&str>,
+) -> Result<Review> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "-c",
+        "diff.submodule=short",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+    ];
+    let head = git(path, &["rev-parse", "--verify", "HEAD"])?;
+    let base;
+    match scope {
+        ReviewScope::Branch => {
+            let head = git(main, &["rev-parse", "--verify", "HEAD"])?;
+            base = git(path, &["merge-base", "HEAD", head.trim()])?;
+            args.push(base.trim());
+        }
+        ReviewScope::Staged => args.push("--cached"),
+        ReviewScope::Unstaged => {}
+    }
+    // A staged edit can be cancelled by an unstaged edit in the working
+    // copy. Query each scope independently, including when Branch is empty.
+    let mut names = args.clone();
+    names.extend(["--name-only", "-z", "--"]);
+    let paths: Vec<_> = git(path, &names)?
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect();
+    let selected = file
+        .map(|name| {
+            paths
+                .iter()
+                .position(|p| p == name)
+                .context("This path has changed. Refresh the review.")
+        })
+        .transpose()?;
+    args.extend(["--src-prefix=a/", "--dst-prefix=b/", "--full-index", "--"]);
+
+    if let Some(name) = file {
+        args.push(name);
+    }
+    // Keep the path list available even if the combined diff exceeds the
+    // output limit or one file contains non-UTF-8 data.
+    let diff = git(path, &args);
+    Ok(Review {
+        scope,
+        paths,
+        selected,
+        diff,
+        head,
+    })
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct IndexChange {
+    scope: ReviewScope,
+    head: String,
+    name: String,
+    patch: String,
+}
+
+impl Review {
+    pub fn action(&self) -> Option<&'static str> {
+        let diff = self.diff.as_deref().ok()?;
+        self.file()?;
+        if !diff.starts_with("diff --git ")
+            || diff.contains("\nBinary files ")
+            || diff.contains("\ndiff --git ")
+            || diff.lines().any(|l| l.chars().nth(2048).is_some())
+        {
+            return None;
+        }
+        match self.scope {
+            ReviewScope::Staged => Some("Unstage"),
+            ReviewScope::Unstaged => Some("Stage"),
+            ReviewScope::Branch => None,
+        }
+    }
+
+    pub fn index_change(&self) -> Option<IndexChange> {
+        self.action()?;
+        Some(IndexChange {
+            scope: self.scope,
+            head: self.head.clone(),
+            name: self.file()?.to_owned(),
+            patch: self.diff.as_ref().ok()?.clone(),
+        })
+    }
+}
+
+impl IndexChange {
+    pub fn apply(&self, dir: &Path, branch: &str) -> Result<()> {
+        let current = review(dir, dir, self.scope, Some(&self.name))?;
+        ensure!(
+            current.index_change().as_ref() == Some(self)
+                && git(dir, &["symbolic-ref", "--quiet", "HEAD"])?.trim_end()
+                    == format!("refs/heads/{branch}"),
+            "The branch or changes moved. Refresh and review the file again."
+        );
+        // Apply only the confirmed bytes to the index. Never add the live
+        // working file, which may have changed since the preview.
+        let mut input = tempfile::tempfile()?;
+        input.write_all(self.patch.as_bytes())?;
+        input.rewind()?;
+        let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+        if self.scope == ReviewScope::Staged {
+            args.push("--reverse");
+        }
+        git_with_input(dir, &args, input.into())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn review_patch(
+    path: &Path,
+    main: &Path,
+    scope: ReviewScope,
+    file: Option<&str>,
+) -> Result<String> {
+    review(path, main, scope, file)?.diff
+}
+#[cfg(test)]
+pub(super) fn fixture() -> Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path().canonicalize()?.join("store front");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    std::fs::write(repo.join("shared file"), "base\n")?;
+    git(&repo, &["add", "."])?;
+    git(
+        &repo,
         &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            base.trim(),
-            "--",
+            "-c",
+            "user.email=example@example.org",
+            "-c",
+            "user.name=Example",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "Base",
         ],
     )?;
-    Ok(if patch.is_empty() {
-        "No tracked changes.".into()
-    } else {
-        patch
-    })
+    Ok((dir, repo))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn agent_git_isolation_overlaps_and_patch() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let repo = dir.path().canonicalize()?.join("store front");
-        std::fs::create_dir(&repo)?;
-        git(&repo, &["init", "-b", "main"])?;
-        std::fs::write(repo.join("shared file"), "base\n")?;
-        git(&repo, &["add", "."])?;
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.email=example@example.org",
-                "-c",
-                "user.name=Example",
-                "commit",
-                "--no-gpg-sign",
-                "-m",
-                "Base",
-            ],
-        )?;
+        let (_dir, repo) = super::fixture()?;
         let a = create(&repo, "main", "feat/one")?;
         let b = create(&repo, "HEAD", "feat/two")?;
         ensure!(create(&repo, "main", "feat/one").is_err());
@@ -291,6 +442,17 @@ mod tests {
         std::fs::write(a.join("new"), "new")?;
         let trees = inspect(&a)?;
         assert_eq!(trees.len(), 3);
+        #[cfg(unix)]
+        {
+            let alias = _dir.path().join("checkout alias");
+            std::os::unix::fs::symlink(&b, &alias)?;
+            std::fs::create_dir(b.join("nested"))?;
+            let index = selected_worktree(&alias.join("nested"), &trees)?;
+            assert_eq!(trees[index].branch, "feat/two");
+            std::fs::remove_file(&alias)?;
+            assert!(selected_worktree(&alias, &trees).is_err());
+            assert!(review(&alias, &repo, ReviewScope::Branch, None).is_err());
+        }
         let first = trees.iter().find(|t| t.path == a).unwrap();
         let second = trees.iter().find(|t| t.path == b).unwrap();
         assert_eq!(first.files.intersection(&second.files).count(), 1);
@@ -302,7 +464,73 @@ mod tests {
                 removed: 1
             })
         );
-        assert!(patch(&a, &repo)?.contains("+from first"));
+        assert!(review_patch(&a, &repo, ReviewScope::Branch, None)?.contains("+from first"));
+        let file = Some("shared file");
+        assert!(review_patch(&b, &repo, ReviewScope::Staged, file)?.contains("+from second"));
+        assert!(
+            review(&b, &repo, ReviewScope::Unstaged, None)?
+                .paths
+                .is_empty()
+        );
+        std::fs::write(b.join("shared file"), "later edit\n")?;
+        let local = review_patch(&b, &repo, ReviewScope::Unstaged, file)?;
+        assert!(local.contains("-from second") && local.contains("+later edit"));
+        assert!(!review_patch(&b, &repo, ReviewScope::Staged, file)?.contains("later edit"));
+        assert!(review_patch(&b, &repo, ReviewScope::Branch, Some("../outside")).is_err());
+        assert!(review_patch(&b, &repo, ReviewScope::Branch, Some("*")).is_err());
+        std::fs::write(b.join("shared file"), "base\n")?;
+        assert!(
+            review(&b, &repo, ReviewScope::Branch, None)?
+                .paths
+                .is_empty()
+        );
+        for scope in [ReviewScope::Staged, ReviewScope::Unstaged] {
+            assert_eq!(review(&b, &repo, scope, None)?.paths, ["shared file"]);
+        }
+        let stage = review(&b, &repo, ReviewScope::Unstaged, file)?
+            .index_change()
+            .unwrap();
+        std::fs::write(b.join("shared file"), "concurrent edit\n")?;
+        assert!(stage.apply(&b, "feat/two").is_err());
+        std::fs::write(b.join("shared file"), "base\n")?;
+        assert!(stage.apply(&b, "wrong").is_err());
+        stage.apply(&b, "feat/two")?;
+        assert!(
+            review(&b, &repo, ReviewScope::Staged, None)?
+                .paths
+                .is_empty()
+        );
+        std::fs::write(b.join("shared file"), "from second\n")?;
+        review(&b, &repo, ReviewScope::Unstaged, file)?
+            .index_change()
+            .unwrap()
+            .apply(&b, "feat/two")?;
+        std::fs::write(b.join("shared file"), "keep this edit\n")?;
+        review(&b, &repo, ReviewScope::Staged, file)?
+            .index_change()
+            .unwrap()
+            .apply(&b, "feat/two")?;
+        assert_eq!(
+            std::fs::read_to_string(b.join("shared file"))?,
+            "keep this edit\n"
+        );
+        assert!(
+            review(&b, &repo, ReviewScope::Staged, None)?
+                .paths
+                .is_empty()
+        );
+        std::fs::write(b.join("shared file"), "from second\n")?;
+        git(&b, &["add", "shared file"])?;
+        std::fs::write(b.join("image.bin"), [0, 1, 2])?;
+        git(&b, &["add", "image.bin"])?;
+        let binary = review_patch(&b, &repo, ReviewScope::Staged, Some("image.bin"))?;
+        assert!(binary.contains("Binary files") && !binary.contains("shared file"));
+        std::fs::write(b.join("large"), "a".repeat(4_200_000))?;
+        git(&b, &["add", "large"])?;
+        let large = review(&b, &repo, ReviewScope::Staged, None)?;
+        assert!(large.diff.is_err());
+        assert!(large.paths.iter().any(|p| p == "large"));
+        assert!(review_patch(&b, &repo, ReviewScope::Staged, file)?.contains("+from second"));
         assert!(trees[0].clean);
         assert!(!first.clean);
         Ok(())

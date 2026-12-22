@@ -1,4 +1,6 @@
-//! Secondary views owned by Agents. Only Launch and Create write outside rmux.
+//! Secondary views owned by Agents. Review writes the Git index only after explicit confirmation.
+#[path = "agent_review.rs"]
+mod review;
 use super::*;
 use anyhow::{Context as _, ensure};
 use std::{
@@ -30,9 +32,10 @@ pub(super) struct Tools {
     busy: bool,
     message: String,
     tree_source: Option<PathBuf>,
+    tree_aliases: HashMap<PathBuf, PathBuf>,
     trees: Vec<git::Tree>,
     index: usize,
-    patch: Option<String>,
+    patch: Option<review::Review>,
     clean_only: bool,
     request: Option<(EntityId, u64)>,
     changed: bool,
@@ -514,12 +517,21 @@ impl Root {
         if m.alt || m.platform || m.control {
             return;
         }
+        if t.busy {
+            return;
+        }
         let key = k.key.as_str();
         if key == "escape" {
             if t.patch.is_some() {
+                t._scan = None;
+                t.message.clear();
                 t.patch = None;
             } else {
                 self.back_to_cards(w, cx);
+            }
+        } else if t.patch.is_some() {
+            if !self.review_key(key, w, cx) {
+                return;
             }
         } else if key == "tab" && !t.fields.is_empty() {
             let ids: Vec<usize> = match t.page {
@@ -536,6 +548,25 @@ impl Root {
             t.fields[ids[i]].read(cx).focus.focus(w);
         } else if !t.active() {
             self.show_agent_tools(key, None, w, cx);
+        } else if t.page == Page::Trees && b.focus.is_focused(w) && !t.trees.is_empty() {
+            match key {
+                "up" | "down" => {
+                    let count = t.trees.len();
+                    let offset = if key == "up" { count - 1 } else { 1 };
+                    let mut i = t.index.min(count - 1);
+                    for _ in 0..count {
+                        i = (i + offset) % count;
+                        if t.tree_visible(i, &t.trees[i]) {
+                            t.index = i;
+                            t._scan = None;
+                            t.message.clear();
+                            break;
+                        }
+                    }
+                }
+                "enter" => self.inspect_patch(git::ReviewScope::Branch, None, cx),
+                _ => return,
+            }
         } else if t.inbox() {
             let ids: Vec<_> = b
                 .cards
@@ -643,27 +674,29 @@ impl Root {
         t.index = 0;
         t.clean_only = false;
         t.patch = None;
-        let dir = path.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { git::inspect(&dir) });
+        t.tree_aliases.clear();
+        let job = cx.background_executor().spawn(async move {
+            let trees = git::inspect(&path)?;
+            let index = git::selected_worktree(&path, &trees)?;
+            let mut aliases = HashMap::new();
+            aliases.insert(path, trees[index].path.clone());
+            Ok::<_, anyhow::Error>((trees, index, aliases))
+        });
         t._scan = Some(cx.spawn(async move |r, cx| {
             let result = job.await;
             let _ = r.update(cx, |r, cx| {
                 let Some(b) = &mut r.dashboard else { return };
                 let t = &mut b.tools;
                 match result {
-                    Ok(trees) => {
+                    Ok((trees, index, aliases)) => {
                         t.message.clear();
-                        t.index = trees
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, tree)| path.starts_with(&tree.path))
-                            .max_by_key(|(_, tree)| tree.path.as_os_str().len())
-                            .map_or(0, |(i, _)| i);
+                        t.index = index;
+                        t.tree_aliases = aliases;
                         for c in &b.cards {
                             if let Some(dir) = &c.directory
-                                && let Some(tree) = trees.iter().find(|tree| &tree.path == dir)
+                                && let Some(tree) = trees.iter().find(|tree| {
+                                    &tree.path == t.tree_aliases.get(dir).unwrap_or(dir)
+                                })
                             {
                                 if let Some(counts) = tree.changes {
                                     t.stats.insert(dir.clone(), counts);
@@ -681,7 +714,7 @@ impl Root {
         }));
         cx.notify();
     }
-    fn inspect_patch(&mut self, cx: &mut Cx) {
+    fn inspect_patch(&mut self, scope: git::ReviewScope, file: Option<String>, cx: &mut Cx) {
         let t = self.tool();
         let Some(tree) = t.trees.get(t.index) else {
             return;
@@ -692,7 +725,7 @@ impl Root {
         let dir = path.clone();
         let job = cx
             .background_executor()
-            .spawn(async move { git::patch(&dir, &main) });
+            .spawn(async move { git::review(&dir, &main, scope, file.as_deref()) });
         t._scan = Some(cx.spawn(async move |r, cx| {
             let result = job.await;
             let _ = r.update(cx, |r, cx| {
@@ -704,7 +737,7 @@ impl Root {
                 match result {
                     Ok(patch) => {
                         t.message.clear();
-                        t.patch = Some(patch);
+                        t.patch = Some(review::Review::new(patch));
                     }
                     Err(e) => t.message = e.to_string(),
                 }
@@ -971,6 +1004,7 @@ impl Root {
             f32::from(w.viewport_size().width) - if self.sidebar { self.sidebar_width } else { 0. };
         let heading = match t.page {
             Page::Inbox => "Inbox",
+            Page::Trees if t.patch.is_some() => "Review",
             Page::Trees => "Worktrees",
             Page::Launch => "New agent",
             _ => "New worktree",
@@ -989,7 +1023,10 @@ impl Root {
         } else {
             content = content.child(match t.page {
                 Page::Inbox => inbox_view(b, width, cx),
-                Page::Trees => tree_view(t, width, cx),
+                Page::Trees => match &t.patch {
+                    Some(patch) => review::view(patch, &t.trees[t.index], b, width, cx),
+                    None => tree_view(t, width, cx),
+                },
                 _ => launch_view(t, cx),
             });
         }
@@ -1049,6 +1086,15 @@ impl Root {
                             ))
                             .child(title(heading)),
                     )
+                    .when(t.patch.is_some() && !t.busy, |d| {
+                        d.child(
+                            button("review-refresh", "Refresh", false, cx, |r, w, cx| {
+                                r.review_key("r", w, cx);
+                            })
+                            .child(crate::keycap::cap("R"))
+                            .ml_auto(),
+                        )
+                    })
                     .when(t.inbox(), |d| {
                         d.child(
                             button(
@@ -1094,6 +1140,20 @@ impl Root {
                             ("Tab", "Filter"),
                             ("S", "Snooze / restore"),
                             ("Enter", "Open"),
+                            ("Esc", "Back"),
+                        ]
+                    } else if t.patch.is_some() {
+                        &[
+                            ("↑↓", "File"),
+                            ("←→", "Diff page"),
+                            ("R", "Refresh"),
+                            ("Esc", "Worktrees"),
+                        ]
+                    } else if t.page == Page::Trees {
+                        &[
+                            ("↑↓", "Worktree"),
+                            ("Enter", "Review"),
+                            ("Tab", "Folder"),
                             ("Esc", "Back"),
                         ]
                     } else {
@@ -1512,35 +1572,6 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
     if t.trees.is_empty() {
         return view;
     }
-    if let Some(patch) = &t.patch {
-        view = view.child(
-            row()
-                .child(button(
-                    "patch-back",
-                    "‹ Worktrees",
-                    false,
-                    cx,
-                    |r, _, _| r.tool().patch = None,
-                ))
-                .child(title(t.trees[t.index].branch.clone()))
-                .child(muted("Tracked changes · first 500 lines")),
-        );
-        let mut log = panel().font_family(FONT_FAMILY).text_xs().gap_0();
-        for line in patch.lines().take(500) {
-            let tint = match line.chars().next() {
-                Some('+') => color::success(),
-                Some('-') => color::danger(),
-                Some('@') => color::accent(),
-                _ => color::foreground(),
-            };
-            log = log.child(
-                div()
-                    .text_color(tint)
-                    .child(line.chars().take(512).collect::<String>()),
-            );
-        }
-        return view.child(log);
-    }
     let mut filters = row().border_b_1().border_color(color::border());
     for (i, label) in ["All worktrees", "Clean & merged"].into_iter().enumerate() {
         filters = filters.child(tab(
@@ -1724,7 +1755,10 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
                     "Compare changes",
                     true,
                     cx,
-                    |r, _, cx| r.inspect_patch(cx),
+                    |r, w, cx| {
+                        r.dashboard.as_ref().unwrap().focus.focus(w);
+                        r.inspect_patch(git::ReviewScope::Branch, None, cx)
+                    },
                 ))),
         );
     }

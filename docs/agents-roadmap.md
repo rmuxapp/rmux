@@ -1,0 +1,55 @@
+# Agents release readiness
+
+This tracks work after v0.1.35. An item is ready once its user flow, failure and recovery paths, keyboard navigation, privacy controls and documentation have been checked. Record evidence as work lands. Keep unfinished features out of releases.
+
+## Lifecycle and review
+
+- [ ] Review Center. Navigate files and highlighted diffs, verify which tests ran, inspect staged and unstaged changes and explicitly choose Git actions. Handle binary files, large patches, concurrent edits and missing repositories.
+- [ ] Searchable local history. Find a session after its terminal closes or rmux restarts. Respect privacy, retention and deletion settings.
+- [ ] Resume and hibernate. Verify provider session identity and working directory before resuming. Never stop a session without confirmation and a supported recovery path.
+- [ ] Collapsible activity feed. Preserve event order and navigation across windows. Bound memory and suppress sensitive previews.
+
+## Parallel work
+
+- [ ] Task board with persisted transitions, cancellation and retries.
+- [ ] Parallel teams with isolated worktrees and recovery from partial launches.
+- [ ] Explicit messaging channels with revocation and attribution.
+- [ ] Dependency scheduling with cycle checks, failure handling and duplicate launch prevention.
+- [ ] Reusable workflow templates with review before execution.
+
+## Visibility and context
+
+- [ ] Provider usage and cost with source, units and unavailable states.
+- [ ] Context window and session health indicators with freshness.
+- [ ] Configurable stalled session alerts with snooze and deduplication.
+- [ ] Project-scoped memory with visible sharing controls and deletion.
+- [ ] GitHub issues, pull requests and CI with repository identity and permission checks.
+
+## Remote supervision
+
+- [ ] Opt-in device pairing, access controls and revocation for multiple machines.
+- [ ] Mobile dashboard with explicit host and connection status.
+- [ ] Privacy-aware push notifications.
+- [ ] Secure terminal access with reconnect and input ownership checks.
+- [ ] Remote launch and resume with target confirmation and duplicate request protection.
+
+## Validation
+
+Use the mise tasks for focused coverage. Check real desktop layouts at narrow and wide widths and exercise keyboard-only operation. Test local functionality offline. Validate remote boundaries, disconnects and revocation before enabling remote features. Native Windows runtime validation remains deferred. Publication is a separate decision.
+
+### Current evidence
+
+- Review is available through Agents → Worktrees → Compare changes. The local
+  implementation includes directory-grouped paths, paged diffs, lexical
+  highlights, visible terminal test summaries and confirmed index actions.
+- `mise run test-agent-ui` passed 45 checks. The temporary Git fixture covers
+  edits that cancel across scopes, stale work, the wrong branch, preserving
+  unstaged content, a binary file and a combined patch over 4 MiB. A virtual
+  GPUI window exercises keyboard navigation, cancellation and confirmed staging.
+- Native 780×700 and 1120×700 renders exposed incorrect selection via
+  symlinked worktree paths. The fix resolves Git roots off the UI thread.
+  Both layouts now show the selected file beside its diff. The Git test
+  covers a nested directory under a symlink and a disappearing repository.
+- Review labels terminal test output by agent, workspace and pane. Revision
+  attribution still needs a recorded test run. Long filenames and accessibility
+  need further visual checks.

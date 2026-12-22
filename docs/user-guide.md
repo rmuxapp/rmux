@@ -365,11 +365,34 @@ after changing branches or files. **New worktree** creates a branch and
 opens a shell workspace without starting a provider. The first worktree
 is the comparison base. Each row includes tracked changes since the
 common ancestor and untracked file names. Line totals and **Compare
-changes** cover tracked files only. The preview shows up to 500 lines.
+changes** cover tracked files only.
 The bars show how many of each branch’s changed files also changed on the
 other branch. Shared paths flag possible overlapping edits, even when Git can merge
 them cleanly. **Clean & merged** lists unlocked secondary worktrees with
 no local edits or unique commits. Review and remove them yourself in Git.
+
+### Review changes
+
+In Worktrees, select a worktree with the arrow keys and press **Enter**
+or click **Compare changes**. Choose **1** for Branch (working copy
+against the common ancestor), **2** for Staged (index against HEAD) or
+**3** for Unstaged (working copy against the index). Each view has its own
+file list. A staged edit can be reversed in your working copy and still
+appear in Staged.
+
+Use **↑↓** to select a file, **←→** to page through the diff and **R** to
+refresh. Press **Esc** to return to Worktrees. If a combined diff exceeds
+4 MiB, choose an individual file. Binary files have no text preview.
+Lines longer than 2,048 characters are clipped. Where available, test
+summaries come from visible agent terminal output in the same directory.
+They can predate the current changes. Privacy mode hides these summaries.
+
+Select a tracked text file in Staged or Unstaged and press **S** to
+request **Unstage** or **Stage**. Confirm the folder, branch and file in
+the dialog. The action applies the entire reviewed patch to the Git index
+and preserves your working copy. Refresh if the file or branch changed.
+For locked or detached worktrees, binary files, clipped lines and
+untracked files, use Git directly.
 
 ### Triage requests
 
