@@ -1,6 +1,6 @@
 //! Web Push without payloads. Only the browser's push service receives an
 //! empty POST. Device credentials and agent reports never leave the dashboard.
-use super::{Report, Shared};
+use super::{DeviceTime, Report, Shared, device_time};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use http_body_util::Empty;
@@ -11,7 +11,7 @@ use ring::{
 };
 use std::{
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) struct Alerts {
@@ -19,7 +19,7 @@ pub(super) struct Alerts {
     public: String,
     endpoint: Option<Arc<Uri>>,
     due: bool,
-    last: Option<Instant>,
+    last: Option<DeviceTime>,
     failed: bool,
 }
 
@@ -141,9 +141,9 @@ impl Delivery {
                 .as_ref()
                 .is_some_and(|uri| Arc::ptr_eq(uri, &self.uri))
     }
-    fn current(&self, s: &super::State, now: Instant) -> bool {
+    fn current(&self, s: &super::State, now: DeviceTime) -> bool {
         s.until > now
-            && now.duration_since(s.updated) <= Duration::from_secs(6)
+            && now.saturating_sub(s.updated) <= Duration::from_secs(6)
             && s.devices
                 .iter()
                 .any(|d| d.expires > now && d.alerts.as_ref().is_some_and(|a| self.belongs_to(a)))
@@ -158,7 +158,7 @@ impl Delivery {
         let client =
             hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
                 .build(https);
-        ensure!(self.current(&state.lock().unwrap(), Instant::now()));
+        ensure!(self.current(&state.lock().unwrap(), device_time()));
         let response = client.request(self.request()?).await?;
         ensure!(response.status().is_success());
         Ok(())
@@ -171,15 +171,15 @@ pub(super) fn schedule(s: &mut super::State, new: &[Report]) {
         }
     }
 }
-fn next(s: &mut super::State, now: Instant) -> Option<Delivery> {
+fn next(s: &mut super::State, now: DeviceTime) -> Option<Delivery> {
     s.prune(now);
-    if now.duration_since(s.updated) > Duration::from_secs(6) {
+    if now.saturating_sub(s.updated) > Duration::from_secs(6) {
         return None;
     }
     for a in s.devices.iter_mut().filter_map(|d| d.alerts.as_mut()) {
         if !a.due
             || a.last
-                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(30))
+                .is_some_and(|t| now.saturating_sub(t) < Duration::from_secs(30))
         {
             continue;
         }
@@ -198,7 +198,7 @@ fn next(s: &mut super::State, now: Instant) -> Option<Delivery> {
 pub(super) async fn worker(state: Shared) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let delivery = next(&mut state.lock().unwrap(), Instant::now());
+        let delivery = next(&mut state.lock().unwrap(), device_time());
         if let Some(job) = delivery {
             let sent = matches!(
                 tokio::time::timeout(Duration::from_secs(6), job.send(&state)).await,
@@ -255,7 +255,7 @@ mod tests {
     }
     #[test]
     fn agent_remote_alert_consent_dedup_and_revocation() {
-        let now = Instant::now();
+        let now = device_time();
         let mut s = State::fresh(now).unwrap();
         s.tail = Some(Tail {
             authority: "demo.example.ts.net:4593".into(),

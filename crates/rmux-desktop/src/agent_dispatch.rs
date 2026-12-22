@@ -15,7 +15,10 @@ impl Target {
             Self::Resume(file, entry) => {
                 crate::agent_resume::enabled(cx)
                     && crate::agent_history::active_path(cx).as_ref() == Some(file)
-                    && entry.resume.as_ref().is_some_and(|t| t.pinned() && !t.live())
+                    && entry
+                        .resume
+                        .as_ref()
+                        .is_some_and(|t| t.pinned() && !t.live())
             }
         }
     }
@@ -87,7 +90,7 @@ pub(crate) struct Offer {
     pub id: String,
     pub target: Target,
     pub pending: bool,
-    until: Instant,
+    until: DeviceTime,
 }
 #[derive(Default)]
 pub(super) enum Dispatch {
@@ -98,7 +101,7 @@ pub(super) enum Dispatch {
     Finished(&'static str),
 }
 impl Dispatch {
-    pub(super) fn status(&self, now: Instant) -> serde_json::Value {
+    pub(super) fn status(&self, now: DeviceTime) -> serde_json::Value {
         match self {
             Self::Empty => serde_json::Value::Null,
             Self::Starting(_) => serde_json::json!({"state":"starting"}),
@@ -106,18 +109,18 @@ impl Dispatch {
             Self::Open(o) => serde_json::json!({
                 "state": if o.pending {"pending"} else {"open"},
                 "action":o.target.action(),"label":o.target.label(),"id":o.id,
-                "seconds":o.until.saturating_duration_since(now).as_secs()
+                "seconds":o.until.saturating_sub(now).as_secs()
             }),
         }
     }
 }
 impl State {
-    pub(super) fn expire_dispatch(&mut self, now: Instant) {
+    pub(super) fn expire_dispatch(&mut self, now: DeviceTime) {
         for g in &mut self.devices {
             if let Dispatch::Open(o) = &g.dispatch
                 && (now >= o.until
-                    || now.duration_since(g.last) >= Duration::from_secs(10)
-                    || now.duration_since(self.updated) > Duration::from_secs(6))
+                    || now.saturating_sub(g.last) >= Duration::from_secs(10)
+                    || now.saturating_sub(self.updated) > Duration::from_secs(6))
             {
                 g.dispatch = Dispatch::Finished("expired");
             }
@@ -128,7 +131,7 @@ impl State {
         key: &str,
         id: &str,
         withdraw: bool,
-        now: Instant,
+        now: DeviceTime,
     ) -> bool {
         self.prune(now);
         let Some(g) = self.devices.iter_mut().find(|g| g.matches(key)) else {
@@ -179,10 +182,10 @@ impl Host {
     }
     pub fn offer(&self, code: &str, target: Target) -> Result<()> {
         let mut s = self.lock();
-        let now = Instant::now();
+        let now = device_time();
         s.prune(now);
         ensure!(
-            now.duration_since(s.updated) <= Duration::from_secs(6),
+            now.saturating_sub(s.updated) <= Duration::from_secs(6),
             "Host unavailable."
         );
         ensure!(
@@ -197,7 +200,7 @@ impl Host {
             .find(|g| g.code == code)
             .context("Device removed.")?;
         ensure!(
-            now.duration_since(g.last) < Duration::from_secs(10),
+            now.saturating_sub(g.last) < Duration::from_secs(10),
             "Device offline."
         );
         ensure!(
@@ -214,7 +217,7 @@ impl Host {
     }
     pub fn offered(&self, code: &str) -> Option<Offer> {
         let mut s = self.lock();
-        s.prune(Instant::now());
+        s.prune(device_time());
         match &s.devices.iter().find(|g| g.code == code)?.dispatch {
             Dispatch::Open(o) => Some(*o.clone()),
             _ => None,
@@ -229,7 +232,7 @@ impl Host {
     }
     pub fn decide(&self, code: &str, id: &str, approve: bool) -> Option<Receipt> {
         let mut s = self.lock();
-        s.prune(Instant::now());
+        s.prune(device_time());
         let g = s.devices.iter_mut().find(|g| g.code == code)?;
         let Dispatch::Open(o) = &g.dispatch else {
             return None;
@@ -307,7 +310,7 @@ mod tests {
                 .unwrap()
                 .key
                 .clone();
-            h.status(&key, Instant::now()).1
+            h.status(&key, device_time()).1
         };
         let first = offer();
         assert!(status(&a).contains("folder"));
@@ -331,7 +334,7 @@ mod tests {
         assert!(status(&a).contains("failed"));
         let expired = offer();
         host.lock()
-            .expire_dispatch(Instant::now() + Duration::from_secs(11));
+            .expire_dispatch(device_time() + Duration::from_secs(11));
         assert_eq!(host.request_fixture(&a, &expired, false), 403);
         let revoked = offer();
         assert_eq!(host.request_fixture(&a, &revoked, false), 204);

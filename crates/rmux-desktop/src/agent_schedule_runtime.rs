@@ -1,33 +1,9 @@
 //! A scheduled terminal's runtime includes suspend. Civil time is reserved
 //! for selecting occurrences, so adjusting the system date cannot shorten
 //! or extend an already-running terminal's limit.
+use crate::continuous_clock::continuous;
 use gpui::BackgroundExecutor;
 use std::time::Duration;
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn continuous() -> Option<Duration> {
-    #[cfg(target_os = "macos")]
-    let clock = libc::CLOCK_MONOTONIC_RAW;
-    #[cfg(target_os = "linux")]
-    let clock = libc::CLOCK_BOOTTIME;
-    let mut value = std::mem::MaybeUninit::uninit();
-    // SAFETY: clock_gettime fills the entire timespec on success.
-    let time = unsafe {
-        if libc::clock_gettime(clock, value.as_mut_ptr()) != 0 {
-            return None;
-        }
-        value.assume_init()
-    };
-    Some(Duration::new(
-        time.tv_sec.try_into().ok()?,
-        time.tv_nsec.try_into().ok()?,
-    ))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn continuous() -> Option<Duration> {
-    None
-}
 
 pub(super) fn timer(
     executor: &BackgroundExecutor,

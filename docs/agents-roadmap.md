@@ -998,3 +998,28 @@ The scheduled PTY test used rmuxctl and fixture providers. Offscreen GPUI
 rendered the schedule at 1280 × 880 dark and 760 × 820 light and the
 history controls at 760 × 820 light. Physical sleep and cross-machine
 timing remain unverified.
+
+### Phase 4 follow-up — sharing after sleep and delayed status
+
+On macOS and Linux, pairing, session expiry, device heartbeats, screen
+grants, reply tickets, launch offers and push eligibility now use the
+same suspend-aware elapsed clock as scheduled runtime limits. Clock
+failure prevents a new sharing session and expires existing access on
+the next check. Other platforms retain the standard monotonic clock.
+
+The browser checks both wall and monotonic elapsed time since the last
+successful status request started. After six seconds, or a backward wall
+clock jump before that start, it clears reports, terminal text, unsent
+replies and request confirmation. A new poll must reestablish access.
+While visible, it checks twice per second and before sending a reply or
+launch request. A suspended page cannot act until the browser runs it.
+
+23 focused checks passed on macOS, including the two-host Chrome test.
+A simulated 15-minute gap invalidated a pairing invitation and stale
+reports. A failed clock reading invalidated pending access. Headless
+Chrome held a status response across a simulated forward clock jump,
+attempted to send a draft and observed zero submissions. Releasing the
+response did not restore the old screen. A backward jump cleared it
+without user input. Screenshots used synthetic reports at 390 × 740 dark
+and 320 × 740 light. Both listeners were local. Physical sleep, mobile
+OS suspension, a real tailnet and Linux runtime remain unverified.

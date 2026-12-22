@@ -9,7 +9,7 @@ pub(crate) struct Ticket {
     pub id: String,
     pub stamp: QuestionStamp,
     pub draft: Option<String>,
-    until: Instant,
+    until: DeviceTime,
 }
 #[derive(Default)]
 pub(super) enum Exchange {
@@ -25,12 +25,12 @@ impl Exchange {
             _ => None,
         }
     }
-    pub(super) fn expire(&mut self, now: Instant) {
+    pub(super) fn expire(&mut self, now: DeviceTime) {
         if self.active().is_some_and(|t| now >= t.until) {
             *self = Self::Finished("expired");
         }
     }
-    pub(super) fn status(&self, now: Instant) -> serde_json::Value {
+    pub(super) fn status(&self, now: DeviceTime) -> serde_json::Value {
         match self {
             Self::Closed => serde_json::Value::Null,
             Self::Finished(s) => serde_json::json!({"state":s}),
@@ -38,7 +38,7 @@ impl Exchange {
                 serde_json::json!({
                     "state": if t.draft.is_some() { "pending" } else { "open" },
                     "id": t.id,
-                    "seconds": t.until.saturating_duration_since(now).as_secs(),
+                    "seconds": t.until.saturating_sub(now).as_secs(),
                 })
             }
         }
@@ -50,7 +50,7 @@ impl State {
         key: &str,
         id: &str,
         body: &[u8],
-        now: Instant,
+        now: DeviceTime,
     ) -> bool {
         self.prune(now);
         let Some(view) = self
@@ -115,18 +115,18 @@ impl Host {
     }
     pub fn reply_target(&self, code: &str) -> Option<Target> {
         let mut s = self.lock();
-        s.prune(Instant::now());
+        s.prune(device_time());
         let v = s.view_for(code)?;
         v.text.as_ref().map(|_| v.target)
     }
     pub fn ticket(&self, code: &str) -> Option<Ticket> {
         let mut s = self.lock();
-        s.prune(Instant::now());
+        s.prune(device_time());
         s.view_for(code)?.exchange.active().cloned()
     }
     pub fn invite_reply(&self, code: &str, target: Target, stamp: QuestionStamp) -> Result<()> {
         let mut s = self.lock();
-        let now = Instant::now();
+        let now = device_time();
         s.prune(now);
         ensure!(
             !s.devices
@@ -161,7 +161,7 @@ impl Host {
         paste: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
         let mut s = self.lock();
-        s.prune(Instant::now());
+        s.prune(device_time());
         let v = s.view_for(code).context("Device expired.")?;
         ensure!(
             v.exchange.active() == Some(ticket) && v.target == ticket.target,
@@ -231,7 +231,7 @@ pub(crate) mod tests {
         let code = host.paired_fixture();
         let target = Target {
             terminal: 1,
-            started: Instant::now(),
+            started: std::time::Instant::now(),
             foreground: None,
             provider: "Codex",
             location: [1; 3],
@@ -242,7 +242,7 @@ pub(crate) mod tests {
         let pending = || {
             host.invite_reply(&code, target, stamp).unwrap();
             let id = host.ticket(&code).unwrap().id;
-            assert!(host.lock().propose(&key, &id, b"draft", Instant::now()));
+            assert!(host.lock().propose(&key, &id, b"draft", device_time()));
             host.ticket(&code).unwrap()
         };
         let expired = pending();
@@ -276,7 +276,7 @@ pub(crate) mod tests {
         let other = host.paired_fixture();
         let target = Target {
             terminal: 1,
-            started: Instant::now(),
+            started: std::time::Instant::now(),
             foreground: None,
             provider: "Codex",
             location: [1; 3],
@@ -316,7 +316,7 @@ pub(crate) mod tests {
         assert!(
             !host
                 .lock()
-                .status(&key, Instant::now())
+                .status(&key, device_time())
                 .1
                 .contains("withdraw me")
         );

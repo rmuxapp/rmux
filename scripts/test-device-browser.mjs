@@ -145,6 +145,37 @@ try {
     await evaluate("resume()");
     await until(online);
     await openScreen();
+    // Suspend while a status response is in flight. Advance only the wall
+    // clock, as on devices that pause the monotonic browser timer in sleep.
+    await until("!el('compose').hidden");
+    await evaluate(`clearTimeout(timer);
+        const liveFetch = window.fetch.bind(window), realNow = Date.now;
+        let staleDrafts = 0;
+        window.fetch = async (path, options) => {
+            if (path === "/draft") staleDrafts++;
+            const result = await liveFetch(path, options);
+            if (path === "/status") await new Promise(resolve => window.releaseStale = resolve);
+            return result;
+        };
+        poll(session)`);
+    await until("!!window.releaseStale");
+    assert(await evaluate(`el("answer").value = "stale private draft"; validateDraft();
+        Date.now = () => realNow() + 120000;
+        el("sendDraft").click();
+        !staleDrafts && !el("answer").value && el("reply").hidden && ` + empty));
+    await evaluate("Date.now = realNow; window.fetch = liveFetch; window.releaseStale()");
+    await sleep(100);
+    assert(await evaluate("el('connection').textContent === 'Reconnecting' && " + empty));
+    await capture("mobile-status-stale");
+    await evaluate("resume()");
+    await until(online);
+    await openScreen();
+    // Also expire without a tap, even when the wall clock goes backwards.
+    await evaluate("clearTimeout(timer); Date.now = () => realNow() - 60000");
+    await until("el('connection').textContent === 'Reconnecting' && " + empty);
+    await evaluate("Date.now = realNow; resume()");
+    await until(online);
+    await openScreen();
     // An offline event must scrub text synchronously, even between polls.
     assert(await evaluate(`el("answer").value = "private draft";
         window.dispatchEvent(new Event("offline"));

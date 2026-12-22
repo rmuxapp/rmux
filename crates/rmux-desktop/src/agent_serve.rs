@@ -120,7 +120,7 @@ async fn connect(mut cmd: Command, port: u16, state: super::Shared) -> Result<()
     {
         let mut s = state.lock().unwrap();
         s.tail.as_mut().context("Sharing stopped")?.authority = authority;
-        s.invite(std::time::Instant::now())?;
+        s.invite(super::device_time())?;
     }
     // EOF or any unexpected change in the CLI announcement ends access.
     let mut buf = [0; 256];
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn agent_remote_serve_fixture_issues_and_consumes_one_ticket() {
         let state = Arc::new(Mutex::new(
-            super::super::State::fresh(Instant::now()).unwrap(),
+            super::super::State::fresh(super::super::device_time()).unwrap(),
         ));
         state.lock().unwrap().tail = Some(Default::default());
         let mut cmd = Command::new("/bin/sh");

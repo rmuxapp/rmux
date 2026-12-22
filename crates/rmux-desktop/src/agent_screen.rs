@@ -13,7 +13,7 @@ const FRESH: Duration = Duration::from_secs(6);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     pub terminal: u64,
-    pub started: Instant,
+    pub started: std::time::Instant,
     pub foreground: Option<u32>,
     pub provider: &'static str,
     pub location: [usize; 3],
@@ -31,38 +31,38 @@ pub(super) struct View {
     exchange: Exchange,
     target: Target,
     id: String,
-    until: Instant,
+    until: DeviceTime,
     text: Option<String>,
 }
 impl View {
-    pub(super) fn status(&self, now: Instant) -> serde_json::Value {
-        serde_json::json!({"reply":self.exchange.status(now),"id":self.id,"label":self.target.label(),"seconds":self.until.saturating_duration_since(now).as_secs()})
+    pub(super) fn status(&self, now: DeviceTime) -> serde_json::Value {
+        serde_json::json!({"reply":self.exchange.status(now),"id":self.id,"label":self.target.label(),"seconds":self.until.saturating_sub(now).as_secs()})
     }
 }
 impl State {
-    pub(super) fn expire_views(&mut self, now: Instant) {
+    pub(super) fn expire_views(&mut self, now: DeviceTime) {
         for g in &mut self.devices {
             if let Some(v) = &mut g.view {
                 v.exchange.expire(now);
             }
             if g.view.as_ref().is_some_and(|v| {
                 now >= v.until
-                    || now.duration_since(g.last) >= OFFLINE
-                    || now.duration_since(self.updated) > FRESH
+                    || now.saturating_sub(g.last) >= OFFLINE
+                    || now.saturating_sub(self.updated) > FRESH
             }) {
                 g.view = None;
             }
         }
     }
-    fn allow_view(&mut self, code: &str, target: Target, now: Instant) -> Result<()> {
+    fn allow_view(&mut self, code: &str, target: Target, now: DeviceTime) -> Result<()> {
         self.prune(now);
-        ensure!(now.duration_since(self.updated) <= FRESH);
+        ensure!(now.saturating_sub(self.updated) <= FRESH);
         let g = self
             .devices
             .iter_mut()
             .find(|g| g.code == code)
             .context("Device removed")?;
-        ensure!(g.view.is_none() && now.duration_since(g.last) < OFFLINE);
+        ensure!(g.view.is_none() && now.saturating_sub(g.last) < OFFLINE);
         g.view = Some(View {
             exchange: Default::default(),
             target,
@@ -72,7 +72,7 @@ impl State {
         });
         Ok(())
     }
-    pub(super) fn screen(&mut self, key: &str, id: &str, now: Instant) -> Option<Reply> {
+    pub(super) fn screen(&mut self, key: &str, id: &str, now: DeviceTime) -> Option<Reply> {
         self.prune(now);
         let view = self
             .devices
@@ -88,7 +88,7 @@ impl State {
             None => respond(204, "text/plain", ""),
         })
     }
-    pub(super) fn views(&self, now: Instant) -> Vec<(String, String, u64)> {
+    pub(super) fn views(&self, now: DeviceTime) -> Vec<(String, String, u64)> {
         self.devices
             .iter()
             .filter_map(|g| {
@@ -96,10 +96,7 @@ impl State {
                 Some((
                     g.code.clone(),
                     v.target.label(),
-                    v.until
-                        .saturating_duration_since(now)
-                        .as_secs()
-                        .div_ceil(60),
+                    v.until.saturating_sub(now).as_secs().div_ceil(60),
                 ))
             })
             .collect()
@@ -114,7 +111,7 @@ impl Host {
         self.last_screen.replace(active) != active
     }
     pub fn allow_view(&self, code: &str, target: Target) -> Result<()> {
-        self.lock().allow_view(code, target, Instant::now())?;
+        self.lock().allow_view(code, target, device_time())?;
         self.last_screen.set(true);
         Ok(())
     }
@@ -129,7 +126,7 @@ impl Host {
         // Never hold the listener mutex across terminal rendering.
         let targets = {
             let mut s = self.lock();
-            s.prune(Instant::now());
+            s.prune(device_time());
             s.devices
                 .iter()
                 .filter_map(|g| g.view.as_ref().map(|v| (v.id.clone(), v.target)))
@@ -138,7 +135,7 @@ impl Host {
         for (id, target) in targets {
             let frame = capture(target);
             let mut s = self.lock();
-            s.prune(Instant::now());
+            s.prune(device_time());
             if let Some(g) = s
                 .devices
                 .iter_mut()
@@ -196,7 +193,7 @@ pub(crate) fn viewport(frame: &rmux_core::terminal_frame::Frame) -> Option<Strin
 impl Host {
     pub(crate) fn paired_fixture(&self) -> String {
         let mut s = self.lock();
-        let now = Instant::now();
+        let now = device_time();
         s.pair(now).unwrap();
         let code = s.pending.as_ref().unwrap().code.clone();
         assert!(s.approve(&code, now));
@@ -209,7 +206,7 @@ mod tests {
     fn target() -> Target {
         Target {
             terminal: 34,
-            started: Instant::now(),
+            started: std::time::Instant::now(),
             foreground: Some(12),
             provider: "Codex",
             location: [2, 1, 1],
@@ -240,7 +237,7 @@ mod tests {
         assert_eq!(access(&second, &id), 403);
         assert_eq!(access("invalid", &id), 403);
         let mut s = host.lock();
-        let now = Instant::now();
+        let now = device_time();
         assert!(!s.status(&key, now).1.contains("private text"));
         assert!(!s.status(&second, now).1.contains(&id));
         drop(s);
@@ -254,7 +251,7 @@ mod tests {
         assert!(host.info().views.is_empty());
         host.allow_view(&code, target()).unwrap();
         let mut s = host.lock();
-        let now = Instant::now();
+        let now = device_time();
         s.prune(now + FRESH + Duration::from_secs(1));
         assert!(s.devices[0].view.is_none());
         s.updated = now;

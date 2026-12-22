@@ -11,6 +11,7 @@ mod agent_usage;
 mod agent_stall;
 mod agent_channel;
 mod agent_remote;
+mod continuous_clock;
 #[cfg(unix)]
 mod agent_check_guard;
 mod native_quit;

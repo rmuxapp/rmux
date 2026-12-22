@@ -18,9 +18,22 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use subtle::ConstantTimeEq;
+
+// Every sharing deadline, including approval and push delivery, must
+// advance through suspend. A failed clock read expires existing grants.
+type DeviceTime = Duration;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn device_time() -> DeviceTime {
+    crate::continuous_clock::continuous().unwrap_or(Duration::MAX)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn device_time() -> DeviceTime {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
 
 const INVITE: Duration = Duration::from_secs(120);
 const SESSION: Duration = Duration::from_secs(8 * 3600);
@@ -47,8 +60,8 @@ struct Grant {
     alerts: Option<push::Alerts>,
     key: String,
     code: String,
-    expires: Instant,
-    last: Instant,
+    expires: DeviceTime,
+    last: DeviceTime,
 }
 impl Grant {
     fn matches(&self, key: &str) -> bool {
@@ -63,20 +76,22 @@ struct Tail {
 struct State {
     tail: Option<Tail>,
     host: String,
-    until: Instant,
-    invite: Option<Instant>,
+    until: DeviceTime,
+    invite: Option<DeviceTime>,
     pending: Option<Grant>,
     devices: Vec<Grant>,
     reports: Vec<Report>,
-    updated: Instant,
+    updated: DeviceTime,
 }
 type Shared = Arc<Mutex<State>>;
 impl State {
-    fn fresh(now: Instant) -> Result<Self> {
+    fn fresh(now: DeviceTime) -> Result<Self> {
         Ok(Self {
             host: random::<5>()?,
             tail: None,
-            until: now + SESSION,
+            until: now
+                .checked_add(SESSION)
+                .context("Device clock unavailable.")?,
             invite: Some(now + INVITE),
             pending: None,
             devices: vec![],
@@ -84,7 +99,10 @@ impl State {
             updated: now,
         })
     }
-    fn prune(&mut self, now: Instant) {
+    fn prune(&mut self, now: DeviceTime) {
+        if now == Duration::MAX {
+            self.until = Duration::ZERO;
+        }
         self.expire_views(now);
         self.expire_dispatch(now);
         if self.invite.is_some_and(|e| e <= now) {
@@ -106,7 +124,7 @@ impl State {
             tail.ticket = None;
         }
     }
-    fn invite(&mut self, now: Instant) -> Result<()> {
+    fn invite(&mut self, now: DeviceTime) -> Result<()> {
         self.prune(now);
         ensure!(self.pending.is_none() && self.devices.len() < LIMIT && now < self.until);
         if let Some(tail) = &mut self.tail {
@@ -122,7 +140,7 @@ impl State {
         self.invite = Some((now + INVITE).min(self.until));
         Ok(())
     }
-    fn claim(&mut self, key: &str, now: Instant) -> Result<String> {
+    fn claim(&mut self, key: &str, now: DeviceTime) -> Result<String> {
         self.prune(now);
         let (secret, _) = self
             .tail
@@ -135,11 +153,11 @@ impl State {
         ensure!(self.approve(&code, now));
         Ok(json)
     }
-    fn approve(&mut self, code: &str, now: Instant) -> bool {
+    fn approve(&mut self, code: &str, now: DeviceTime) -> bool {
         self.prune(now);
         if self.devices.len() >= LIMIT
             || !self.pending.as_ref().is_some_and(|p| {
-                p.code == code && now.duration_since(p.last) < Duration::from_secs(10)
+                p.code == code && now.saturating_sub(p.last) < Duration::from_secs(10)
             })
         {
             return false;
@@ -149,7 +167,7 @@ impl State {
         self.devices.push(grant);
         true
     }
-    fn pair(&mut self, now: Instant) -> Result<String> {
+    fn pair(&mut self, now: DeviceTime) -> Result<String> {
         self.prune(now);
         let expires = self.invite.context("Pairing closed")?;
         ensure!(self.pending.is_none() && self.devices.len() < LIMIT, "Busy");
@@ -169,7 +187,7 @@ impl State {
         });
         Ok(json)
     }
-    fn status(&mut self, key: &str, now: Instant) -> (u16, String) {
+    fn status(&mut self, key: &str, now: DeviceTime) -> (u16, String) {
         self.prune(now);
         if let Some(p) = &mut self.pending
             && p.matches(key)
@@ -180,7 +198,7 @@ impl State {
         let Some(peer) = self.devices.iter_mut().find(|p| p.matches(key)) else {
             return (401, String::new());
         };
-        if now.duration_since(self.updated) > Duration::from_secs(6) {
+        if now.saturating_sub(self.updated) > Duration::from_secs(6) {
             return (503, String::new());
         }
         peer.last = now;
@@ -219,7 +237,7 @@ impl Host {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         socket.set_nonblocking(true)?;
         let port = socket.local_addr()?.port();
-        let state = Arc::new(Mutex::new(State::fresh(Instant::now())?));
+        let state = Arc::new(Mutex::new(State::fresh(device_time())?));
         if tailscale {
             state.lock().unwrap().tail = Some(Tail::default());
         }
@@ -276,7 +294,7 @@ impl Host {
     }
     pub fn update(&self, reports: Vec<Report>) -> bool {
         let mut state = self.lock();
-        let now = Instant::now();
+        let now = device_time();
         state.prune(now);
         if self.stop.is_closed()
             || now >= state.until
@@ -291,7 +309,7 @@ impl Host {
     }
     pub fn info(&self) -> Info {
         let mut state = self.lock();
-        let now = Instant::now();
+        let now = device_time();
         state.prune(now);
         Info {
             views: state.views(now),
@@ -302,13 +320,9 @@ impl Host {
                 .and_then(|t| t.ticket.as_ref().map(|(_, qr)| qr.clone())),
             seconds: state
                 .invite
-                .map_or(0, |e| e.saturating_duration_since(now).as_secs() + 1),
+                .map_or(0, |e| e.saturating_sub(now).as_secs() + 1),
             host: state.host.clone(),
-            minutes: state
-                .until
-                .saturating_duration_since(now)
-                .as_secs()
-                .div_ceil(60),
+            minutes: state.until.saturating_sub(now).as_secs().div_ceil(60),
             inviting: state.invite.is_some(),
             pending: state.pending.as_ref().map(|p| p.code.clone()),
             devices: state
@@ -317,7 +331,7 @@ impl Host {
                 .map(|g| {
                     (
                         g.code.clone(),
-                        now.duration_since(g.last) < Duration::from_secs(10),
+                        now.saturating_sub(g.last) < Duration::from_secs(10),
                         g.alerts.as_ref().map(push::Alerts::label),
                     )
                 })
@@ -325,14 +339,14 @@ impl Host {
         }
     }
     pub fn invite(&self) {
-        let _ = self.lock().invite(Instant::now());
+        let _ = self.lock().invite(device_time());
     }
     pub fn approve(&self, code: &str) -> bool {
-        self.lock().approve(code, Instant::now())
+        self.lock().approve(code, device_time())
     }
     pub fn alerts(&self, code: &str, enabled: bool) -> Result<()> {
         let mut s = self.lock();
-        s.prune(Instant::now());
+        s.prune(device_time());
         ensure!(s.tail.is_some());
         let device = s
             .devices
@@ -357,8 +371,8 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         let mut state = self.lock();
-        state.until = Instant::now();
-        state.prune(Instant::now());
+        state.until = Duration::ZERO;
+        state.prune(device_time());
         self.stop.close();
     }
 }
@@ -477,7 +491,7 @@ fn route_body<B>(req: Request<B>, port: u16, shared: &Shared, body: &[u8]) -> Re
         return deny();
     }
 
-    let now = Instant::now();
+    let now = device_time();
     if path == "/pair" && state.tail.is_none() {
         return match state.pair(now) {
             Ok(data) => respond(200, "application/json", data),
@@ -553,7 +567,7 @@ mod tests {
     }
     #[test]
     fn agent_remote_tailnet_ticket_rotation_and_expiry() {
-        let now = Instant::now();
+        let now = device_time();
         let mut s = State::fresh(now).unwrap();
         s.tail = Some(Tail {
             authority: "demo.test.ts.net:4593".into(),
@@ -570,7 +584,7 @@ mod tests {
     }
     #[test]
     fn agent_remote_local_mode_rejects_tailnet_proxy() {
-        let shared = Arc::new(Mutex::new(State::fresh(Instant::now()).unwrap()));
+        let shared = Arc::new(Mutex::new(State::fresh(device_time()).unwrap()));
         // Neither a preserved Host nor a rewritten loopback Host grants proxy access.
         for host in ["desktop.example.ts.net", "127.0.0.1:4593"] {
             let mut req = post("/pair", "");
@@ -586,7 +600,7 @@ mod tests {
 
     #[test]
     fn agent_remote_boundaries_and_revocation() {
-        let now = Instant::now();
+        let now = device_time();
         let shared = Arc::new(Mutex::new(State::fresh(now).unwrap()));
         let request = |r| route(r, 4593, &shared).status().as_u16();
         for (header, bad) in [
@@ -608,8 +622,8 @@ mod tests {
             (p.key.clone(), p.code.clone())
         };
         assert_eq!(request(post("/status", &key)), 202);
-        assert!(!shared.lock().unwrap().approve("wrong", Instant::now()));
-        assert!(shared.lock().unwrap().approve(&code, Instant::now()));
+        assert!(!shared.lock().unwrap().approve("wrong", device_time()));
+        assert!(shared.lock().unwrap().approve(&code, device_time()));
         assert_eq!(request(post("/status", &code)), 401);
         assert_eq!(request(post("/status", &key)), 200);
         for path in ["/launch", "/input", "/rpc", "/admin"] {
@@ -619,8 +633,33 @@ mod tests {
         assert_eq!(request(post("/status", &key)), 401);
     }
     #[test]
+    fn agent_remote_elapsed_expiry_and_clock_failure() -> Result<()> {
+        let now = device_time();
+        assert!(State::fresh(Duration::MAX).is_err());
+        let mut state = State::fresh(now)?;
+        state.pair(now)?;
+        let code = state.pending.as_ref().unwrap().code.clone();
+        assert!(state.approve(&code, now));
+        let key = state.devices[0].key.clone();
+        state.invite(now)?;
+        let wake = now + Duration::from_secs(900);
+        assert_eq!(state.status(&key, wake).0, 503);
+        assert!(state.pair(wake).is_err());
+        state.updated = wake;
+        assert_eq!(state.status(&key, wake).0, 200);
+        assert_eq!(state.status(&key, now + SESSION).0, 401);
+        let mut state = State::fresh(now)?;
+        state.pair(now)?;
+        let pending = state.pending.as_ref().unwrap().code.clone();
+        assert!(!state.approve(&pending, Duration::MAX));
+        assert!(state.pending.is_none());
+        assert!(state.invite(now).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn agent_remote_timeout_staleness_limits() {
-        let now = Instant::now();
+        let now = device_time();
         let mut state = State::fresh(now).unwrap();
         assert!(state.pair(now + INVITE).is_err());
         let mut state = State::fresh(now).unwrap();
@@ -654,7 +693,7 @@ mod tests {
         let stamp = terminal.question_stamp("rmux-codex", revision).unwrap();
         let target = screen::Target {
             terminal: 123,
-            started: Instant::now(),
+            started: std::time::Instant::now(),
             foreground: None,
             provider: "Codex",
             location: [1, 1, 2],
@@ -669,13 +708,13 @@ mod tests {
             .arg(dir.path())
             .args(hosts.iter().map(|host| host.port.to_string()))
             .spawn()?;
-        let deadline = Instant::now() + Duration::from_secs(65);
+        let deadline = std::time::Instant::now() + Duration::from_secs(65);
         loop {
             if let Some(status) = browser.try_wait()? {
                 ensure!(status.success(), "Browser check failed");
                 break;
             }
-            if Instant::now() >= deadline {
+            if std::time::Instant::now() >= deadline {
                 let _ = browser.kill();
                 let _ = browser.wait();
                 anyhow::bail!("Browser check timed out");

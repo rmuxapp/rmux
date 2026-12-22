@@ -23,6 +23,26 @@ let draftId, replyTimer, replyVersion = 0;
 // The deadline can only move earlier until a different grant is issued.
 let grantUntil = 0, grantTimer;
 const frameLifetime = 6000;
+// Browser timers and performance.now() may stop during suspension. Use
+// both elapsed clocks and retire any status that outlives its request.
+let snapshot, freshnessTimer;
+function statusExpired(start) {
+    const wall = Date.now() - start.wall;
+    return wall < 0 || wall >= frameLifetime || performance.now() - start.mono >= frameLifetime;
+}
+function checkStatus() {
+    if (!snapshot || !statusExpired(snapshot)) return true;
+    clearTimeout(timer);
+    const peer = session = {...session};
+    connection("Reconnecting", "offline");
+    clearView("Status out of date. Checking this host again…");
+    timer = setTimeout(() => poll(peer), 2000);
+    return false;
+}
+function trackStatus(start) {
+    snapshot = start;
+    freshnessTimer ??= setInterval(checkStatus, 500);
+}
 function validateDraft() {
     const input = el("answer"), text = input.value;
     const bytes = new TextEncoder().encode(text).length;
@@ -71,7 +91,7 @@ function replyPanel(info) {
 }
 async function propose(withdraw) {
     const peer = session, id = draftId, info = screenGrant?.reply;
-    if (!peer || !id || id !== info?.id || document.hidden || !reading ||
+    if (!checkStatus() || !peer || !id || id !== info?.id || document.hidden || !reading ||
         info.state !== (withdraw ? "pending" : "open")) return;
     if (performance.now() >= info.until) return replyPanel(info);
     if (!withdraw && !validateDraft()) return;
@@ -148,7 +168,7 @@ function showScreen(info, deadline, requested = performance.now(), version = rep
 }
 async function readScreen() {
     const peer = session, id = screenGrant?.id;
-    if (!reading || !peer || !id || document.hidden || fetchingScreen) return;
+    if (!checkStatus() || !reading || !peer || !id || document.hidden || fetchingScreen) return;
     const requested = performance.now();
     if (requested >= grantUntil) return clearScreen();
     fetchingScreen = true;
@@ -160,7 +180,7 @@ async function readScreen() {
         if (!current()) return;
         if (!result.ok) return clearScreen();
         const text = await result.text();
-        if (!current()) return;
+        if (!current() || !checkStatus()) return;
         const remaining = Math.min(grantUntil, requested + frameLifetime) - performance.now();
         if (remaining <= 0) return clearScreen();
         clearTimeout(expiryTimer);
@@ -182,7 +202,7 @@ async function readScreen() {
 }
 el("read").onclick = () => {
     if (reading) return hideScreen();
-    if (!screenGrant) return;
+    if (!checkStatus() || !screenGrant) return;
     reading = true;
     el("read").textContent = "Hide terminal";
     el("read").setAttribute("aria-expanded", "true");
@@ -248,7 +268,7 @@ function renderOffer() {
     if (el("offerState").textContent !== msg) el("offerState").textContent = msg;
 }
 el("offerAction").onclick = () => {
-    if (!offer?.id || offer.state !== "open" || !session || document.hidden || submitting || confirming) return;
+    if (!checkStatus() || !offer?.id || offer.state !== "open" || !session || document.hidden || submitting || confirming) return;
     if (performance.now() >= offer.until) return showOffer({state: "checking"});
     confirming = true;
     renderOffer();
@@ -260,7 +280,7 @@ el("offerBack").onclick = () => {
     el("offerAction").focus({preventScroll: true});
 };
 async function sendOffer(withdraw) {
-    if (!offer?.id || !session || document.hidden || submitting ||
+    if (!checkStatus() || !offer?.id || !session || document.hidden || submitting ||
         offer.state !== (withdraw ? "pending" : "open")) return;
     if (performance.now() >= offer.until) return showOffer({state: "checking"});
     if (!withdraw && !confirming) return;
@@ -291,7 +311,13 @@ function connection(label, state = "waiting") {
     else delete badge.dataset.state;
 }
 function clearView(message, keepScreen = false) {
-    if (!keepScreen) { clearScreen(); showOffer(null); showAlerts(null); }
+    if (!keepScreen) {
+        clearInterval(freshnessTimer);
+        freshnessTimer = snapshot = undefined;
+        clearScreen();
+        showOffer(null);
+        showAlerts(null);
+    }
     el("alerts").hidden = true;
     if (el("status").textContent !== message) el("status").textContent = message;
     el("agents").replaceChildren();
@@ -338,23 +364,30 @@ function render(reports) {
     }
 }
 async function poll(peer) {
-    if (peer !== session || document.hidden) return;
+    if (peer !== session || document.hidden || !checkStatus()) return;
     try {
         const requested = performance.now();
+        const start = {mono: requested, wall: Date.now()};
         const version = offerVersion, replyAtRequest = replyVersion;
         const result = await request("/status", peer.key);
         if (peer !== session || document.hidden) return;
         if (result.status === 401) return reset("Access ended. Pair again on your computer.");
+        if (!checkStatus()) return;
+        if (statusExpired(start)) throw Error();
         if (result.status === 202) {
             connection("Awaiting approval");
             clearView("Compare this code with Agents → Devices before approving.");
             el("code").textContent = peer.code;
             el("code").hidden = false;
+            trackStatus(start);
         } else {
             if (result.status !== 200) throw Error();
             const data = await result.json();
             if (peer !== session || document.hidden) return;
+            if (!checkStatus()) return;
+            if (statusExpired(start)) throw Error();
             if (peer.host !== data.host) return reset("Host changed. Pair again.");
+            trackStatus(start);
             render(data.reports);
             if (!submitting && version === offerVersion) showOffer(data.dispatch, requested);
             showAlerts(data.alerts);
@@ -502,7 +535,7 @@ function matchesSubscription(subscription, grant) {
 }
 async function toggleAlerts(grant) {
     const peer = session;
-    const current = () => peer && peer === session && alertGrant === grant && !document.hidden;
+    const current = () => peer && peer === session && alertGrant === grant && !document.hidden && checkStatus();
     if (!current() || grant.busy) return;
     const disabling = grant.info.active;
     grant.busy = true;

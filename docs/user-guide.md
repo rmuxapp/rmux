@@ -404,7 +404,9 @@ Pairing alone gives no terminal access. A device can propose a reply only
 when invited. Launch and resume requests require a separate offer and desktop
 approval. A device cannot supply a command or send keystrokes.
 
-A host session lasts up to eight hours. Up to four browser tabs can pair.
+A host session lasts up to eight hours. On macOS and Linux, the session
+and its shorter permissions count time asleep. If the host cannot read
+its elapsed clock, sharing stops. Up to four browser tabs can pair.
 To monitor several computers, pair each in a separate tab. Use distinct
 local ports for SSH tunnels. Match the **Host** ID in the tab title with
 Devices on the computer. The **Device** ID identifies the specific tab to
@@ -412,6 +414,9 @@ revoke. Host IDs change when you restart sharing.
 
 The tab keeps access in memory. Hiding it or losing the connection clears
 agent details and terminal text. The tab checks access again when visible.
+If the last status request is six seconds old without an update, the
+tab clears the screen, unsent reply and pending confirmation and checks
+the host again. A suspended browser can do this only once it resumes.
 After five consecutive failures, automatic retries stop. Restore the
 connection to the same computer and tap **Reconnect to host**. Reopen
 terminal text manually if the desktop still allows it. Reloading the tab
