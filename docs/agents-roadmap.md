@@ -1680,3 +1680,18 @@ fixture covered interleaved replies, a departed author, keyboard and mouse
 navigation, and expiry of both the original and an older answer. Offscreen
 renders covered 1160 × 800 dark and 740 × 850 light. No live provider
 session was involved.
+
+### Phase 3 · Recover project memory drafts after conflicting saves
+
+A conflicting save keeps the draft visible and shows the saved note from
+the same locked read, or reports its deletion. K acknowledges that version
+without writing or attaching anything. S checks the revision again. R asks
+for confirmation before reloading from disk. Error formatting omits note
+contents.
+
+Eleven memory and usage tests and the macOS development build passed.
+The GPUI test wrote competing revisions to a temporary profile, scrolled
+the comparison, checked repeat edits and deletion, recreated the note,
+then canceled and confirmed reload. Offscreen renders covered 1160 × 800
+dark and 740 × 850 light. The fixture simulated a second editor by writing
+through the storage API in the same process.

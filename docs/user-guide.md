@@ -578,6 +578,12 @@ press **Enter** to leave a text field, then **M**.
 
 - Press **E** to edit the note. **Shift+Enter** adds a line. Press
   **Enter** to finish editing, then **S** to save on this device.
+- If the note changed elsewhere, compare your draft with the saved
+  version below it. **Page Up/Down** scrolls the saved text. **K** keeps
+  your draft without writing it. Edit as needed, then press **S** to
+  replace the reviewed version or recreate a deleted note. A further
+  change will prompt another comparison. **R** asks before discarding
+  the draft and reloading from disk.
 - Choose **Attach once** (**A**) to append the displayed saved note to
   the task for the selected provider. The launcher counts the task,
   separator and note together against the 8,192-byte prompt limit.

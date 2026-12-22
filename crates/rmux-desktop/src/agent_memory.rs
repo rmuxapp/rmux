@@ -130,6 +130,21 @@ fn load(path: &Path) -> Result<Vec<Note>> {
     Ok(notes)
 }
 
+// Return the exact snapshot seen under the save lock. Never print note text
+// when reporting the conflict, even through an error chain.
+struct SaveConflict(Vec<Note>);
+impl std::fmt::Display for SaveConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Project memory changed elsewhere. Review the saved version.")
+    }
+}
+impl std::fmt::Debug for SaveConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+impl std::error::Error for SaveConflict {}
+
 enum Change {
     Read,
     Save(Folder, Option<Note>, String),
@@ -157,10 +172,9 @@ fn change(path: &Path, dir: &Path, op: Change) -> Result<(Option<Folder>, Vec<No
             );
             validate(&text)?;
             let existing = notes.iter().position(|n| n.folder == expected);
-            ensure!(
-                existing.map(|i| &notes[i]) == old.as_ref(),
-                "Project memory changed elsewhere. Reopen before saving."
-            );
+            if existing.map(|i| &notes[i]) != old.as_ref() {
+                return Err(SaveConflict(notes).into());
+            }
             let note = Note {
                 revision: Some(
                     getrandom::u64()
@@ -294,6 +308,7 @@ pub(super) struct Editor {
     notes: Vec<Note>,
     field: Entity<TextField>,
     other: Option<usize>,
+    conflict: Option<ScrollHandle>,
 }
 impl Editor {
     fn current(&self) -> Option<&Note> {
@@ -305,8 +320,9 @@ impl Editor {
             .find(|n| Some(&n.folder) == self.folder.as_ref())
     }
     fn dirty(&self, cx: &App) -> bool {
-        self.other.is_none()
-            && self.field.read(cx).value() != self.current().map_or("", |n| n.text.as_str())
+        self.conflict.is_some()
+            || self.other.is_none()
+                && self.field.read(cx).value() != self.current().map_or("", |n| n.text.as_str())
     }
 }
 
@@ -421,7 +437,14 @@ impl Root {
                     let (folder, notes, _repository) = match result {
                         Ok(data) => data,
                         Err(e) => {
-                            t.message = e.to_string();
+                            match (e.downcast::<SaveConflict>(), t.memory.editor.as_mut()) {
+                                (Ok(SaveConflict(notes)), Some(editor)) => {
+                                    editor.notes = notes;
+                                    editor.conflict = Some(ScrollHandle::new());
+                                }
+                                (Err(error), _) => t.message = error.to_string(),
+                                (Ok(error), None) => t.message = error.to_string(),
+                            }
                             return;
                         }
                     };
@@ -457,6 +480,7 @@ impl Root {
                         notes,
                         field,
                         other: None,
+                        conflict: None,
                     });
                     t.message = message.into();
                     board.focus.focus(w);
@@ -515,7 +539,17 @@ impl Root {
                     field.read(cx).focus.focus(w)
                 }
             }
-            "s" if dirty && folder.is_some() => {
+            "k" if e.conflict.is_some() => {
+                // Acknowledge only. A subsequent explicit save checks the
+                // reviewed revision again, including a concurrent deletion.
+                e.conflict = None;
+                board.focus.focus(w);
+            }
+            _ if e
+                .conflict
+                .as_ref()
+                .is_some_and(|scroll| scroll_page(scroll, key)) => {}
+            "s" if dirty && e.conflict.is_none() && folder.is_some() => {
                 let text = field.read(cx).value().to_string();
                 self.memory_request(Change::Save(folder.unwrap(), current, text), w, cx);
             }
@@ -543,12 +577,19 @@ impl Root {
                 t.message.clear();
                 board.focus.focus(w);
             }
-            "escape" | "d" if key == "escape" || (!dirty && current.is_some()) => {
+            "escape" | "d" | "r"
+                if key == "escape"
+                    || (key == "r" && e.conflict.is_some())
+                    || (key == "d" && !dirty && current.is_some()) =>
+            {
+                let reload = key == "r";
                 let deleting = key == "d";
                 let Some(permit) = cx.global::<PromptGate>().acquire() else {
                     return true;
                 };
-                let (question, detail, verb) = if deleting {
+                let (question, detail, verb) = if reload {
+                    ("Discard your draft and reload?", "Load the latest project memory from this device. If the note was deleted, the editor will be empty.".to_owned(), "Reload")
+                } else if deleting {
                     (
                         "Delete this project note?",
                         format!(
@@ -587,7 +628,9 @@ impl Root {
                             }) {
                                 return;
                             }
-                            if deleting {
+                            if reload {
+                                r.memory_request(Change::Read, w, cx)
+                            } else if deleting {
                                 r.memory_request(Change::Delete(current.unwrap()), w, cx)
                             } else {
                                 b.tools.memory.editor = None;
@@ -830,7 +873,50 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
             );
     }
     let mut actions = row();
-    if dirty {
+    if let Some(scroll) = &e.conflict {
+        let mut review = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .debug_selector(|| "memory-conflict".into())
+            .child(
+                row()
+                    .child(badge(
+                        if current.is_some() {
+                            "Saved note changed"
+                        } else {
+                            "Saved note deleted"
+                        },
+                        color::warning(),
+                    ))
+                    .when(current.is_some(), |d| {
+                        d.child(crate::keycap::pair("PgUp/PgDn", "Scroll").ml_auto())
+                    }),
+            );
+        if let Some(saved) = current {
+            review = review.child(
+                div()
+                    .id("memory-saved-version")
+                    .track_scroll(scroll)
+                    .max_h(px(128.))
+                    .overflow_y_scroll()
+                    .rounded_md()
+                    .bg(color::background())
+                    .p_3()
+                    .text_sm()
+                    .font_family(FONT_FAMILY)
+                    .child(saved.text.clone()),
+            );
+        }
+        body = body.child(review.child(muted(if current.is_some() {
+            "Keep your draft to edit it before saving, or reload the saved note."
+        } else {
+            "Keep your draft to save it again, or reload to start with an empty note."
+        })));
+        actions = actions
+            .child(action("r", "Reload…", cx))
+            .child(action("k", "Keep draft", cx).ml_auto());
+    } else if dirty {
         actions = actions.child(primary(action("s", "Save locally", cx)).py_1().ml_auto());
     } else {
         if current.is_some() {
@@ -999,6 +1085,121 @@ mod tests {
             assert!(validate(text).is_err());
         }
         Ok(())
+    }
+
+    #[cfg(all(unix, feature = "ui-tests"))]
+    #[gpui::test]
+    fn agent_memory_compare_concurrent_edits(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            Preferences,
+            preferences::AppearanceBaseline,
+            window_view::agent_ui_tests::{setup, workspace},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(tmp.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let file = prefs.agent_memory_path().unwrap();
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, key: &str| {
+            cx.simulate_keystrokes(h.into(), key);
+            cx.run_until_parked();
+        };
+        cx.run_until_parked();
+        keys(cx, "ctrl-alt-a n");
+        h.update(cx, |r, _, cx| {
+            r.tool().fields[0].update(cx, |f, cx| {
+                f.replace_draft(tmp.path().to_str().unwrap(), cx)
+            });
+        })
+        .unwrap();
+        keys(cx, "enter m");
+        let draft = "Run checkout tests before changing the retry policy.";
+        h.update(cx, |r, _, cx| {
+            r.tool()
+                .memory
+                .editor
+                .as_ref()
+                .unwrap()
+                .field
+                .update(cx, |f, cx| f.replace_draft(draft, cx));
+        })
+        .unwrap();
+        let folder = Folder::resolve(tmp.path()).unwrap();
+        let save = |old, text: &str| {
+            change(
+                &file,
+                tmp.path(),
+                Change::Save(folder.clone(), old, text.into()),
+            )
+            .unwrap()
+            .1
+            .remove(0)
+        };
+        let first = save(
+            None,
+            "Use the sandbox payment gateway for checkout tests.\nKeep request IDs stable across retries.",
+        );
+        keys(cx, "s");
+        assert!(
+            gpui::VisualTestContext::from_window(h.into(), cx)
+                .debug_bounds("memory-conflict")
+                .is_some()
+        );
+        keys(cx, "s a d");
+        assert_eq!(load(&file).unwrap(), vec![first.clone()]);
+        let second = save(Some(first), &"An updated convention.\n".repeat(38));
+        keys(cx, "k s");
+        keys(cx, "pagedown");
+        h.update(cx, |r, _, cx| {
+            let e = r.tool().memory.editor.as_ref().unwrap();
+            assert_eq!(e.field.read(cx).value(), draft);
+            assert_eq!(e.current(), Some(&second));
+            assert!(e.conflict.as_ref().unwrap().offset().y < gpui::px(0.));
+        })
+        .unwrap();
+        change(&file, tmp.path(), Change::Delete(second)).unwrap();
+        keys(cx, "k s");
+        keys(cx, "s a");
+        assert!(load(&file).unwrap().is_empty());
+        h.update(cx, |r, _, cx| {
+            let e = r.tool().memory.editor.as_ref().unwrap();
+            assert!(e.current().is_none() && e.conflict.is_some());
+            assert_eq!(e.field.read(cx).value(), draft);
+        })
+        .unwrap();
+        keys(cx, "k");
+        assert!(load(&file).unwrap().is_empty());
+        keys(cx, "s");
+        assert_eq!(load(&file).unwrap()[0].text, draft);
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).unwrap().is_none())
+        })
+        .unwrap();
+        let saved = load(&file).unwrap().remove(0);
+        save(Some(saved), "Revised while editing.");
+        keys(cx, "e z enter s");
+        keys(cx, "r");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            let e = r.tool().memory.editor.as_ref().unwrap();
+            assert!(e.conflict.is_some() && e.field.read(cx).value().contains('z'));
+        })
+        .unwrap();
+        keys(cx, "r");
+        cx.simulate_prompt_answer("Reload");
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            let e = r.tool().memory.editor.as_ref().unwrap();
+            assert!(!e.dirty(cx));
+            assert_eq!(e.field.read(cx).value(), "Revised while editing.");
+        })
+        .unwrap();
     }
 
     #[cfg(all(unix, feature = "ui-tests"))]
