@@ -362,7 +362,7 @@ fn steps(flow: &Workflow, approved: Option<usize>) -> Div {
     for (index, step) in flow.steps.iter().enumerate() {
         let spec = &step.spec;
         let checkout = if approved == Some(index) {
-            "Auto-start once in a new worktree".into()
+            "Auto-start in a new worktree".into()
         } else if spec.isolated {
             format!("New worktree from {}", spec.base)
         } else {

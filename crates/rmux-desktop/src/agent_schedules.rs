@@ -300,6 +300,19 @@ impl Board {
     }
 }
 
+// Submit and Approve are the only permitted edits between consecutive runs.
+// A retry, even if later approved, is a different attempt.
+#[cfg(unix)]
+pub fn approved_result(running: &super::Item) -> Option<super::Item> {
+    if running.phase != Phase::Running || running.attempt_id.is_none() {
+        return None;
+    }
+    let mut done = running.clone();
+    done.phase = Phase::Done;
+    done.revision = done.revision.checked_add(2)?;
+    Some(done)
+}
+
 /// A window may authorize one imminent occurrence. No authority is stored
 /// on disk. Compare the *entire* reviewed copy, fresh task and revision while
 /// holding the board lock, including when another instance queued it first.
@@ -309,6 +322,7 @@ pub fn claim_next(
     expected: &Schedule,
     step: usize,
     branch: &str,
+    previous: Option<&super::Item>,
     now: i64,
     allowed: impl Fn() -> bool,
 ) -> Result<(super::Run, Schedule)> {
@@ -338,6 +352,15 @@ pub fn claim_next(
         *actual == at && &reviewed == current,
         "Schedule changed. Launch manually."
     );
+    if let Some(done) = previous {
+        ensure!(
+            done.phase == Phase::Done
+                && done.schedule == Some(expected.id)
+                && board.get(done.id) == Some(done)
+                && run_lock(path, done.id).is_ok(),
+            "Previous attempt must be approved and closed. Launch manually."
+        );
+    }
     let mut items = reviewed.flow.expand(*first, "")?;
     for item in &mut items {
         item.schedule = Some(expected.id);

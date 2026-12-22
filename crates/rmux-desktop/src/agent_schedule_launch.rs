@@ -1,4 +1,4 @@
-//! One-shot authority lives only in the approving window's async job.
+//! Bounded authority lives only in the approving window's async job.
 //! No saved schedule, timestamp or task file can authorize a process by itself.
 use super::*;
 use std::{
@@ -128,6 +128,9 @@ pub(super) struct Review {
     tree: git::WorktreePlan,
     runtime: Runtime,
     minutes: u64,
+    upcoming: Vec<(i64, git::WorktreePlan)>,
+    repeat: bool,
+    previous: Option<tasks::Item>,
 }
 type Resolve = fn(&Spec, &git::WorktreePlan) -> Result<Runtime>;
 impl Review {
@@ -151,13 +154,58 @@ impl Review {
             &branch,
         )?;
         let runtime = resolve(spec, &tree)?;
+        // Freeze each destination and instant at review. No rolling extension.
+        let mut upcoming = Vec::new();
+        if schedule.flow.steps.len() == 1 {
+            let times =
+                time::Timing::parse(&schedule.expression, &schedule.zone)?.preview(at - 1)?;
+            if times.first() == Some(&at) && times.len() == 3 {
+                for &next in &times[1..] {
+                    let name = format!("rmux/scheduled-{:08x}-{next}", schedule.id as u32);
+                    let Ok(plan) = git::plan(&spec.directory, &tree.base, &name) else {
+                        upcoming.clear();
+                        break;
+                    };
+                    if plan.commit != tree.commit
+                        || plan.common != tree.common
+                        || plan.source != tree.source
+                        || plan.path.parent() != tree.path.parent()
+                    {
+                        upcoming.clear();
+                        break;
+                    }
+                    upcoming.push((next, plan));
+                }
+            }
+        }
         Ok(Self {
+            upcoming,
+            repeat: false,
+            previous: None,
             schedule,
             step,
             tree,
             runtime,
             minutes: 30,
         })
+    }
+    fn remaining(&self) -> usize {
+        1 + if self.repeat { self.upcoming.len() } else { 0 }
+    }
+    fn following(&self, claimed: Schedule, item: &tasks::Item) -> Option<Self> {
+        if !self.repeat {
+            return None;
+        }
+        let (at, tree) = self.upcoming.first()?;
+        if claimed.next != Some(*at) {
+            return None;
+        }
+        let mut next = self.clone();
+        next.schedule = claimed;
+        next.tree = tree.clone();
+        next.upcoming.remove(0);
+        next.previous = Some(scheduler::approved_result(item)?);
+        Some(next)
     }
     fn spec(&self) -> &Spec {
         &self.schedule.flow.steps[self.step].spec
@@ -197,6 +245,7 @@ struct Approval {
     id: u64,
     step: usize,
     at: i64,
+    remaining: usize,
     valid: Arc<AtomicBool>,
     note: String,
 }
@@ -223,7 +272,14 @@ pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
             panel()
                 .child(
                     row()
-                        .child(badge("Approved once", color::accent()))
+                        .child(badge(
+                            if a.remaining == 1 {
+                                "One launch approved".to_string()
+                            } else {
+                                format!("{} launches approved", a.remaining)
+                            },
+                            color::accent(),
+                        ))
                         .child(action("a", "Revoke", cx).ml_auto()),
                 )
                 .child(muted(time::display(&current.zone, a.at)))
@@ -264,21 +320,61 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
     } else {
         "Claude Code"
     };
+    let label = if r.repeat {
+        "Approve 3 runs"
+    } else {
+        "Approve once"
+    };
     let bar = row()
         .child(action("escape", "‹ Back", cx).mr_2())
         .child(title("Review auto-start"))
+        .child(primary(action("enter", label, cx)).py_1().ml_auto());
+    let mut scope = row()
         .child(
-            primary(action("enter", "Approve once", cx))
-                .py_1()
-                .ml_auto(),
-        );
-    let timing = time::display(&r.schedule.zone, r.schedule.next.unwrap());
-    let task = panel()
-        .child(
-            row()
-                .child(badge("Next run only", color::accent()).mr_2())
-                .child(muted(timing)),
+            badge(
+                if r.repeat {
+                    "Next 3 runs"
+                } else {
+                    "Next run only"
+                },
+                color::accent(),
+            )
+            .mr_2(),
         )
+        .child(muted(r.schedule.zone.clone()));
+    if !r.upcoming.is_empty() {
+        scope = scope.child(
+            action(
+                "r",
+                if r.repeat {
+                    "Use one run"
+                } else {
+                    "Use 3 runs"
+                },
+                cx,
+            )
+            .ml_auto(),
+        );
+    }
+    let mut dates = panel().child(scope);
+    let instants =
+        std::iter::once(r.schedule.next.unwrap()).chain(r.upcoming.iter().map(|(at, _)| *at));
+    for (i, at) in instants.take(r.remaining()).enumerate() {
+        dates = dates.child(
+            row().child(muted(format!("Run {}", i + 1)).mr_2()).child(
+                div()
+                    .text_sm()
+                    .text_color(color::foreground())
+                    .child(time::display(&r.schedule.zone, at)),
+            ),
+        );
+    }
+    if r.repeat {
+        dates = dates.child(muted(
+            "Approve each result and close its terminal before the next run. A missed or blocked launch ends approval."
+        ));
+    }
+    let task = panel()
         .child(
             row()
                 .child(title(spec.workspace.clone()))
@@ -287,8 +383,15 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
         .child(div().text_sm().child(spec.task.clone()))
         .child(muted(format!("Provider · {}", r.runtime.program.display())))
         .child(field(t, 0, "Model ID · Leave blank for provider default"));
-    let tree = panel()
-        .child(title("New worktree").text_base())
+    let mut tree = panel()
+        .child(
+            title(if r.repeat {
+                "New worktree per run"
+            } else {
+                "New worktree"
+            })
+            .text_base(),
+        )
         .child(muted(format!(
             "From {} · {}",
             r.tree.source.display(),
@@ -299,9 +402,25 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
                 .text_sm()
                 .font_family(FONT_FAMILY)
                 .child(r.tree.commit.clone()),
-        )
-        .child(muted(format!("Branch · {}", r.tree.branch)))
-        .child(muted(r.tree.path.display().to_string()));
+        );
+    if r.repeat {
+        tree = tree.child(muted(format!(
+            "Worktrees in {}",
+            r.tree.path.parent().unwrap().display()
+        )));
+        for plan in std::iter::once(&r.tree).chain(r.upcoming.iter().map(|(_, plan)| plan)) {
+            tree = tree.child(muted(format!(
+                "{}  ·  {}",
+                plan.branch,
+                plan.path.file_name().unwrap().to_string_lossy()
+            )));
+        }
+    } else {
+        tree = tree
+            .child(muted(format!("Branch · {}", r.tree.branch)))
+            .child(muted(r.tree.path.display().to_string()));
+    }
+
     let policy = panel()
         .child(limits)
         .child(muted(
@@ -318,6 +437,7 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
         .flex_col()
         .gap_3()
         .child(bar)
+        .child(dates)
         .child(task)
         .child(tree)
         .child(policy)
@@ -359,6 +479,7 @@ impl Root {
                     t.fields.clear();
                     b.focus.focus(w);
                 }
+                "r" if !review.upcoming.is_empty() => review.repeat = !review.repeat,
                 "1" | "2" | "3" => {
                     review.minutes = [15, 30, 60][(key.as_bytes()[0] - b'1') as usize]
                 }
@@ -380,8 +501,21 @@ impl Root {
                     let Some(permit) = cx.global::<PromptGate>().acquire() else {
                         return true;
                     };
+                    let (question, label, scope) = if review.repeat {
+                        (
+                            "Approve three automatic launches?",
+                            "Approve 3 runs",
+                            "at the three listed times, each in a new worktree. Approve and close each attempt before the next launch",
+                        )
+                    } else {
+                        (
+                            "Approve one automatic launch?",
+                            "Approve once",
+                            "in a new worktree at the next scheduled time",
+                        )
+                    };
                     let note = format!(
-                        "Send this prompt to {} in a new worktree at the next scheduled time. Stop the terminal after {} minutes, even if it is waiting for input. CLI permissions and charges apply. Future runs require fresh approval.",
+                        "Send this prompt to {} {scope}. Stop each terminal after {} minutes, even if waiting for input. CLI permissions and charges apply. Later runs require fresh approval.",
                         if model.is_empty() {
                             "the provider default"
                         } else {
@@ -391,9 +525,9 @@ impl Root {
                     );
                     let answer = w.prompt(
                         PromptLevel::Warning,
-                        "Approve one automatic launch?",
+                        question,
                         Some(&note),
-                        &["Cancel", "Approve once"],
+                        &["Cancel", label],
                         cx,
                     );
                     cx.spawn_in(w, async move |root, cx| {
@@ -523,7 +657,7 @@ impl Root {
         w: &mut Window,
         cx: &mut Cx,
         resolve: Resolve,
-        now: impl Fn() -> i64 + Send + 'static,
+        now: impl Fn() -> i64 + Send + Sync + 'static,
     ) {
         let at = review.schedule.next.unwrap();
         let valid = Arc::new(AtomicBool::new(true));
@@ -532,6 +666,7 @@ impl Root {
             id: review.schedule.id,
             step: review.step,
             at,
+            remaining: review.remaining(),
             valid: valid.clone(),
             note: format!(
                 "{} · {} min limit · New worktree · {}",
@@ -558,75 +693,91 @@ impl Root {
             cx.on_release(move |_, cx| finish(cx, &flag, "Approving window closed.".into()));
         cx.spawn_in(w, async move |root, cx| {
             let _keep = (prefs, baseline, released);
-            while valid.load(Ordering::Acquire) && now() < at {
-                let wait = (at - now()).clamp(1, 15);
-                cx.background_executor()
-                    .timer(Duration::from_secs(wait as u64))
-                    .await;
-            }
-            if !valid.load(Ordering::Acquire) {
-                return;
-            }
-            let settings = cx
-                .update(|_, cx| {
-                    root.update(cx, |r, cx| {
-                        if tasks::path(cx).as_ref() != Some(&path)
-                            || r.command_launching
-                            || r.workspace_state.entries.len() >= 64
-                            || r.automation_available(cx).is_err()
-                        {
-                            return None;
-                        }
-                        let prefs = cx.global::<Preferences>();
-                        Some(LaunchSettings {
-                            scroll: prefs.scrollback_bytes(),
-                            colors: prefs.terminal_colors(),
-                            palette: prefs.effective_palette(),
+            let mut review = review;
+            let now = Arc::new(now);
+            loop {
+                let at = review.schedule.next.unwrap();
+                while valid.load(Ordering::Acquire) && now() < at {
+                    let wait = (at - now()).clamp(1, 15);
+                    cx.background_executor()
+                        .timer(Duration::from_secs(wait as u64))
+                        .await;
+                }
+                if !valid.load(Ordering::Acquire) {
+                    return;
+                }
+                let settings = cx
+                    .update(|_, cx| {
+                        root.update(cx, |r, cx| {
+                            if tasks::path(cx).as_ref() != Some(&path)
+                                || r.command_launching
+                                || r.workspace_state.entries.len() >= 64
+                                || r.automation_available(cx).is_err()
+                            {
+                                return None;
+                            }
+                            let prefs = cx.global::<Preferences>();
+                            Some(LaunchSettings {
+                                scroll: prefs.scrollback_bytes(),
+                                colors: prefs.terminal_colors(),
+                                palette: prefs.effective_palette(),
+                            })
                         })
                     })
-                })
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
-            let Some(settings) = settings else {
-                let _ = cx.update(|_, cx| {
-                    finish(
-                        cx,
-                        &valid,
-                        "Window unavailable. Check the queue for manual launch.".into(),
-                    )
-                });
-                return;
-            };
-            let flag = valid.clone();
-            let executor = cx.background_executor().clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    review.launch(&path, &model, settings, resolve, &flag, executor, now)
-                })
-                .await;
-            let _ = cx.update(|w, cx| {
-                let note = match result {
-                    Ok(launch) => {
-                        let id = launch.run.as_ref().unwrap().item.id;
-                        match root
-                            .update(cx, |r, cx| r.attach_launch(launch, w, cx))
-                            .and_then(|x| x)
-                        {
-                            Ok(_) => format!(
-                                "Started task #{id} in a background workspace. Refresh for history."
-                            ),
-                            Err(_) => {
-                                format!("Could not attach task #{id}. Check its retained worktree.")
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten();
+                let Some(settings) = settings else {
+                    let _ = cx.update(|_, cx| {
+                        finish(
+                            cx,
+                            &valid,
+                            "Window unavailable. Check the queue for manual launch.".into(),
+                        )
+                    });
+                    return;
+                };
+                let flag = valid.clone();
+                let executor = cx.background_executor().clone();
+                let job = {
+                    let path = path.clone();
+                    let model = model.clone();
+                    let now = now.clone();
+                    async move { review.launch(&path, &model, settings, resolve, &flag, executor, || now()) }
+                };
+                let result = cx.background_executor().spawn(job).await;
+                let next = cx.update(|w, cx| {
+                    scheduler::changed(cx);
+                    let note = match result {
+                        Ok((launch, following)) => {
+                            let id = launch.run.as_ref().unwrap().item.id;
+                            match root
+                                .update(cx, |r, cx| r.attach_launch(launch, w, cx))
+                                .and_then(|x| x)
+                            {
+                                Ok(_) => {
+                                    if let Some(next) = following && valid.load(Ordering::Acquire) {
+                                        let a = cx.global_mut::<Approval>();
+                                        a.at = next.schedule.next.unwrap();
+                                        a.remaining = next.remaining();
+                                        cx.refresh_windows();
+                                        return Some(next);
+                                    }
+                                    format!("Started task #{id} in a background workspace. Refresh for history.")
+                                },
+                                Err(_) => {
+                                    format!("Could not attach task #{id}. Check its retained worktree.")
+                                }
                             }
                         }
-                    }
-                    Err(e) => format!("Auto-start stopped. {e}"),
-                };
-                scheduler::changed(cx);
-                finish(cx, &valid, note);
-            });
+                        Err(e) => format!("Auto-start stopped. {e}"),
+                    };
+                    finish(cx, &valid, note);
+                    None
+                });
+                let Ok(Some(next)) = next else { break };
+                review = next;
+            }
         })
         .detach();
     }
@@ -642,7 +793,7 @@ impl Review {
         valid: &AtomicBool,
         executor: gpui::BackgroundExecutor,
         now: impl Fn() -> i64,
-    ) -> Result<PreparedLaunch> {
+    ) -> Result<(PreparedLaunch, Option<Self>)> {
         let at = self.schedule.next.unwrap();
         let allowed = || valid.load(Ordering::Acquire) && (at..at + 60).contains(&now());
         ensure!(allowed(), "Approval expired.");
@@ -656,6 +807,7 @@ impl Review {
             &self.schedule,
             self.step,
             &self.tree.branch,
+            self.previous.as_ref(),
             now(),
             allowed,
         )?;
@@ -718,19 +870,23 @@ impl Review {
             })
             .detach();
         let spec = self.spec();
-        Ok(PreparedLaunch {
-            path: self.tree.path.clone(),
-            first,
-            second: None,
-            capture: None,
-            membership: None,
-            usage: None,
-            run: Some(run),
-            name: spec.workspace.clone(),
-            only: false,
-            provider: spec.provider,
-            summary: spec.task.chars().take(160).collect(),
-        })
+        let following = self.following(claimed_schedule, &run.item);
+        Ok((
+            PreparedLaunch {
+                path: self.tree.path.clone(),
+                first,
+                second: None,
+                capture: None,
+                membership: None,
+                usage: None,
+                run: Some(run),
+                name: spec.workspace.clone(),
+                only: false,
+                provider: spec.provider,
+                summary: spec.task.chars().take(160).collect(),
+            },
+            following,
+        ))
     }
 }
 
@@ -817,14 +973,22 @@ mod tests {
             })
             .unwrap();
             cx.run_until_parked();
-            keys(cx, "1 enter");
+            keys(cx, if privacy { "1 r enter" } else { "1 enter" });
             cx.simulate_prompt_answer("Cancel");
             cx.run_until_parked();
             cx.update(|cx| assert!(active(cx).is_none()));
             keys(cx, "enter");
-            cx.simulate_prompt_answer("Approve once");
+            cx.simulate_prompt_answer(if privacy {
+                "Approve 3 runs"
+            } else {
+                "Approve once"
+            });
             cx.run_until_parked();
-            cx.update(|cx| assert!(active(cx).unwrap().note.contains("15 min")));
+            cx.update(|cx| {
+                let a = active(cx).unwrap();
+                assert!(a.note.contains("15 min"));
+                assert_eq!(a.remaining, if privacy { 3 } else { 1 });
+            });
             if privacy {
                 cx.update(|cx| cx.global_mut::<Preferences>().agents_privacy = true);
                 cx.run_until_parked();
@@ -837,13 +1001,90 @@ mod tests {
     }
 
     #[gpui::test]
+    fn agent_schedule_three_runs_require_exact_previous_attempt(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let settings = LaunchSettings {
+            scroll: 4096,
+            colors: [None; 3],
+            palette: None,
+        };
+        let mut review = Review::build(schedule, fake).unwrap();
+        assert_eq!(review.remaining(), 1);
+        review.repeat = true;
+        let exec = cx.background_executor.clone();
+        let attempt = |r: &Review| {
+            r.launch(
+                &path,
+                "test-1",
+                settings,
+                fake,
+                &AtomicBool::new(true),
+                exec.clone(),
+                || r.schedule.next.unwrap(),
+            )
+        };
+        for left in (1..=3).rev() {
+            assert_eq!(review.remaining(), left);
+            if let Some(done) = &review.previous {
+                assert_eq!(tasks::load(&path).unwrap().get(done.id), Some(done));
+                let mut stale = review.clone();
+                stale.previous.as_mut().unwrap().attempt_id = None;
+                assert!(attempt(&stale).is_err());
+                assert!(!review.tree.path.exists());
+            }
+            let (launch, next) = attempt(&review).unwrap();
+            let run = launch.run.as_ref().unwrap();
+            run.report(Action::Submit).unwrap();
+            let id = run.item.id;
+            let shutdown = launch.first.session.shutdown_handle();
+            shutdown.request().unwrap();
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if shutdown.is_finished() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(shutdown.is_finished());
+            drop(launch);
+            cx.run_until_parked();
+            cx.background_executor.advance_clock(Duration::from_secs(3));
+            cx.run_until_parked();
+            let item = tasks::load(&path).unwrap().get(id).unwrap().clone();
+            assert_eq!(item.phase, Phase::Review);
+            tasks::change(&path, Change::Edit(item, Action::Approve)).unwrap();
+            if left == 1 {
+                assert!(next.is_none());
+                break;
+            }
+            let following = next.unwrap();
+            assert_ne!(review.tree.path, following.tree.path);
+            assert_eq!(review.tree.commit, following.tree.commit);
+            review = following;
+        }
+        let b = tasks::load(&path).unwrap();
+        assert_eq!(b.schedules[0].history.len(), 3);
+        assert!(b.schedules[0].next.is_some());
+        assert_eq!(b.items.iter().filter(|i| i.phase == Phase::Done).count(), 3);
+    }
+
+    #[gpui::test]
     fn agent_schedule_window_timer_dispatches_once(cx: &mut gpui::TestAppContext) {
+        check_timer(cx, false)
+    }
+    #[gpui::test]
+    fn agent_schedule_overlap_ends_series(cx: &mut gpui::TestAppContext) {
+        check_timer(cx, true)
+    }
+    fn check_timer(cx: &mut gpui::TestAppContext, repeat: bool) {
         use std::sync::atomic::AtomicI64;
         let (_dir, path, schedule) = fixture(cx).unwrap();
         let at = schedule.next.unwrap();
         let clock = Arc::new(AtomicI64::new(at - 2));
         let now = clock.clone();
-        let review = Review::build(schedule, fake).unwrap();
+        let mut review = Review::build(schedule, fake).unwrap();
+        review.repeat = repeat;
+        let second = review.upcoming[0].0;
         let h = cx.add_window(workspace);
         cx.run_until_parked();
         let count = h
@@ -868,13 +1109,27 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             let a = cx.global::<Approval>();
-            assert!(a.note.contains("Started task #2"), "{}", a.note);
-            assert!(active(cx).is_none());
+            if repeat {
+                assert_eq!(active(cx).unwrap().at, second);
+                assert_eq!(a.remaining, 2);
+            } else {
+                assert!(a.note.contains("Started task #2"), "{}", a.note);
+                assert!(active(cx).is_none());
+            }
         });
         assert_eq!(tasks::load(&path).unwrap().items[1].phase, Phase::Running);
+        if repeat {
+            clock.store(second, Ordering::Release);
+        }
         cx.background_executor
             .advance_clock(Duration::from_secs(15));
         cx.run_until_parked();
+        if repeat {
+            cx.update(|cx| assert!(active(cx).is_none()));
+            let board = tasks::load(&path).unwrap();
+            assert_eq!(board.schedules[0].history[0].outcome, Outcome::Overlap);
+            assert_eq!(board.items.len(), 2);
+        }
         h.update(cx, |r, _, cx| {
             assert_eq!(r.workspace_state.entries.len(), count + 1);
             let workspace = r
@@ -936,7 +1191,8 @@ mod tests {
         let mut stale_base = review.clone();
         stale_base.tree.commit = "bad commit".into();
         assert!(attempt(&stale_base, true, at).is_err());
-        let launch = attempt(&review, true, at).unwrap();
+        let (launch, remaining) = attempt(&review, true, at).unwrap();
+        assert!(remaining.is_none());
         assert!(attempt(&review, true, at).is_err());
         let shutdown = launch.first.session.shutdown_handle();
         for _ in 0..100 {

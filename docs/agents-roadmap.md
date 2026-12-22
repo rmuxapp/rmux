@@ -47,7 +47,9 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 Local queueing is implemented under **Agents → Tasks → Schedules**.
 Dependency gates determine which tasks are ready. A schedule determines
 when to create a new run. Launch defaults to manual. On Unix a window can
-approve the first ready step of one upcoming run. Ongoing workflow execution,
+approve the first ready step of one upcoming run. For recurring single tasks,
+the user can approve three specific runs with a review gate between them.
+Ongoing workflow execution,
 full provider policy validation and designated-host operation remain open.
 
 - [ ] **Agents → Schedules**. Schedule a saved task or an entire workflow.
@@ -326,3 +328,15 @@ coalescing, retries, immediate claims, popup expiry, stale clicks, routing
 and privacy. Dark 1280 × 880 and light 720 × 740 offscreen renders used
 sample data. Native OS delivery and clicks, sleep and wake, and simultaneous
 real windows still need live verification.
+
+### Bounded recurring approval evidence
+
+50 focused desktop tests passed. A simulated clock drove three distinct
+launches in temporary Git worktrees with real PTYs and a stand-in provider.
+Each later claim required the original attempt after exactly Submit and
+Approve. A changed attempt was rejected, and no fourth launch was authorized.
+A virtual window timer encountered an overlapping terminal on the second
+date, recorded the overlap and dropped the remaining approval. Virtual UI
+tests covered cancelling, switching scope, confirming and revoking.
+Offscreen renders covered dark and narrow light layouts. These tests do
+not cover live providers, real calendar waits or unattended workflow chains.

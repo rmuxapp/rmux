@@ -723,7 +723,7 @@ an automatic start has time to claim it. Privacy mode suppresses alerts.
 For alerts while rmux is in the background, also enable desktop
 notifications in **Settings → Notifications** and allow them in your OS.
 
-#### Approve one scheduled launch
+#### Approve scheduled launches
 
 On macOS and Linux, select a future schedule and press **A**. Review the
 first ready step, its prompt, provider, source commit and new worktree.
@@ -738,11 +738,23 @@ even if the agent is waiting for input. CLI permissions, hooks and charges
 apply. rmux cannot enforce a spending limit. Only approve trusted repositories
 and provider installations.
 
+For a recurring single task, press **R** outside the model field to switch
+between one launch and the next three. The option appears when rmux can
+plan three separate worktrees at the same commit. Check the dates, time
+zone, branch names and folders, then confirm **Approve 3 runs**. Each run
+uses the same reviewed prompt, model and time limit. The approval ends
+after those dates. It never renews itself.
+
+Before the next time, approve the previous result in Tasks and close the
+terminal. A missed launch, overlap, failed or retried attempt, or changed
+target stops the remaining automatic launches. The schedule can still
+queue tasks for manual launch. Check **H** for what happened.
+
 **A** revokes pending approval. Keep the approving window open and settings
 unchanged. Closing that window, restarting rmux or changing preferences
 discards approval. Revocation leaves running terminals alone. Each profile
-has one automatic terminal slot. Other steps, catch-up runs and later
-occurrences still require manual launch or fresh approval.
+has one automatic terminal slot. Other steps, catch-up runs and dates outside
+the approved set still require manual launch or fresh approval.
 
 If the time passes, the window is busy, or the reviewed task, Git target
 or checked provider files change, check **R** for task status. Inspect
