@@ -125,6 +125,24 @@ pub struct Item {
     revision: u64,
 }
 
+impl Item {
+    pub fn fresh_branch(&self) -> String {
+        let branch = format!("rmux/task-{}-{}", self.id, u64::from(self.attempts) + 1);
+        // A user may have chosen the generated name on the previous attempt.
+        if self
+            .checkout
+            .as_ref()
+            .map_or(self.spec.branch.as_str(), |tree| tree.branch.as_str())
+            .replace('/', "-")
+            .eq_ignore_ascii_case(&branch.replace('/', "-"))
+        {
+            format!("{branch}-retry")
+        } else {
+            branch
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Board {
@@ -277,9 +295,14 @@ fn run_lock(path: &Path, id: u64) -> Result<Arc<Lease>> {
         .context("This task still has a running terminal. Close it before retrying.")
 }
 
+// Serialize short writes from simultaneous provider reports before loading
+// and comparing the exact task revision. Never retry a mutation or a spawn.
+fn board_lock(path: &Path) -> Result<Arc<Lease>> {
+    Lease::acquire_with_wait(path.to_owned(), std::time::Duration::from_millis(200))
+}
+
 fn apply(path: &Path, change: Change) -> Result<(Board, Option<Run>)> {
-    let _lock = Lease::acquire(path.to_path_buf())
-        .context("Another window is updating tasks. Refresh and retry.")?;
+    let _lock = board_lock(path).context("Another window is updating tasks. Refresh and retry.")?;
     let mut board = load(path)?;
     let (run, _guard) = mutate(path, &mut board, change)?;
     persist(path, &board)?;
@@ -371,6 +394,11 @@ fn mutate(
                     Action::Fail if matches!(next.phase, Running | Review) => next.phase = Failed,
                     Action::Retry if matches!(next.phase, Failed | Cancelled) => {
                         guard = Some(run_lock(path, next.id)?);
+                        // Keep the prior attempt's checkout links until launch. Save
+                        // the new proposal so device and desktop reviews agree.
+                        if next.spec.isolated && next.attempts > 0 {
+                            next.spec.branch = next.fresh_branch();
+                        }
                         next.phase = Queued;
                     }
                     Action::Delete if matches!(next.phase, Failed | Cancelled | Done) => {
@@ -407,7 +435,7 @@ fn persist(path: &Path, board: &Board) -> Result<()> {
 /// before any worktree is created, and drops every acquired lease.
 pub fn claim_team(path: &Path, members: Vec<(Item, Spec)>) -> Result<Vec<Run>> {
     ensure!(members.len() >= 2, "Choose at least two tasks.");
-    let _lock = Lease::acquire(path.to_owned()).context("Board is busy. Refresh and retry.")?;
+    let _lock = board_lock(path).context("Board is busy. Refresh and retry.")?;
     let mut board = load(path)?;
     let mut runs = vec![];
     for (item, spec) in members {
@@ -444,8 +472,7 @@ impl Run {
     /// Capture the actual worktree after creation, before starting the PTY.
     /// A stale attempt cannot rebind a retried or cancelled task.
     pub fn bind_checkout(&mut self, checkout: Checkout) -> Result<()> {
-        let _lock =
-            Lease::acquire(self.path.clone()).context("Task board busy. Retry the launch.")?;
+        let _lock = board_lock(&self.path).context("Task board busy. Retry the launch.")?;
         let mut board = load(&self.path)?;
         let item = board
             .items
@@ -597,6 +624,69 @@ mod tests {
         edit(1, Action::Delete)?;
         Ok(())
     }
+    #[test]
+    fn agent_tasks_requeue_preserves_unstarted_branch_and_avoids_previous_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("tasks.json");
+        let mut launch = spec(dir.path());
+        launch.isolated = true;
+        launch.branch = "rmux-task-1-2".into();
+        let board = change(&file, Change::Add(launch.clone()))?;
+        let edit = |b: Board, action| change(&file, Change::Edit(b.items[0].clone(), action));
+        let board = edit(edit(board, Action::Cancel)?, Action::Retry)?;
+        assert_eq!(board.items[0].spec, launch);
+        let mut run = Run::start(&file, board.items[0].clone(), launch.clone())?;
+        run.bind_checkout(Checkout {
+            root: dir.path().into(),
+            git_dir: dir.path().join(".git"),
+            branch: launch.branch.clone(),
+            filesystem_id: None,
+        })?;
+        run.report(Action::Fail)?;
+        drop(run);
+        let board = edit(load(&file)?, Action::Retry)?;
+        assert_eq!(board.items[0].spec.branch, "rmux/task-1-2-retry");
+        let board = edit(edit(board, Action::Cancel)?, Action::Retry)?;
+        assert_eq!(board.items[0].spec.branch, "rmux/task-1-2-retry");
+        assert_eq!(board.items[0].spec.base, launch.base);
+        Ok(())
+    }
+
+    #[test]
+    fn agent_tasks_transient_contention_preserves_manual_decision() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("tasks.json");
+        let launch = spec(dir.path());
+        let b = change(&file, Change::Add(launch.clone()))?;
+        let run = Run::start(&file, b.items[0].clone(), launch)?;
+        let hold = Lease::acquire(file.clone())?;
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(hold);
+        });
+        run.report(Action::Submit)?;
+        writer.join().unwrap();
+        let guard = Lease::acquire(file.clone())?;
+        let mut board = load(&file)?;
+        let expected = board.items[0].clone();
+        let pending = Change::Edit(expected.clone(), Action::Approve);
+        let path = file.clone();
+        let stale = std::thread::spawn(move || change(&path, pending));
+        mutate(&file, &mut board, Change::Edit(expected, Action::Cancel))?;
+        persist(&file, &board)?;
+        drop(guard);
+        assert!(
+            stale
+                .join()
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("Task changed")
+        );
+        assert_eq!(load(&file)?.items[0].phase, Phase::Cancelled);
+        Ok(())
+    }
+
     #[test]
     fn agent_tasks_retry_lock_and_file_integrity() -> Result<()> {
         let dir = tempfile::tempdir()?;

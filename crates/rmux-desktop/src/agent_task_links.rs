@@ -1,7 +1,7 @@
 //! The task board and schedule history share the same attempt-specific links.
 use super::*;
 
-pub(super) fn actions(mut body: Div, item: &Item, cx: &Cx) -> Div {
+pub(super) fn actions(mut body: Div, item: &Item, displayed_branch: Option<&str>, cx: &Cx) -> Div {
     if item.attempt_id.is_none() {
         return body;
     }
@@ -19,11 +19,22 @@ pub(super) fn actions(mut body: Div, item: &Item, cx: &Cx) -> Div {
         bar = bar.child(muted("Terminal offline"));
     }
     if let Some(target) = &item.checkout {
-        body = body.child(muted(format!(
-            "{} · {}",
-            target.branch,
-            target.root.display()
-        )));
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_t_1()
+            .border_color(color::border())
+            .pt_2()
+            .when(item.phase == Phase::Queued, |d| {
+                d.child(title(format!("Previous attempt · {}", target.branch)).text_sm())
+            })
+            .when(
+                item.phase != Phase::Queued && displayed_branch != Some(target.branch.as_str()),
+                |d| d.child(title(target.branch.clone()).text_sm()),
+            )
+            .child(muted(target.root.display().to_string()));
+        body = body.child(section);
         bar = bar
             .child(button_for("task-checkout", "Worktree", "g"))
             .child(button_for("task-review", "Changes", "v"));

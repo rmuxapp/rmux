@@ -578,38 +578,41 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         .flex()
         .flex_col()
         .gap_2()
-        .max_h(px(if width < 670. { 180. } else { 480. }))
+        .max_h(px(if width < 670. { 136. } else { 480. }))
         .when(width >= 670., |d| d.w(px(260.)).flex_shrink_0());
     for (i, x) in s.board.items.iter().enumerate() {
         let (label, tint) = phase(x);
-        list = list.child(
-            button(("task-item", i), "", i == s.selected, cx, move |r, _, _| {
-                let t = r.tool();
-                t.tasks.selected = i;
-                t.tasks.dependency = None;
-                t.message.clear();
-            })
-            .flex_col()
-            .items_start()
-            .flex_shrink_0()
-            .p_3()
-            .child(
-                row()
-                    .child(badge(label, tint))
-                    .child(muted(format!("#{}", x.id)))
-                    .when(x.schedule.is_some(), |d| d.child(muted("Scheduled")))
-                    .when(s.team.selected.contains(&x.id), |d| {
-                        d.child(badge("✓ Team", color::accent()))
-                    }),
-            )
-            .child(
-                title(x.spec.workspace.clone())
-                    .text_base()
-                    .w_full()
-                    .truncate(),
-            )
-            .child(muted(task_preview(&x.spec.task)).w_full().truncate()),
-        );
+        let card = button(("task-item", i), "", i == s.selected, cx, move |r, _, _| {
+            let t = r.tool();
+            t.tasks.selected = i;
+            t.tasks.dependency = None;
+            t.message.clear();
+        })
+        .flex_shrink_0();
+        let team = s.team.selected.contains(&x.id);
+        let name = title(x.spec.workspace.clone()).text_base().truncate();
+        list = list.child(if width < 670. {
+            card.h(px(40.))
+                .w_full()
+                .gap_2()
+                .child(muted(format!("#{}", x.id)))
+                .child(name.min_w_0().flex_1())
+                .when(team, |d| d.child(badge("✓ Team", color::accent())))
+                .child(badge(label, tint))
+        } else {
+            card.flex_col()
+                .items_start()
+                .p_3()
+                .child(
+                    row()
+                        .child(badge(label, tint))
+                        .child(muted(format!("#{}", x.id)))
+                        .when(x.schedule.is_some(), |d| d.child(muted("Scheduled")))
+                        .when(team, |d| d.child(badge("✓ Team", color::accent()))),
+                )
+                .child(name.w_full())
+                .child(muted(task_preview(&x.spec.task)).w_full().truncate())
+        });
     }
     let spec = &item.spec;
     let (label, tint) = phase(item);
@@ -624,14 +627,15 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 "Claude Code"
             },
             item.attempts
-        ))))
+        ))).when(item.schedule.is_some(), |d| d.child(muted("Scheduled"))))
         .child(title(spec.workspace.clone()))
         .when(!s.board.host_allows(item) && matches!(item.phase,Queued|Failed|Cancelled), |d| d.child(
             muted("Launch requires the original host assignment. Released steps cannot be reassigned.").text_color(color::warning())
         ))
         .child(muted(spec.directory.display().to_string()))
         .when(spec.isolated, |d| {
-            d.child(muted(format!("Worktree · {} → {}", spec.base, spec.branch)))
+            let label = if item.phase == Queued && item.attempts > 0 { "Next worktree" } else { "Worktree" };
+            d.child(muted(format!("{label} · {} → {}", spec.base, spec.branch)))
         })
         .child(
             div()
@@ -718,7 +722,19 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         } else {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
-        detail = links::actions(detail.child(buttons), item, cx);
+        if spec.isolated
+            && item.attempts > 0
+            && matches!(item.phase, Failed | Cancelled)
+            && s.board.host_allows(item)
+        {
+            detail = detail.child(muted("Requeue suggests a new branch and keeps existing files. Nothing starts until you launch."));
+        }
+        detail = links::actions(
+            detail.child(buttons),
+            item,
+            spec.isolated.then_some(spec.branch.as_str()),
+            cx,
+        );
     }
     body.child(
         div()

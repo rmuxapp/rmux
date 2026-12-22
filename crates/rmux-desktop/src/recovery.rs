@@ -8,6 +8,11 @@ pub(super) struct Lease {
 }
 impl Lease {
     pub fn acquire(path: PathBuf) -> anyhow::Result<Arc<Self>> {
+        Self::acquire_with_wait(path, Duration::ZERO)
+    }
+    // Only for short background transactions. Process and application
+    // ownership checks must always fail immediately on contention.
+    pub fn acquire_with_wait(path: PathBuf, wait: Duration) -> anyhow::Result<Arc<Self>> {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             let mut directories = std::fs::DirBuilder::new();
             directories.recursive(true);
@@ -26,7 +31,16 @@ impl Lease {
             options.mode(0o600);
         }
         let lock = options.open(PathBuf::from(lock_path))?;
-        lock.try_lock().map_err(|error| anyhow::anyhow!("recovery file is in use or cannot be locked: {error}"))?;
+        let started = std::time::Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => anyhow::bail!("recovery file is in use or cannot be locked: {error}"),
+            }
+        }
         // A separate file survives atomic replacement of the checkpoint. Keep
         // the lock file in place: unlinking it could allow two inode owners.
         Ok(Arc::new(Self { path, _lock: lock }))

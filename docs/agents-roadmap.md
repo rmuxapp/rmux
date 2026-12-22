@@ -568,3 +568,24 @@ rejection, shutdown of a real local cat PTY after dropping capture, team
 launch, Hibernate and reviewed mobile recovery. The lock cannot coordinate
 independent CLIs, older builds, distinct lock files or other machines.
 Linux runtime behavior and live Codex and Claude sessions remain unverified.
+
+### Phase 2 follow-up — partial team recovery
+
+After a partial launch the board selects the first failed assignment.
+Requeue stores a fresh branch suggestion for an attempted isolated task
+and retains the previous checkout links until the next launch. Compact
+rows fit three assignments above the detail panel in narrow windows.
+Background task edits, team claims and checkout binding wait up to 200 ms
+for brief board contention before reading and comparing the task revision.
+Process ownership checks still return immediately.
+
+14 focused macOS tests and the desktop development build passed. The virtual
+team test launched two local fixture clients around a missing client, closed
+the channel, requeued the failed member by keyboard and verified that the
+replacement received the original prompt in a new Git worktree. Both other
+terminals stayed open with unchanged task records. Other checks covered
+a stale approval racing cancellation, temporary lock contention, colliding
+branch paths and requeue before first launch. Offscreen GPUI renders used
+synthetic task states at 1280 × 880 dark and 720 × 740 light. Live provider
+retries, native keyboard handling and interruption during checkout remain
+open checks.

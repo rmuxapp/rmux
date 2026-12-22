@@ -735,7 +735,7 @@ require a manual launch.
 | Ready | Press **Enter** to review the prompt and folder. **Launch task** saves any edits and starts the agent. |
 | Dispatched | Check the terminal. A completion report sends work to Review. If no report arrives, use **Send to review** or **Mark failed** manually. |
 | Review | Check the work and confirm **Approve** to mark it Done. Use **M** to mark it failed if it needs another attempt. |
-| Failed or Cancelled | Close the old terminal before using **Requeue**. Review the next attempt and choose a fresh branch if the previous worktree still exists. |
+| Failed or Cancelled | Close the old terminal before using **Requeue**. For isolated retries, check the new branch suggestion in **Review launch**. The previous worktree stays on disk. |
 | Done | Dependent tasks can proceed once their other prerequisites are satisfied. |
 
 **R** refreshes changes from other windows or provider reports. **X** cancels
@@ -968,10 +968,15 @@ in each terminal.
 
 rmux checks all assignments before starting, prepares worktrees in sequence
 and lets the agents run concurrently. The board stays open. If one launch
-fails, check the summary and the affected branch in Worktrees. Successful
-agents continue running, and any created worktrees are kept. Requeue failed
-tasks individually. If startup is interrupted, check the terminal and Git
-state before marking a dispatched task failed or trying again.
+fails, the board selects the first failed assignment from this launch.
+Successful agents continue running. Check the retained worktree with
+**G** or inspect its changes with **V**. Once the failed terminal has
+closed, press **Enter** to requeue that task, then **Enter** again to
+review the proposed branch, base and prompt. Requeue alone starts nothing.
+The previous attempt’s links remain available until the new attempt starts.
+A fresh worktree starts from the selected base and excludes uncommitted
+changes in the old worktree. If startup is interrupted, check the terminal
+and Git state before marking a dispatched task failed or trying again.
 
 ### Share updates through a team channel
 

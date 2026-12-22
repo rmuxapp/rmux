@@ -262,7 +262,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
                 )));
             }
         }
-        detail = links::actions(detail, item, cx)
+        detail = links::actions(detail, item, None, cx)
             .child(row().child(primary(action("enter", "View task", cx)).py_1()));
     } else {
         detail = detail.child(muted("This step was removed from Tasks."));

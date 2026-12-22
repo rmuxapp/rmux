@@ -25,10 +25,15 @@ fn preview(items: Vec<Item>) -> Result<Vec<Member>> {
     let mut members = vec![];
     for item in items {
         let spec = &item.spec;
-        let branch = if spec.isolated && item.attempts == 0 {
+        // Older queued retries can still point at their retained checkout.
+        let retained = item
+            .checkout
+            .as_ref()
+            .is_some_and(|tree| tree.branch == spec.branch);
+        let branch = if spec.isolated && !retained {
             spec.branch.clone()
         } else {
-            format!("rmux/task-{}-{}", item.id, u64::from(item.attempts) + 1)
+            item.fresh_branch()
         };
         let base = if spec.isolated {
             spec.base.as_str()
@@ -345,6 +350,7 @@ impl Root {
         cx.spawn_in(w, async move |root, cx| {
             let mut errors = vec![];
             let mut launched = 0;
+            let mut unsuccessful = Vec::new();
             let assignments = match job.await {
                 Ok(assignments) => assignments,
                 Err(e) => {
@@ -384,6 +390,7 @@ impl Root {
                     .await;
                 let assignment = match checkout {
                     Err(e) => {
+                        unsuccessful.push(id);
                         errors.push(format!("#{id} · {e:#}"));
                         continue;
                     }
@@ -410,7 +417,10 @@ impl Root {
                             );
                         }
                         let launch = assignment.prepare(
-                            settings, remember, membership, usage.then(|| executor.clone()),
+                            settings,
+                            remember,
+                            membership,
+                            usage.then(|| executor.clone()),
                         )?;
                         if let Some(capture) = &launch.capture {
                             capture.protect_shutdown(&launch.first.session, &executor);
@@ -421,6 +431,7 @@ impl Root {
                 let launch = match prepared {
                     Ok(launch) => launch,
                     Err(e) => {
+                        unsuccessful.push(id);
                         errors.push(format!("#{id} · {e:#}"));
                         continue;
                     }
@@ -431,9 +442,12 @@ impl Root {
                     .and_then(|x| x);
                 match attached {
                     Ok(_) => launched += 1,
-                    Err(e) => errors.push(format!(
-                        "#{id} · Check the retained worktree and reconcile the task. {e:#}"
-                    )),
+                    Err(e) => {
+                        unsuccessful.push(id);
+                        errors.push(format!(
+                            "#{id} · Check the retained worktree and reconcile the task. {e:#}"
+                        ));
+                    }
                 }
             }
             let file = path.clone();
@@ -456,6 +470,13 @@ impl Root {
                         if tasks::path(cx).as_ref() == Some(&path) {
                             match board {
                                 Ok(board) => {
+                                    if let Some(pos) = board.items.iter().position(|item| {
+                                        item.phase == Phase::Failed
+                                            && unsuccessful.contains(&item.id)
+                                    }) {
+                                        t.tasks.selected = pos;
+                                        t.tasks.scroll.scroll_to_item(pos);
+                                    }
                                     t.tasks.source = Some(path);
                                     t.tasks.board = board;
                                 }
@@ -682,6 +703,7 @@ mod tests {
         h.update(cx, |r, _, cx| {
             assert_eq!(r.workspace_state.entries.len(), 4, "{}", r.tool().message);
             assert!(r.tool().message.contains("Started 2 of 3"));
+            assert_eq!(r.tool().tasks.selected, 1);
             for index in 2..4 {
                 let terminal = crate::window_view::agent_ui_tests::pane(r, index, cx);
                 assert!(!terminal.read(cx).session.process_exited());
@@ -741,10 +763,64 @@ mod tests {
         .unwrap();
         assert!(!repo.join("received").exists());
         assert_ne!(plans[0].tree.path, plans[2].tree.path);
-        tasks::change(&path, Change::Edit(board.items[1].clone(), Action::Retry)).unwrap();
+        cx.simulate_keystrokes(h.into(), "escape enter");
+        cx.run_until_parked();
+        let queued = tasks::load(&path).unwrap();
+        assert_eq!(queued.items[1].phase, Phase::Queued);
+        assert_eq!(queued.items[1].checkout, board.items[1].checkout);
+        assert_eq!(queued.items[1].spec.branch, "rmux/task-2-2");
+        assert_eq!(queued.items[1].attempts, 1);
         let next = tasks::change(&path, Change::Add(spec(&repo, 1))).unwrap();
         let retry = preview(vec![next.items[1].clone(), next.items[3].clone()]).unwrap();
         assert_ne!(retry[0].tree.path, plans[1].tree.path);
         assert!(plans[1].tree.path.is_dir() && !retry[0].tree.path.exists());
+        cx.simulate_keystrokes(h.into(), "enter");
+        cx.run_until_parked();
+        let retry_client = dir.path().join("retry client");
+        fs::write(
+            &retry_client,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > received\nexec /bin/cat\n",
+        )
+        .unwrap();
+        fs::set_permissions(&retry_client, fs::Permissions::from_mode(0o700)).unwrap();
+        h.update(cx, |r, w, cx| {
+            assert_eq!(r.tool().spec(cx), queued.items[1].spec);
+            r.launch_with(w, cx, None, move |provider, task| {
+                client_command(retry_client, provider, task)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let output = retry[0].tree.path.join("received");
+        let expected = format!("claude\n{}\n", board.items[1].spec.task);
+        for _ in 0..100 {
+            if fs::read_to_string(&output).is_ok_and(|text| text == expected) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(fs::read_to_string(output).unwrap(), expected);
+        let after = tasks::load(&path).unwrap();
+        assert_eq!(after.items[0], board.items[0]);
+        assert_eq!(after.items[2], board.items[2]);
+        assert_eq!(after.items[1].phase, Phase::Running);
+        assert_eq!(after.items[1].attempts, 2);
+        assert_eq!(
+            after.items[1].checkout.as_ref().unwrap().root,
+            retry[0].tree.path
+        );
+        assert!(plans[1].tree.path.is_dir() && !plans[1].tree.path.join("received").exists());
+        h.update(cx, |r, _, cx| {
+            assert_eq!(r.workspace_state.entries.len(), 5);
+            for i in 2..5 {
+                assert!(
+                    !crate::window_view::agent_ui_tests::pane(r, i, cx)
+                        .read(cx)
+                        .session
+                        .process_exited()
+                );
+            }
+        })
+        .unwrap();
     }
 }
