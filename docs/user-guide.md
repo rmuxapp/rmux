@@ -634,8 +634,13 @@ origin without embedded credentials. Privacy mode hides this feature.
 
 The request uses your GitHub CLI account and sends the owner and repository
 name with a read-only query. No local branch, diff, task prompt or terminal
-output is included. Results are kept in the open view. Refresh explicitly
-with **R**. If origin changes, return to Worktrees and verify it again.
+output is included. The snapshot time shows when rmux received the results.
+Press **R** to check again. There is no background polling.
+
+Before loading or opening a link, rmux checks that the worktree and origin
+still match the local preview. If they change, press **Esc** to return to
+Worktrees and verify the repository again. Opening a link uses your browser
+session, which may use a different account from the GitHub CLI.
 
 Use **1** for open pull requests, **2** for open issues, or **Tab** to switch.
 Each view shows the ten most recently updated items and the total open count

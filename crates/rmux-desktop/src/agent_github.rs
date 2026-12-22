@@ -46,12 +46,37 @@ fn identity(url: &str) -> Result<String> {
     );
     Ok(path.to_owned())
 }
-fn origin(dir: &Path) -> Result<String> {
+#[derive(Clone, PartialEq, Eq)]
+struct Remote {
+    repo: String,
+    root: PathBuf,
+    git_dir: PathBuf,
+    #[cfg(unix)]
+    id: (u64, u64),
+}
+fn origin(dir: &Path) -> Result<Remote> {
+    let root = git::worktree_root(dir)?;
     ensure!(
-        git::worktree_root(dir)? == dir.canonicalize()?,
+        root == dir.canonicalize()?,
         "Worktree changed. Refresh Worktrees."
     );
-    identity(&git::origin(dir).context("Cannot read origin. Check the selected worktree.")?)
+    let git_dir = git::git(&root, &["rev-parse", "--absolute-git-dir"])?;
+    let git_dir = Path::new(git_dir.trim_end_matches(['\r', '\n'])).canonicalize()?;
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = git_dir.metadata()?;
+        (meta.dev(), meta.ino())
+    };
+    let repo =
+        identity(&git::origin(&root).context("Cannot read origin. Check the selected worktree.")?)?;
+    Ok(Remote {
+        repo,
+        root,
+        git_dir,
+        #[cfg(unix)]
+        id,
+    })
 }
 fn command(repo: &str) -> Result<Command> {
     let (owner, name) = repo.split_once('/').context("Invalid repository.")?;
@@ -165,7 +190,9 @@ fn check(state: Option<&Check>) -> Div {
 #[derive(Default)]
 pub(super) struct Panel {
     profile: PathBuf,
-    repo: Option<String>,
+    remote: Option<Remote>,
+    checked: Option<String>,
+    permission: std::sync::Arc<()>,
     data: Option<Overview>,
     loading: bool,
     issues: bool,
@@ -173,6 +200,28 @@ pub(super) struct Panel {
     scroll: ScrollHandle,
 }
 impl Panel {
+    pub(super) fn guide(&self) -> &'static [(&'static str, &'static str)] {
+        if self.loading {
+            &[("Esc", "Worktrees")]
+        } else if self.remote.is_none() {
+            &[("R", "Check origin"), ("Esc", "Worktrees")]
+        } else if self.data.is_none() {
+            &[("R", "Load from GitHub"), ("Esc", "Worktrees")]
+        } else if self.url().is_none() {
+            &[("Tab", "View"), ("R", "Refresh"), ("Esc", "Worktrees")]
+        } else {
+            &[
+                ("Tab", "View"),
+                ("↑↓", "Select"),
+                ("Enter", "Browser"),
+                ("R", "Refresh"),
+                ("Esc", "Worktrees"),
+            ]
+        }
+    }
+    fn repo(&self) -> Option<&str> {
+        Some(&self.remote.as_ref()?.repo)
+    }
     fn entries(&self) -> Option<&Entries> {
         self.data.as_ref().map(|d| {
             if self.issues {
@@ -186,7 +235,7 @@ impl Panel {
         let number = self.entries()?.nodes.get(self.selected)?.number;
         Some(format!(
             "https://github.com/{}/{}/{number}",
-            self.repo.as_ref()?,
+            self.repo()?,
             if self.issues { "issues" } else { "pull" }
         ))
     }
@@ -209,27 +258,36 @@ impl Tools {
 }
 async fn lookup(
     path: PathBuf,
-    expected: Option<String>,
+    expected: Option<Remote>,
     build: impl FnOnce(&str) -> Result<Command>,
-) -> Result<(String, Option<Overview>)> {
+) -> Result<(Remote, Option<Overview>)> {
     let repo = origin(&path)?;
     let Some(expected) = expected else {
         return Ok::<_, anyhow::Error>((repo, None));
     };
     ensure!(
-        repo == expected,
+        repo.repo == expected.repo,
         "Origin changed. Return to Worktrees and verify the new repository."
     );
-    let bytes = crate::pull_request::capture(build(&repo)?, Duration::from_secs(10)).await?;
+    ensure!(
+        repo == expected,
+        "Worktree replaced. Return to Worktrees and verify the checkout."
+    );
+    let bytes = crate::pull_request::capture(build(&repo.repo)?, Duration::from_secs(10)).await?;
     ensure!(
         origin(&path)? == repo,
         "Origin changed during lookup. Return to Worktrees."
     );
-    let data = parse(&bytes, &repo)?;
+    let data = parse(&bytes, &repo.repo)?;
     Ok((repo, Some(data)))
 }
 
 impl Root {
+    pub(in crate::window_view) fn enforce_github_settings(&mut self, cx: &App) {
+        if let Some(b) = &mut self.dashboard {
+            b.tools.clear_private_github(cx);
+        }
+    }
     pub(super) fn github_key(&mut self, key: &str, w: &mut Window, cx: &mut Cx) {
         let Some(b) = self.dashboard.as_mut() else {
             return;
@@ -266,12 +324,16 @@ impl Root {
         match key {
             "g" | "r" => {
                 let path = tree.path.clone();
-                let expected = p.repo.clone();
+                let expected = p.remote.clone();
+                let permission = std::sync::Arc::downgrade(&p.permission);
                 p.loading = true;
                 t.message.clear();
                 let job = cx
                     .background_executor()
-                    .spawn(lookup(path, expected, command));
+                    .spawn(lookup(path, expected, move |repo| {
+                        ensure!(permission.upgrade().is_some(), "GitHub lookup cancelled.");
+                        command(repo)
+                    }));
                 t._scan = Some(cx.spawn(async move |root, cx| {
                     let result = job.await;
                     let _ = root.update(cx, |root, cx| {
@@ -286,12 +348,17 @@ impl Root {
                         p.scroll = ScrollHandle::new();
                         match result {
                             Ok((repo, data)) => {
-                                p.repo = Some(repo);
+                                p.remote = Some(repo);
+                                p.checked = data.as_ref().map(|_| {
+                                    use agent_tasks::schedules::time;
+                                    time::display(&time::local(), time::now())
+                                });
                                 p.data = data;
                             }
                             Err(e) => {
                                 p.data = None;
-                                p.repo = None;
+                                p.remote = None;
+                                p.checked = None;
                                 t.message = e.to_string();
                             }
                         }
@@ -314,9 +381,36 @@ impl Root {
                 p.scroll.scroll_to_item(p.selected);
             }
             "enter" => {
-                if let Some(url) = p.url() {
-                    cx.open_url(&url)
-                }
+                let (Some(url), Some(expected)) = (p.url(), p.remote.clone()) else {
+                    return;
+                };
+                let path = tree.path.clone();
+                p.loading = true;
+                let job = cx
+                    .background_executor()
+                    .spawn(async move { origin(&path).is_ok_and(|now| now == expected) });
+                t._scan = Some(cx.spawn(async move |root, cx| {
+                    let matches = job.await;
+                    let _ = root.update(cx, |root, cx| {
+                        let Some(b) = root.dashboard.as_mut() else {
+                            return;
+                        };
+                        let t = &mut b.tools;
+                        t.clear_private_github(cx);
+                        let Some(p) = &mut t.github else { return };
+                        p.loading = false;
+                        if matches && p.url().as_ref() == Some(&url) {
+                            cx.open_url(&url);
+                        } else {
+                            p.data = None;
+                            p.checked = None;
+                            p.remote = None;
+                            t.message =
+                                "Origin or worktree changed. Verify the repository again.".into();
+                        }
+                        cx.notify();
+                    });
+                }));
             }
             _ => {}
         }
@@ -332,20 +426,22 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
     let mut content = div().flex().flex_col().gap_3().w_full();
     let mut header = row()
         .child(title(
-            p.repo
-                .clone()
+            p.repo()
+                .map(str::to_owned)
                 .unwrap_or_else(|| "Git remote · origin".into()),
         ))
         .child(badge("Read only", color::muted()).ml_3());
     if p.loading {
-        return content.child(header).child(muted(if p.repo.is_some() {
+        return content.child(header).child(muted(if p.data.is_some() {
+            "Verifying the local checkout…"
+        } else if p.repo().is_some() {
             "Requesting GitHub status…"
         } else {
             "Checking local origin…"
         }));
     }
     let Some(data) = &p.data else {
-        if p.repo.is_none() {
+        if p.repo().is_none() {
             return content.child(header).child(row().child(control(
                 "r",
                 "Check origin",
@@ -364,6 +460,9 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
         header = header.child(muted(format!("Account · {}", clean(access).to_lowercase())).ml_3());
     }
     content = content.child(header.child(control("r", "Refresh", false, cx).ml_auto()));
+    if let Some(checked) = &p.checked {
+        content = content.child(muted(format!("Snapshot · {checked}")).text_xs());
+    }
     if let Some(branch) = &data.default_branch_ref {
         content = content.child(
             row()
@@ -385,7 +484,7 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
         tabs = tabs.child(tab(
             button(
                 key,
-                format!("{label}  {count}"),
+                format!("{label} ({count})"),
                 active,
                 cx,
                 move |r, w, cx| r.github_key(key, w, cx),
@@ -513,10 +612,20 @@ mod tests {
         let mut value = example();
         let bytes = serde_json::to_vec(&value)?;
         let mut panel = Panel {
-            repo: Some(repo.into()),
+            remote: Some(super::Remote {
+                repo: repo.into(),
+                root: Default::default(),
+                git_dir: Default::default(),
+                #[cfg(unix)]
+                id: (0, 0),
+            }),
             data: Some(parse(&bytes, repo)?),
             ..Default::default()
         };
+        assert!(panel.guide().iter().any(|(key, _)| *key == "Enter"));
+        panel.loading = true;
+        assert_eq!(panel.guide(), &[("Esc", "Worktrees")]);
+        panel.loading = false;
         assert_eq!(
             panel.url().unwrap(),
             "https://github.com/northwind/atlas/pull/241"
@@ -573,12 +682,42 @@ mod tests {
             fake,
         ))?;
         assert_eq!(results.unwrap().pull_requests.nodes.len(), 3);
+        let stale = preview.0.clone();
+        set("other");
+        assert!(
+            futures_lite::future::block_on(super::lookup(path.clone(), Some(stale), |_| panic!(
+                "changed origin must stay local"
+            )))
+            .is_err()
+        );
+        set("northwind");
         let changed =
             futures_lite::future::block_on(super::lookup(path.clone(), Some(preview.0), |repo| {
                 set("other");
                 fake(repo)
             }));
         assert!(changed.is_err());
+        set("northwind");
+        let expected = origin(&path)?;
+        let backup = path.join(".git-old");
+        std::fs::rename(path.join(".git"), &backup)?;
+        assert!(
+            Command::new("git")
+                .current_dir(&path)
+                .arg("init")
+                .arg("--quiet")
+                .status()?
+                .success()
+        );
+        set("northwind");
+        assert!(
+            futures_lite::future::block_on(super::lookup(
+                path.clone(),
+                Some(expected),
+                |_| panic!("replaced worktree must stay local")
+            ))
+            .is_err()
+        );
         Ok(())
     }
 
@@ -623,8 +762,9 @@ mod tests {
             let t = r.tool();
             assert!(t.message.is_empty(), "{}", t.message);
             let p = t.github.as_mut().unwrap();
-            assert_eq!(p.repo.as_deref(), Some("northwind/atlas"));
+            assert_eq!(p.repo(), Some("northwind/atlas"));
             assert!(!p.loading && p.data.is_none());
+            assert_eq!(p.guide()[0], ("R", "Load from GitHub"));
             p.data =
                 Some(parse(&serde_json::to_vec(&example()).unwrap(), "northwind/atlas").unwrap());
         })
@@ -642,6 +782,13 @@ mod tests {
             )
         })
         .unwrap();
+        cx.simulate_keystrokes(h.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/northwind/atlas/issues/239")
+        );
+        cx.simulate_keystrokes(h.into(), "up");
         assert!(
             Command::new("git")
                 .current_dir(&path)
@@ -655,17 +802,22 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        cx.simulate_keystrokes(h.into(), "r");
+        cx.simulate_keystrokes(h.into(), "enter");
         cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/northwind/atlas/issues/239")
+        );
         h.update(cx, |r, _, _| {
-            assert!(r.tool().message.contains("Origin changed"))
+            assert!(r.tool().message.contains("Origin or worktree changed"));
+            assert!(r.tool().github.as_ref().unwrap().url().is_none());
         })
         .unwrap();
         cx.simulate_keystrokes(h.into(), "escape g");
         cx.run_until_parked();
         h.update(cx, |r, _, cx| {
             assert_eq!(
-                r.tool().github.as_ref().unwrap().repo.as_deref(),
+                r.tool().github.as_ref().unwrap().repo(),
                 Some("other/atlas")
             );
             prefs.agents_privacy = true;

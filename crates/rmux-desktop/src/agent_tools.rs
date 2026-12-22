@@ -1830,14 +1830,8 @@ impl Root {
                             ("Tab", "Search"),
                             ("Esc", "Back"),
                         ]
-                    } else if t.github.is_some() {
-                        &[
-                            ("Tab", "View"),
-                            ("↑↓", "Select"),
-                            ("Enter", "Open in browser"),
-                            ("R", "Load / refresh"),
-                            ("Esc", "Worktrees"),
-                        ]
+                    } else if let Some(panel) = &t.github {
+                        panel.guide()
                     } else if t.page == Page::Trees && t.sources.picking {
                         &[
                             ("↑↓", "Source"),

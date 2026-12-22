@@ -662,3 +662,20 @@ privacy, changes during confirmation, keyboard navigation to schedules
 and a loopback model fixture. Offscreen GPUI rendered synthetic reports
 at 1280 × 880 dark and 760 × 820 light. Live model quality and physical
 multi-host operation remain unverified.
+
+### Phase 3 follow-up — GitHub checkout changes
+
+The local preview binds the owner and repository to the resolved worktree
+and Git directory, including device and inode on Unix. Loading checks that
+binding before and after the request. Opening a link verifies it again
+locally. The view shows the snapshot time and limits shortcuts to available
+actions. Privacy and profile changes clear the panel. A request already
+sent cannot be recalled.
+
+Eight focused macOS tests and a desktop development build passed. Git
+fixtures exercised an origin change and a replacement Git directory with
+an identical remote. GPUI recorded a selected issue URL and verified a
+changed origin prevented a subsequent open. Offscreen renders used sample
+data at 1280 × 880 dark and 720 × 740 light. Live GitHub authorization,
+server-side repository transfers and native browser behavior remain
+unverified.
