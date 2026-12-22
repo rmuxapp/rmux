@@ -717,6 +717,15 @@ data at 1280 × 880 dark and 720 × 740 light. Live GitHub authorization,
 server-side repository transfers and native browser behavior remain
 unverified.
 
+Pull requests and issues now keep independent selections by number across
+refreshes. When the selected item leaves the results, the panel removes
+the browser action and prompts for a new selection. The GPUI fixture
+reordered both lists, switched tabs, removed the selected issue and
+verified that Enter left the previous URL unchanged. Ten focused tests
+passed. Offscreen renders covered the pull request list at 1180 × 850 in
+dark mode and the missing issue at 740 × 850 in light mode. Both used
+sample responses.
+
 ### Phase 4 follow-up — mobile screen expiry and draft privacy
 
 The browser counts request time against the screen grant and the six-second

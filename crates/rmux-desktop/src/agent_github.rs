@@ -194,21 +194,28 @@ pub(super) struct Panel {
     checked: Option<String>,
     permission: std::sync::Arc<()>,
     data: Option<Overview>,
-    loading: bool,
+    loading: Option<&'static str>,
     issues: bool,
-    selected: usize,
+    numbers: [Option<u64>; 2],
     scroll: ScrollHandle,
 }
 impl Panel {
     pub(super) fn guide(&self) -> &'static [(&'static str, &'static str)] {
-        if self.loading {
+        if self.loading.is_some() {
             &[("Esc", "Worktrees")]
         } else if self.remote.is_none() {
             &[("R", "Check origin"), ("Esc", "Worktrees")]
         } else if self.data.is_none() {
             &[("R", "Load from GitHub"), ("Esc", "Worktrees")]
-        } else if self.url().is_none() {
+        } else if self.entries().is_some_and(|e| e.nodes.is_empty()) {
             &[("Tab", "View"), ("R", "Refresh"), ("Esc", "Worktrees")]
+        } else if self.url().is_none() {
+            &[
+                ("Tab", "View"),
+                ("↑↓", "Select"),
+                ("R", "Refresh"),
+                ("Esc", "Worktrees"),
+            ]
         } else {
             &[
                 ("Tab", "View"),
@@ -231,8 +238,34 @@ impl Panel {
             }
         })
     }
+    fn install(&mut self, data: Option<Overview>) {
+        if let Some(d) = &data {
+            for (number, list) in self.numbers.iter_mut().zip([&d.pull_requests, &d.issues]) {
+                if number.is_none() {
+                    *number = list.nodes.first().map(|item| item.number);
+                }
+            }
+        } else {
+            self.numbers = [None; 2];
+        }
+        self.data = data;
+        self.restore_scroll();
+    }
+    fn selected(&self) -> Option<usize> {
+        let number = self.numbers[usize::from(self.issues)]?;
+        self.entries()?
+            .nodes
+            .iter()
+            .position(|item| item.number == number)
+    }
+    fn restore_scroll(&mut self) {
+        self.scroll = ScrollHandle::new();
+        if let Some(index) = self.selected() {
+            self.scroll.scroll_to_item(index);
+        }
+    }
     fn url(&self) -> Option<String> {
-        let number = self.entries()?.nodes.get(self.selected)?.number;
+        let number = self.entries()?.nodes.get(self.selected()?)?.number;
         Some(format!(
             "https://github.com/{}/{}/{number}",
             self.repo()?,
@@ -318,7 +351,7 @@ impl Root {
             });
         }
         let Some(p) = t.github.as_mut() else { return };
-        if p.loading {
+        if p.loading.is_some() {
             return;
         }
         match key {
@@ -326,7 +359,11 @@ impl Root {
                 let path = tree.path.clone();
                 let expected = p.remote.clone();
                 let permission = std::sync::Arc::downgrade(&p.permission);
-                p.loading = true;
+                p.loading = Some(if expected.is_some() {
+                    "Requesting GitHub status…"
+                } else {
+                    "Checking local origin…"
+                });
                 t.message.clear();
                 let job = cx
                     .background_executor()
@@ -343,9 +380,7 @@ impl Root {
                         let t = &mut b.tools;
                         t.clear_private_github(cx);
                         let Some(p) = &mut t.github else { return };
-                        p.loading = false;
-                        p.selected = 0;
-                        p.scroll = ScrollHandle::new();
+                        p.loading = None;
                         match result {
                             Ok((repo, data)) => {
                                 p.remote = Some(repo);
@@ -353,10 +388,10 @@ impl Root {
                                     use agent_tasks::schedules::time;
                                     time::display(&time::local(), time::now())
                                 });
-                                p.data = data;
+                                p.install(data);
                             }
                             Err(e) => {
-                                p.data = None;
+                                p.install(None);
                                 p.remote = None;
                                 p.checked = None;
                                 t.message = e.to_string();
@@ -368,24 +403,28 @@ impl Root {
             }
             "1" | "2" | "tab" if p.data.is_some() => {
                 p.issues = if key == "tab" { !p.issues } else { key == "2" };
-                p.selected = 0;
-                p.scroll = ScrollHandle::new();
+                p.restore_scroll();
             }
             "up" | "down" => {
-                let last = p.entries().map_or(0, |e| e.nodes.len().saturating_sub(1));
-                p.selected = if key == "up" {
-                    p.selected.saturating_sub(1)
-                } else {
-                    (p.selected + 1).min(last)
+                let Some(entries) = p.entries() else { return };
+                let Some(last) = entries.nodes.len().checked_sub(1) else {
+                    return;
                 };
-                p.scroll.scroll_to_item(p.selected);
+                let index = match (p.selected(), key) {
+                    (Some(i), "up") => i.saturating_sub(1),
+                    (Some(i), _) => (i + 1).min(last),
+                    (None, "up") => last,
+                    (None, _) => 0,
+                };
+                p.numbers[usize::from(p.issues)] = Some(entries.nodes[index].number);
+                p.scroll.scroll_to_item(index);
             }
             "enter" => {
                 let (Some(url), Some(expected)) = (p.url(), p.remote.clone()) else {
                     return;
                 };
                 let path = tree.path.clone();
-                p.loading = true;
+                p.loading = Some("Verifying the local checkout…");
                 let job = cx
                     .background_executor()
                     .spawn(async move { origin(&path).is_ok_and(|now| now == expected) });
@@ -398,11 +437,11 @@ impl Root {
                         let t = &mut b.tools;
                         t.clear_private_github(cx);
                         let Some(p) = &mut t.github else { return };
-                        p.loading = false;
+                        p.loading = None;
                         if matches && p.url().as_ref() == Some(&url) {
                             cx.open_url(&url);
                         } else {
-                            p.data = None;
+                            p.install(None);
                             p.checked = None;
                             p.remote = None;
                             t.message =
@@ -431,14 +470,8 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
                 .unwrap_or_else(|| "Git remote · origin".into()),
         ))
         .child(badge("Read only", color::muted()).ml_3());
-    if p.loading {
-        return content.child(header).child(muted(if p.data.is_some() {
-            "Verifying the local checkout…"
-        } else if p.repo().is_some() {
-            "Requesting GitHub status…"
-        } else {
-            "Checking local origin…"
-        }));
+    if let Some(status) = p.loading {
+        return content.child(header).child(muted(status));
     }
     let Some(data) = &p.data else {
         if p.repo().is_none() {
@@ -510,7 +543,10 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
         .flex()
         .flex_col()
         .gap_2();
+    let selected = p.selected();
+    let issues = p.issues;
     for (i, item) in entries.nodes.iter().enumerate() {
+        let number = item.number;
         let mut line = row().child(muted(format!("#{}", item.number)));
         if item.is_draft == Some(true) {
             line = line.child(badge("Draft", color::muted()));
@@ -522,11 +558,17 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
             button(
                 ("github-item", i),
                 "",
-                p.selected == i,
+                selected == Some(i),
                 cx,
                 move |r, _, _| {
-                    if let Some(p) = &mut r.tool().github {
-                        p.selected = i
+                    if let Some(p) = &mut r.tool().github
+                        && p.loading.is_none()
+                        && p.issues == issues
+                        && p.entries()
+                            .and_then(|e| e.nodes.get(i))
+                            .is_some_and(|e| e.number == number)
+                    {
+                        p.numbers[usize::from(issues)] = Some(number);
                     }
                 },
             )
@@ -547,6 +589,12 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
             }),
         );
     }
+    let Some(url) = p.url() else {
+        let number = p.numbers[usize::from(issues)].unwrap_or_default();
+        return content.child(list).child(muted(format!(
+            "#{number} is no longer in these results. Use ↑↓ or click to select another item."
+        )));
+    };
     content.child(list).child(
         row()
             .child(muted(format!(
@@ -559,7 +607,11 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
                     "Open on GitHub ↗",
                     false,
                     cx,
-                    |r, w, cx| r.github_key("enter", w, cx),
+                    move |r, w, cx| {
+                        if r.tool().github.as_ref().and_then(Panel::url).as_ref() == Some(&url) {
+                            r.github_key("enter", w, cx);
+                        }
+                    },
                 )
                 .child(crate::keycap::cap("↵"))
                 .ml_auto(),
@@ -619,13 +671,14 @@ mod tests {
                 #[cfg(unix)]
                 id: (0, 0),
             }),
-            data: Some(parse(&bytes, repo)?),
+
             ..Default::default()
         };
+        panel.install(Some(parse(&bytes, repo)?));
         assert!(panel.guide().iter().any(|(key, _)| *key == "Enter"));
-        panel.loading = true;
+        panel.loading = Some("Loading");
         assert_eq!(panel.guide(), &[("Esc", "Worktrees")]);
-        panel.loading = false;
+        panel.loading = None;
         assert_eq!(
             panel.url().unwrap(),
             "https://github.com/northwind/atlas/pull/241"
@@ -763,13 +816,24 @@ mod tests {
             assert!(t.message.is_empty(), "{}", t.message);
             let p = t.github.as_mut().unwrap();
             assert_eq!(p.repo(), Some("northwind/atlas"));
-            assert!(!p.loading && p.data.is_none());
+            assert!(p.loading.is_none() && p.data.is_none());
             assert_eq!(p.guide()[0], ("R", "Load from GitHub"));
-            p.data =
-                Some(parse(&serde_json::to_vec(&example()).unwrap(), "northwind/atlas").unwrap());
+            p.install(Some(
+                parse(&serde_json::to_vec(&example()).unwrap(), "northwind/atlas").unwrap(),
+            ));
         })
         .unwrap();
         cx.simulate_keystrokes(h.into(), "2 down");
+        h.update(cx, |r, _, _| {
+            let p = r.tool().github.as_mut().unwrap();
+            let mut data = p.data.take().unwrap();
+            data.issues.nodes.reverse();
+            data.pull_requests.nodes.reverse();
+            p.install(Some(data));
+            assert_eq!(p.selected(), Some(0));
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "tab");
         h.update(cx, |r, _, _| {
             assert!(
                 r.tool()
@@ -778,8 +842,26 @@ mod tests {
                     .unwrap()
                     .url()
                     .unwrap()
-                    .ends_with("/issues/239")
-            )
+                    .ends_with("/pull/241")
+            );
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "tab");
+        cx.simulate_keystrokes(h.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/northwind/atlas/issues/239")
+        );
+        h.update(cx, |r, _, cx| {
+            let p = r.tool().github.as_mut().unwrap();
+            let mut data = p.data.take().unwrap();
+            data.issues.nodes.remove(0);
+            data.issues.total_count -= 1;
+            p.install(Some(data));
+            assert!(p.url().is_none());
+            assert!(!p.guide().iter().any(|(k, _)| *k == "Enter"));
+            cx.notify();
         })
         .unwrap();
         cx.simulate_keystrokes(h.into(), "enter");
@@ -789,6 +871,18 @@ mod tests {
             Some("https://github.com/northwind/atlas/issues/239")
         );
         cx.simulate_keystrokes(h.into(), "up");
+        h.update(cx, |r, _, _| {
+            assert!(
+                r.tool()
+                    .github
+                    .as_ref()
+                    .unwrap()
+                    .url()
+                    .unwrap()
+                    .ends_with("/issues/240")
+            );
+        })
+        .unwrap();
         assert!(
             Command::new("git")
                 .current_dir(&path)

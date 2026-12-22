@@ -689,6 +689,12 @@ Use **1** for open pull requests, **2** for open issues, or **Tab** to switch.
 Each view shows the ten most recently updated items and the total open count
 across the repository. Check badges summarize the default branch and each
 pull request’s head. Missing check data does not establish that tests passed.
+
+Each tab remembers its selection by number when you switch tabs or refresh.
+If the selected item leaves the latest results, **Enter** stays inactive
+until you choose another item. An item can drop out of the top ten while
+still open.
+
 Use **↑↓** to select an item, **Enter** to open it in your browser and
 **Esc** to return to Worktrees.
 
