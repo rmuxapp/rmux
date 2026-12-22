@@ -25,7 +25,6 @@ fn preview(items: Vec<Item>) -> Result<Vec<Member>> {
     let mut members = vec![];
     for item in items {
         let spec = &item.spec;
-        git::verify_handoff(spec)?;
         // Older queued retries can still point at their retained checkout.
         let retained = item
             .checkout
@@ -36,12 +35,7 @@ fn preview(items: Vec<Item>) -> Result<Vec<Member>> {
         } else {
             item.fresh_branch()
         };
-        let base = if spec.isolated {
-            spec.base.as_str()
-        } else {
-            "HEAD"
-        };
-        let tree = git::plan(&spec.directory, base, &branch)
+        let tree = git::plan_task(spec, &branch)
             .with_context(|| format!("Check task #{} · {}", item.id, spec.workspace))?;
         ensure!(
             destinations.insert(tree.path.to_string_lossy().to_lowercase())
@@ -564,7 +558,11 @@ pub(super) fn review(team: &Team, cx: &Cx) -> Div {
                 .child(muted(format!(
                     "{} · {} at {} → {}",
                     tree.source.display(),
-                    tree.base,
+                    if spec.review_source.is_some() {
+                        "review"
+                    } else {
+                        &tree.base
+                    },
                     tree.commit.chars().take(10).collect::<String>(),
                     tree.branch
                 )))

@@ -1,5 +1,5 @@
-//! A review handoff only creates a local task. The recipient sees the live
-//! checkout when launched, not a detached copy of the reviewed files.
+//! A handoff opens the live checkout by default. Save the reviewed commit
+//! separately from the editable prompt for any later isolated launch.
 use super::*;
 use agent_tasks::{Change, Spec};
 
@@ -65,7 +65,7 @@ impl Tools {
             provider: draft.provider,
             task: draft.field.read(cx).value().to_owned(),
             isolated: false,
-            base: "HEAD".into(),
+            base: data.head.trim().to_owned(),
             branch: String::new(),
             split: false,
         })
@@ -309,6 +309,93 @@ mod tests {
         window_view::agent_ui_tests::{pane, setup, workspace},
     };
     #[gpui::test]
+    fn agent_review_handoff_isolated_launch(cx: &mut gpui::TestAppContext) {
+        use std::{fs, time::Duration};
+        setup(cx);
+        let (dir, repo) = git::fixture().unwrap();
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let board = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            agent_tasks::path(cx).unwrap()
+        });
+        let base = git::git(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        let spec = agent_tasks::Spec {
+            review_source: Some(git::task_checkout(&repo).unwrap()),
+            workspace: "Retry review".into(),
+            directory: repo.clone(),
+            provider: 0,
+            task: "Inspect retry".into(),
+            isolated: false,
+            base: base.clone(),
+            branch: String::new(),
+            split: false,
+        };
+        agent_tasks::change(&board, agent_tasks::Change::Add(spec)).unwrap();
+        fs::write(repo.join("shared file"), "later commit").unwrap();
+        git::git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--no-gpg-sign",
+                "-am",
+                "Advance main",
+            ],
+        )
+        .unwrap();
+        fs::write(repo.join("shared file"), "in progress").unwrap();
+        let h = cx.add_window(workspace);
+        for key in ["ctrl-alt-a", "b", "enter"] {
+            cx.simulate_keystrokes(h.into(), key);
+            cx.run_until_parked();
+        }
+        h.update(cx, |r, w, cx| {
+            let t = r.tool();
+            t.isolated = true;
+            t.fields[2].update(cx, |f, cx| f.replace_draft("review/test", cx));
+            r.launch_with(w, cx, None, |_, _| {
+                Ok(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "cat 'shared file' > observed && exec /bin/cat".into(),
+                ])
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let b = agent_tasks::load(&board).unwrap();
+        let launched = b.items[0].checkout.as_ref().unwrap();
+        assert_eq!(launched.branch, "review/test");
+        assert_eq!(
+            git::git(&launched.root, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim(),
+            base
+        );
+        let observed = launched.root.join("observed");
+        for _ in 0..100 {
+            if fs::read_to_string(&observed).as_deref().ok() == Some("base\n") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read_to_string(observed).unwrap(), "base\n");
+        assert_eq!(
+            fs::read_to_string(repo.join("shared file")).unwrap(),
+            "in progress"
+        );
+        assert!(!repo.join("observed").exists());
+    }
+
+    #[gpui::test]
     fn agent_review_handoff_edited_consent_stale_and_privacy(cx: &mut gpui::TestAppContext) {
         setup(cx);
         let (dir, path) = git::fixture().unwrap();
@@ -409,6 +496,14 @@ mod tests {
         assert_eq!(spec.provider, 1);
         assert_eq!(spec.directory, path);
         assert!(!spec.isolated);
+        assert_eq!(
+            spec.base,
+            git::git(&path, &["rev-parse", "HEAD"]).unwrap().trim()
+        );
+        let mut moved_base = spec.clone();
+        moved_base.base = "HEAD".into();
+        assert!(moved_base.isolation_base().is_err());
+        assert!(agent_tasks::Run::start(&board, saved.items[0].clone(), moved_base).is_err());
         assert_eq!(spec.review_source.as_ref().unwrap().branch, "main");
         let mut unbound = spec.clone();
         unbound.review_source = None;
@@ -424,7 +519,33 @@ mod tests {
         std::fs::write(&lock, "maintenance").unwrap();
         assert!(git::verify_handoff(spec).is_err());
         std::fs::remove_file(lock).unwrap();
+        git::git(
+            &path,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--no-gpg-sign",
+                "-am",
+                "After review",
+            ],
+        )
+        .unwrap();
         std::fs::write(&file, "new edits since review").unwrap();
+        let plan = git::plan_task(spec, "review/retry").unwrap();
+        assert_eq!(plan.commit, spec.base);
+        let isolated = plan.create().unwrap();
+        plan.verify_checkout().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(isolated.join("shared file")).unwrap(),
+            "base\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "new edits since review"
+        );
         git::verify_handoff(spec).unwrap();
         assert_eq!(agent_tasks::load(&board).unwrap().items[0].attempts, 0);
         h.update(cx, |r, w, cx| {
@@ -442,7 +563,11 @@ mod tests {
             })
             .unwrap();
         }
+        h.update(cx, |r, _, _| r.tool().isolated = true).unwrap();
+        keys(cx, "tab");
         h.update(cx, |r, w, cx| {
+            assert!(r.tool().fields[2].read(cx).focus.is_focused(w));
+            assert_eq!(r.tool().spec(cx).base, spec.base);
             r.show_agent_tools("g", Some(path.clone()), w, cx);
         })
         .unwrap();

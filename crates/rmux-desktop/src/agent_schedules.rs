@@ -514,9 +514,7 @@ pub fn claim_next(
         .map(|i| board.get(i.id).cloned().context("Missing approved task"))
         .collect::<Result<Vec<_>>>()?;
     let mut spec = item.spec.clone();
-    if !spec.isolated {
-        spec.base = "HEAD".into();
-    }
+    spec.base = spec.isolation_base()?.to_owned();
     spec.isolated = true;
     spec.branch = branch.to_owned();
     spec.split = false;

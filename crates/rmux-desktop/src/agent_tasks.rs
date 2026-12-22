@@ -53,6 +53,28 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// Teams and scheduled starts isolate even a normally live task.
+    /// Older handoffs with a moving base may still run in the live checkout.
+    pub fn isolation_base(&self) -> Result<&str> {
+        if self.review_source.is_some() {
+            ensure!(
+                matches!(self.base.len(), 40 | 64)
+                    && self.base.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Missing reviewed commit. Save a new handoff before using an isolated worktree."
+            );
+            return Ok(&self.base);
+        }
+        Ok(if self.isolated { &self.base } else { "HEAD" })
+    }
+
+    pub fn base_label(&self) -> &str {
+        if self.review_source.is_some() {
+            self.base.get(..10).unwrap_or(&self.base)
+        } else {
+            &self.base
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         if let Some(source) = &self.review_source {
             ensure!(
@@ -459,9 +481,13 @@ fn mutate(
             match change {
                 Change::Start(_, spec) if board.ready(&next) => {
                     ensure!(
-                        next.spec.review_source == spec.review_source,
+                        next.spec.review_source == spec.review_source
+                            && (spec.review_source.is_none() || next.spec.base == spec.base),
                         "Review source changed. Reopen Tasks."
                     );
+                    if spec.isolated {
+                        spec.isolation_base()?;
+                    }
                     let lease = run_lock(path, next.id)?;
                     next.phase = Running;
                     next.attempts = next

@@ -855,7 +855,7 @@ impl Root {
             let ids: Vec<usize> = match t.page {
                 Page::Trees | Page::History | Page::Tasks => vec![0],
                 Page::Create => vec![0, 1, 2],
-                _ if t.review_source().is_some() && t.isolated => vec![3, 1, 2, 4],
+                _ if t.review_source().is_some() && t.isolated => vec![3, 2, 4],
                 _ if t.review_source().is_some() => vec![3, 4],
                 _ if t.isolated => vec![0, 3, 1, 2, 4, 5],
                 _ => vec![0, 3, 4, 5],
@@ -1385,7 +1385,11 @@ impl Root {
                 })
                 .transpose()?;
             let attempt = (|| -> Result<_> {
-                let tree = isolate.then(|| git::plan(&dir, &base, &branch)).transpose()?;
+                let tree = match (&run, isolate) {
+                    (_, false) => None,
+                    (Some(run), true) => Some(git::plan_task(&run.item.spec, &branch)?),
+                    (None, true) => Some(git::plan(&dir, &base, &branch)?),
+                };
                 let path = match &tree {
                     Some(plan) => plan.create()?,
                     None => dir.clone(),
@@ -2003,14 +2007,20 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
             ),
         );
     }
-    if let Some(review) = t.review_source() {
+    if let Some((spec, review)) = t.tasks.launch.as_ref().and_then(|item| {
+        Some((&item.spec, item.spec.review_source.as_ref()?))
+    }) {
         form = form.gap_2()
             .child(
                 div().flex().flex_col().gap_1().rounded_md().bg(color::background()).p_3()
                     .child(muted(format!("Review handoff · {}", review.branch)).text_color(color::accent()))
                     .child(div().text_sm().child(review.root.display().to_string()))
                     .child(if t.isolated {
-                        muted("An isolated worktree excludes uncommitted changes.").text_color(color::warning())
+                        let message = match spec.isolation_base() {
+                            Ok(_) => format!("Starts at reviewed commit {}. Uncommitted edits stay here.", spec.base_label()),
+                            Err(e) => e.to_string(),
+                        };
+                        muted(message).text_color(color::warning())
                     } else {
                         muted("Launch checks this branch and checkout. The agent sees live edits.")
                     }),
@@ -2072,11 +2082,13 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
             },
         ));
     }
+    let isolated_review = t.isolated && t.review_source().is_some();
     if t.isolated {
         form = form.child(
             row()
-                .child(field(t, 1, "Start from"))
-                .child(field(t, 2, "New branch")),
+                .when(!isolated_review, |d| d.child(field(t, 1, "Start from")))
+                .child(field(t, 2, "New branch"))
+                .when(isolated_review, |d| d.child(field(t, 4, "Workspace"))),
         );
         if !t.value(2, cx).is_empty()
             && let Ok(path) = git::destination(&t.repo(cx), &t.value(2, cx))
@@ -2086,7 +2098,7 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
     }
     if agent {
         form = form
-            .child(
+            .when(!isolated_review, |d| d.child(
                 row()
                     .items_end()
                     .child(field(t, 4, "Workspace"))
@@ -2096,14 +2108,14 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                                 r.save_preset(cx)
                             }).h(px(34.)))
                     }),
-            )
+            ))
             .child(
                 div()
                     .rounded_md()
                     .bg(color::background())
                     .p_3()
                     .child(
-                        muted(if t.tasks.drafting {"Save stores the full task locally for later review. Nothing runs yet."} else if t.tasks.launch.is_some() {"Launch saves these settings and passes the prompt as a command argument."}else{"Launch sends the prompt as a command argument. Save task stores it locally."})
+                        muted(if t.tasks.drafting {"Save stores the full task locally for later review. Nothing runs yet."} else if t.tasks.launch.is_some() {"Launch saves settings and passes the prompt as a CLI argument."}else{"Launch sends the prompt as a command argument. Save task stores it locally."})
                             .text_size(px(13.)),
                     )
                     .child(

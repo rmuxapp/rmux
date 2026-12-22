@@ -823,7 +823,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         .child(muted(spec.directory.display().to_string()))
         .when(spec.isolated, |d| {
             let label = if item.phase == Queued && item.attempts > 0 { "Next worktree" } else { "Worktree" };
-            d.child(muted(format!("{label} · {} → {}", spec.base, spec.branch)))
+            d.child(muted(format!("{label} · {} → {}", spec.base_label(), spec.branch)))
         })
         .child(
             div()

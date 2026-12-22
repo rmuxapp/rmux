@@ -39,12 +39,8 @@ impl Review {
                 .context("Unresolved prerequisites.")?;
             let spec = &s.spec;
             let branch = format!("{}-step-{}", self.tree.branch, step + 1);
-            let tree = git::plan(
-                &spec.directory,
-                if spec.isolated { &spec.base } else { "HEAD" },
-                &branch,
-            )
-            .with_context(|| format!("Check the Git target for step #{}.", step + 1))?;
+            let tree = git::plan_task(spec, &branch)
+                .with_context(|| format!("Check the Git target for step #{}.", step + 1))?;
             let runtime = resolve(spec, &tree)
                 .with_context(|| format!("Check the provider for step #{}.", step + 1))?;
             self.targets.push_back(Target {
@@ -162,7 +158,11 @@ impl Review {
                     .child(muted(format!(
                         "Source · {} · {}",
                         tree.source.display(),
-                        tree.base
+                        if spec.review_source.is_some() {
+                            "Reviewed commit"
+                        } else {
+                            &tree.base
+                        }
                     )))
                     .child(
                         div()

@@ -168,13 +168,8 @@ impl Review {
             .position(|s| s.requires.is_empty())
             .context("No ready step.")?;
         let spec = &schedule.flow.steps[step].spec;
-        git::verify_handoff(spec)?;
         let branch = format!("rmux/scheduled-{:08x}-{at}", schedule.id as u32);
-        let tree = git::plan(
-            &spec.directory,
-            if spec.isolated { &spec.base } else { "HEAD" },
-            &branch,
-        )?;
+        let tree = git::plan_task(spec, &branch)?;
         let runtime = resolve(spec, &tree)?;
         // Freeze each destination and instant at review. No rolling extension.
         let mut upcoming = Vec::new();
@@ -554,7 +549,11 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
         .child(muted(format!(
             "From {} · {}",
             r.tree.source.display(),
-            r.tree.base
+            if spec.review_source.is_some() {
+                "Reviewed commit"
+            } else {
+                &r.tree.base
+            }
         )))
         .child(
             div()
@@ -1310,6 +1309,50 @@ exec /bin/cat
         )?;
         Ok((dir, path, b.schedules[0].clone()))
     }
+    #[gpui::test]
+    fn agent_schedule_workflow_reviewed_commit(cx: &mut gpui::TestAppContext) {
+        let (_dir, _path, mut schedule) = workflow_fixture(cx).unwrap();
+        let repo = schedule.flow.steps[0].spec.directory.clone();
+        let base = git::git(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        for step in &mut schedule.flow.steps {
+            step.spec.review_source = Some(git::task_checkout(&repo).unwrap());
+            step.spec.base = base.clone();
+        }
+        git::git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "After review",
+            ],
+        )
+        .unwrap();
+        let review = Review::build(schedule.clone(), fake)
+            .unwrap()
+            .plan_chain(fake)
+            .unwrap();
+        let targets = review.approved_targets(&[String::new(), String::new()]);
+        assert_eq!(targets.len(), 2);
+        assert!(targets.iter().all(|t| t.commit == base && t.base == base));
+        // The dependent step must be checked before the first approval too.
+        schedule.flow.steps[0].spec.base = "HEAD".into();
+        assert!(
+            Review::build(schedule, fake)
+                .unwrap()
+                .plan_chain(fake)
+                .is_err()
+        );
+    }
+
     #[gpui::test]
     fn agent_schedule_workflow_scope_and_revocation(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = workflow_fixture(cx).unwrap();

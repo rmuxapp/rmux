@@ -500,7 +500,7 @@ and workflow copies retain the source independently of the worktree
 created for a particular attempt. Manual and device-requested launches,
 teams and scheduled starts check the source before claiming work and
 again during setup. Existing tasks without a saved identity keep their
-original behavior. A handoff follows live edits and commits on the same
+original behavior. A live handoff follows edits and commits on the same
 branch. It does not preserve a snapshot of the patch.
 
 On macOS, 23 focused tests passed across review, tasks, teams, workflows,
@@ -510,6 +510,24 @@ a branch switch, a lock, subsequent edits and keyboard traversal. The
 replacement test uses Unix filesystem identity. Offscreen GPUI renders
 covered 1280 × 880 dark and 760 × 820 light. The tests used temporary
 repositories and did not send a handoff to a live provider.
+
+### Isolated handoff revisions
+
+New handoffs store the reviewed commit in the task base independently of
+the editable prompt. Manual isolation, team planning and scheduled starts
+use that commit even after the original branch advances. A dependent
+workflow step with an unverifiable review base stops approval before any
+step starts. A handoff with a recorded checkout and a moving base can
+still launch in the original checkout. Isolation requires a new review.
+
+On macOS 56 focused tests passed. A local shell launched through the task
+board read the reviewed bytes in its own Git worktree after the source
+advanced and acquired new edits. The original edits stayed in place.
+A two-step schedule fixture checked both reviewed commits and rejection
+of a moving base. The separate scheduled PTY test passed with the built
+rmuxctl and fixture provider scripts. No live provider was invoked.
+Offscreen GPUI showed the populated isolated branch and destination
+with visible launch controls at 1280 × 880 dark and 760 × 820 light.
 
 ### Review test evidence
 

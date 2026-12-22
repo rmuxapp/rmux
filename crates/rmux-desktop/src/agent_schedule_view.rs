@@ -469,7 +469,7 @@ fn steps(flow: &Workflow, approved: &[ApprovedStep]) -> Div {
         let checkout = if plan.is_some() {
             "Auto-start · New worktree".into()
         } else if spec.isolated {
-            format!("New worktree from {} at launch", spec.base)
+            format!("New worktree from {} at launch", spec.base_label())
         } else {
             "Existing checkout at launch".into()
         };
@@ -504,7 +504,7 @@ fn steps(flow: &Workflow, approved: &[ApprovedStep]) -> Div {
                 .child(muted(spec.directory.display().to_string()).font_family(FONT_FAMILY))
                 .when_some(plan, |d, target| {
                     d.child(
-                        muted(format!("{} · {}", target.base, target.commit))
+                        muted(format!("{} · {}", if spec.review_source.is_some() { "Reviewed commit" } else { &target.base }, target.commit))
                             .font_family(FONT_FAMILY),
                     )
                     .child(muted(format!(

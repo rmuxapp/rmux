@@ -740,8 +740,8 @@ same review. **Enter** asks for confirmation before saving to Tasks.
 
 The suggestion includes the scope, selected filename or file count and
 short commit ID. Check this text before saving. rmux saves the edited prompt,
-task settings and checkout identity locally in plain text. No patch or terminal transcript
-is attached. If the selected diff changes before saving, refresh the review
+task settings, checkout identity and reviewed commit locally in plain text.
+No patch or terminal transcript is attached. If the selected diff changes before saving, refresh the review
 and draft again. If the checkout changes or becomes locked, return to
 Worktrees and refresh. Handoff requires the local board, privacy mode
 off and an unlocked worktree on a branch.
@@ -753,9 +753,15 @@ original checkout or review again and save a new handoff. On Unix, rmux
 also compares the Git directory’s device and inode to detect a replacement
 clone at the same path. Older tasks have no saved checkout identity.
 
-The next agent can see edits and commits made since your review.
-Coordinate concurrent work before launching. A new isolated
-worktree starts from committed files and excludes local uncommitted edits.
+By default the next agent sees the live checkout, including edits and
+commits made since your review. Coordinate concurrent work before launching.
+
+Choose **Isolate in a Git worktree** to start a new branch at the commit
+shown in the handoff. Later commits, staged changes and working edits
+stay in the original checkout. If the agent needs those changes, use the
+live checkout or commit them and start a new review. Teams and automatic
+scheduled starts always isolate. A handoff with a saved checkout but no
+fixed commit requires a fresh review before an isolated launch.
 
 ### Plan work on the task board
 

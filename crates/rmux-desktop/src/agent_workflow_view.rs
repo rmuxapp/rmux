@@ -433,7 +433,7 @@ pub(super) fn view(t: &Tools, lib: &Library, cx: &Cx) -> Div {
                 if spec.isolated {
                     card = card.child(muted(format!(
                         "Worktree · {} → {}",
-                        spec.base,
+                        spec.base_label(),
                         if save { "fresh branch" } else { &spec.branch }
                     )));
                 }

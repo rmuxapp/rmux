@@ -94,6 +94,17 @@ pub(super) struct WorktreePlan {
     pub path: PathBuf,
 }
 
+pub(super) fn plan_task(spec: &crate::agent_tasks::Spec, branch: &str) -> Result<WorktreePlan> {
+    verify_handoff(spec)?;
+    let base = spec.isolation_base()?;
+    let tree = plan(&spec.directory, base, branch)?;
+    ensure!(
+        spec.review_source.is_none() || tree.commit == base,
+        "Cannot resolve the reviewed commit. Save a new handoff."
+    );
+    Ok(tree)
+}
+
 pub(super) fn plan(dir: &Path, base: &str, branch: &str) -> Result<WorktreePlan> {
     ensure!(
         dir.is_absolute()
