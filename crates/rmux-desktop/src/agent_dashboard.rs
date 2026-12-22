@@ -166,9 +166,12 @@ impl Dashboard {
         self.filter = filter;
         self.choose_first();
     }
-    fn toggle_scope(&mut self) {
+    fn toggle_scope(&mut self, cx: &App) {
         self.summary = None;
         self.local = !self.local;
+        if self.feed.open() {
+            self.latest_activity(cx);
+        }
         self.choose_first();
     }
     fn choose_first(&mut self) {
@@ -401,7 +404,11 @@ impl WorkspaceWindow {
         }
         board.tools.sync_inbox(&cards, board.local);
         let activity_changed = board.feed.changed(cx);
-        if board.reconcile(cards) || activity_changed || board.tools.channel_changed() {
+        let cards_changed = board.reconcile(cards);
+        if cards_changed || activity_changed {
+            board.sync_activity(cx);
+        }
+        if cards_changed || activity_changed || board.tools.channel_changed() {
             cx.notify();
         }
         self.update_schedule_inbox(false, cx);
@@ -494,7 +501,7 @@ impl WorkspaceWindow {
             .position(|id| Some(*id) == board.selected)
             .unwrap_or(0);
         match key.key.as_str() {
-            "w" => board.toggle_scope(),
+            "w" => board.toggle_scope(cx),
             "escape" if board.expanded => {
                 board.expanded = false;
                 board.scroll.scroll_to_item(pos / board.columns);
@@ -678,6 +685,7 @@ impl WorkspaceWindow {
             f32::from(window.viewport_size().width) - if self.sidebar && !self.agent_detail_open() { sidebar_width } else { 0. };
         let board = self.dashboard.as_mut().unwrap();
         board.pinned = !board.tools.active() && width >= feed::MIN_SPLIT && crate::agent_tasks::path(cx).is_some();
+        board.activity_layout(width, window, cx);
         let dialog = board.tools.dialog();
         let overlay = dialog.then(|| self.agent_tool_view(window, cx));
         if !dialog && self.dashboard.as_ref().unwrap().tools.active() {
@@ -1126,7 +1134,7 @@ impl WorkspaceWindow {
                                 if e.standard_click()
                                     && let Some(board) = this.dashboard.as_mut()
                                 {
-                                    board.toggle_scope();
+                                    board.toggle_scope(cx);
                                     board.focus.focus(w);
                                     cx.notify();
                                 }

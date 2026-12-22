@@ -807,3 +807,20 @@ and resume checks. The development build passed. Offscreen GPUI showed
 folder and branch labels, keyboard selection and filtered counts at
 1280 × 880 dark and 760 × 820 light. These used fixture data. Native
 assistive technology and live provider behavior remain unverified.
+
+### Phase 1 follow-up — live Activity navigation
+
+Activity keeps a visible keyboard selection on the same report as new
+events arrive. A count in the header jumps to the latest report, as does
+Home while the feed has focus. Switching scope resets that count. When
+the selected event leaves the 128-report buffer, Enter cannot substitute
+another event. Users can select again with the arrow keys.
+
+20 focused checks passed, followed by six covering the updated resize,
+scope and navigation behavior. The regression test measures the selected
+row against the viewport after bursts of reports and a resize from
+1380 × 820 to 760 × 600. It exercises the count button, eviction and
+keyboard recovery. The desktop development build passed. Offscreen GPUI
+renders with synthetic events covered 1280 × 880 dark, 760 × 820 light
+and privacy mode, which removes workspace and pane labels from the feed.
+Live provider timing and native accessibility remain separate checks.

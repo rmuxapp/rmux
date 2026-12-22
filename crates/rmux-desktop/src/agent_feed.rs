@@ -71,6 +71,9 @@ pub(crate) fn record(view: &TerminalView, cx: &mut Context<TerminalView>) {
 pub(super) struct Panel {
     open: bool,
     selected: Option<usize>,
+    selected_row: usize,
+    layout: Option<(f32, f32, bool, bool)>,
+    newest_seen: usize,
     scroll: ScrollHandle,
     last_seen: usize,
     last_tick: Option<Instant>,
@@ -156,6 +159,81 @@ fn visible<'a>(board: &Dashboard, cx: &'a App) -> Vec<&'a Event> {
         .collect()
 }
 
+impl Dashboard {
+    pub(super) fn latest_activity(&mut self, cx: &App) {
+        let first = visible(self, cx).first().map(|event| event.serial);
+        self.feed.selected = first;
+        self.feed.selected_row = 0;
+        self.feed.newest_seen = first.unwrap_or_default();
+        self.feed.scroll = ScrollHandle::new();
+        self.feed.note = None;
+    }
+
+    pub(super) fn activity_layout(
+        &mut self,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<WorkspaceWindow>,
+    ) {
+        if !self.feed.open {
+            return;
+        }
+        let prefs = cx.global::<Preferences>();
+        let layout = (
+            width,
+            f32::from(window.viewport_size().height),
+            prefs.agents_privacy,
+            prefs.agents_completed,
+        );
+        if self.feed.layout.replace(layout) != Some(layout) {
+            self.sync_activity(cx);
+            if let Some(selected) = self.feed.selected
+                && (!self.pinned || self.pane_focused)
+            {
+                // GPUI resolves scroll_to_item against the preceding viewport
+                // during prepaint. Wait for the resized list to publish bounds.
+                cx.defer_in(window, move |root, _, cx| {
+                    let Some(board) = &root.dashboard else { return };
+                    if board.feed.open
+                        && board.feed.selected == Some(selected)
+                        && board.feed.layout == Some(layout)
+                    {
+                        board.feed.scroll.scroll_to_item(board.feed.selected_row);
+                        cx.notify();
+                    }
+                });
+            }
+        }
+    }
+
+    pub(super) fn sync_activity(&mut self, cx: &App) {
+        if !self.feed.open {
+            return;
+        }
+        let Some(id) = self.feed.selected else {
+            if self.feed.note.is_none() {
+                self.latest_activity(cx);
+            }
+            return;
+        };
+        let events = visible(self, cx);
+        let Some(next) = events.iter().position(|event| event.serial == id) else {
+            // Never retarget Enter when retention or a filter removes a report.
+            self.feed.selected = None;
+            self.feed.note = Some("Report no longer shown. Select another report.");
+            return;
+        };
+        let old = self.feed.selected_row;
+        let scroll = &self.feed.scroll;
+        if old != next && (scroll.top_item()..=scroll.bottom_item()).contains(&old) {
+            // Keep the keyboard cursor visible without pulling a reader
+            // back to a selection they deliberately scrolled away from.
+            scroll.scroll_to_item(next);
+        }
+        self.feed.selected_row = next;
+    }
+}
+
 impl WorkspaceWindow {
     pub(super) fn toggle_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = &mut self.dashboard else {
@@ -179,7 +257,7 @@ impl WorkspaceWindow {
             ..Panel::default()
         };
         if board.feed.open {
-            board.feed.selected = visible(board, cx).first().map(|event| event.serial);
+            board.latest_activity(cx);
         }
         board.focus.focus(w);
         cx.notify();
@@ -282,6 +360,10 @@ impl WorkspaceWindow {
                     _ => pos.unwrap_or(0).saturating_sub(1),
                 };
                 board.feed.selected = events.get(next).map(|e| e.serial);
+                board.feed.selected_row = next;
+                if next == 0 {
+                    board.feed.newest_seen = board.feed.selected.unwrap_or_default();
+                }
                 board.feed.scroll.scroll_to_item(next);
                 board.feed.note = None;
             }
@@ -292,10 +374,7 @@ impl WorkspaceWindow {
             }
             "tab" => self.toggle_activity(w, cx),
             "w" => {
-                board.toggle_scope();
-                board.feed.selected = visible(board, cx).first().map(|event| event.serial);
-                board.feed.scroll = ScrollHandle::new();
-                board.feed.note = None;
+                board.toggle_scope(cx);
                 if board.tools.inbox() {
                     board.tools.sync_inbox(&board.cards, board.local);
                 }
@@ -335,6 +414,10 @@ pub(super) fn body(
     }
     let prefs = cx.global::<Preferences>();
     let events = visible(board, cx);
+    let new_count = events
+        .iter()
+        .take_while(|e| e.serial > board.feed.newest_seen)
+        .count();
     let mut list = div()
         .id("activity-events")
         .flex_1()
@@ -433,6 +516,10 @@ pub(super) fn body(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
+                .flex_wrap()
+                .flex_none()
+                .min_h(px(40.))
                 .px_3()
                 .pt_2()
                 .child(
@@ -452,6 +539,33 @@ pub(super) fn body(
                         .text_xs()
                     },
                 )
+                .when(board.feed.open && new_count > 0, |d| {
+                    let label = if !board.pinned && (split || available < 440.) {
+                        format!("↑ {new_count} new")
+                    } else if new_count == 1 {
+                        "↑ 1 new report".into()
+                    } else {
+                        format!("↑ {new_count} new reports")
+                    };
+                    d.child(
+                        tools::button("activity-new", label, true, cx, |root, w, cx| {
+                            if let Some(board) = &mut root.dashboard {
+                                board.latest_activity(cx);
+                                board.pane_focused = true;
+                                board.focus.focus(w);
+                                cx.notify();
+                            }
+                        })
+                        .debug_selector(|| "activity-new".into())
+                        .when(!board.pinned, |b| b.mr_2())
+                        .ml_auto()
+                        .justify_center()
+                        .flex_none()
+                        .when(!board.pinned || board.pane_focused, |b| {
+                            b.child(crate::keycap::cap("Home"))
+                        }),
+                    )
+                })
                 .when(!board.pinned, |d| {
                     d.child(
                         tools::button(
@@ -584,6 +698,79 @@ mod tests {
                 assert_eq!(root.workspace_state.active, 1);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_activity_keeps_cursor_visible_until_eviction(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.simulate_resize(gpui::size(gpui::px(1380.), gpui::px(820.)));
+        let term = cx.update(|_, cx| {
+            let term = pane(root.read(cx), 1, cx);
+            report(term.clone(), "Codex", State::Working, cx);
+            term
+        });
+        let burst = |cx: &mut gpui::VisualTestContext, n: usize| {
+            cx.update(|_, cx| {
+                term.update(cx, |v, cx| {
+                    for _ in 0..n {
+                        let report = &mut v.program_status.as_mut().unwrap().record;
+                        report.state = if report.state == State::Working {
+                            State::Blocked
+                        } else {
+                            State::Working
+                        };
+                        record(v, cx);
+                    }
+                })
+            });
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        burst(cx, 10);
+        cx.simulate_keystrokes("ctrl-alt-a f end");
+        cx.run_until_parked();
+        burst(cx, 8);
+        cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(600.)));
+        cx.run_until_parked();
+        burst(cx, 2);
+        cx.update(|_, cx| {
+            let b = root.read(cx).dashboard.as_ref().unwrap();
+            let h = &b.feed;
+            assert_eq!(h.selected, Some(1));
+            assert_eq!(h.selected_row, 19);
+            let item = h.scroll.bounds_for_item(19).unwrap();
+            let viewport = h.scroll.bounds();
+            let offset = h.scroll.offset().y;
+            assert!(
+                item.top() + offset >= viewport.top()
+                    && item.bottom() + offset <= viewport.bottom(),
+                "{item:?} offset {offset:?} viewport {viewport:?}"
+            );
+        });
+        let latest = cx.debug_bounds("activity-new").unwrap();
+        cx.simulate_click(latest.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let h = &root.read(cx).dashboard.as_ref().unwrap().feed;
+            assert_eq!(h.selected, Some(20));
+            assert_eq!(h.newest_seen, 20);
+            assert_eq!(h.scroll.offset().y, gpui::px(0.));
+        });
+        burst(cx, LIMIT);
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            let r = root.read(cx);
+            let h = &r.dashboard.as_ref().unwrap().feed;
+            assert!(h.selected.is_none() && h.note.is_some());
+            assert_eq!(r.workspace_state.active, 0);
+        });
+        cx.simulate_keystrokes("home enter");
+        cx.update(|_, cx| {
+            assert!(root.read(cx).dashboard.is_none());
+            assert_eq!(root.read(cx).workspace_state.active, 1);
+        });
     }
 
     #[gpui::test]

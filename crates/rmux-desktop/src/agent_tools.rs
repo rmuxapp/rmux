@@ -1736,10 +1736,9 @@ impl Root {
                                 },
                                 false,
                                 cx,
-                                |r, _, _| {
+                                |r, _, cx| {
                                     let b = r.dashboard.as_mut().unwrap();
-                                    b.local = !b.local;
-                                    b.choose_first();
+                                    b.toggle_scope(cx);
                                     let i = b.tools.bucket;
                                     r.change_bucket(i);
                                 },

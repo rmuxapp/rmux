@@ -1167,6 +1167,11 @@ alone.
 
 Use **↑↓** to select a report, **Home** or **End** to jump to the newest
 or oldest, and **Enter** to open the original session if available.
+When new reports arrive, Activity keeps your keyboard selection visible.
+Click the new report count or press **Home** with Activity focused to
+return to the latest report. If the selection leaves the feed, select
+another report before pressing **Enter**.
+
 **W** switches the window scope. This window includes sessions still
 reporting there. All windows can also show unavailable sessions. Opening
 an earlier event takes you to the live terminal in its current state.

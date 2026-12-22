@@ -515,7 +515,7 @@ impl WorkspaceWindow {
                 self.show_agent_tools("schedules", None, w, cx);
             }
             "w" => {
-                b.toggle_scope();
+                b.toggle_scope(cx);
                 self.open_summary(w, cx);
             }
             "a" if p.snapshot.is_some() && p.stop.is_none() => {
