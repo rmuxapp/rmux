@@ -1174,8 +1174,11 @@ Each participating terminal gets its own local channel. The card shows the lates
 matching agent. With previews enabled, press **Space** for the source,
 units and time since the last status report. A dash means unavailable.
 Context usage at 90% or above and readings at least two minutes old
-appear in the warning color. An old reading alone doesn't mean a task
-has stalled.
+appear in the warning color. On macOS and Linux, the ages of the last
+status report and usage reading include time the computer spent asleep.
+If rmux cannot determine the age, it shows **Age unknown**. Elapsed
+session time and quiet alerts use a separate clock that counts awake
+time. An old reading alone doesn't mean a task has stalled.
 
 Press **V** on an agent and open **Summary** to compare the age of its
 last status report with the latest usage reading. A status line redraw

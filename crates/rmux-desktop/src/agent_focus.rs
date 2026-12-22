@@ -504,7 +504,7 @@ fn usage_panel(reading: crate::agent_usage::Reading) -> Div {
             .child(tools::title(heading).text_sm())
             .child(
                 label(reading.age())
-                    .when(reading.age_minutes >= 2, |d| d.text_color(color::warning())),
+                    .when(reading.received.stale(), |d| d.text_color(color::warning())),
             ),
     );
     let metric = |name: &str, value: String| {
@@ -650,18 +650,16 @@ fn pane(b: &Dashboard, c: &Card, cx: &Context<WorkspaceWindow>) -> Div {
                 }))
                 .child(label(progress)),
         );
-        if let Some(minutes) = c.last_report {
-            let age = if minutes == 0 {
-                "<1m ago".to_owned()
-            } else {
-                format!("{minutes}m ago")
-            };
+        if let Some(age) = c.last_report {
             health = health.child(
                 row()
                     .flex_wrap()
                     .justify_between()
                     .child(label("Last report"))
-                    .child(label(age)),
+                    .child(
+                        label(age.label())
+                            .when(age.uncertain(), |d| d.text_color(color::warning())),
+                    ),
             );
         }
         if let Some(minutes) = c.quiet_minutes {
@@ -943,14 +941,10 @@ impl WorkspaceWindow {
             );
         let header = div()
             .flex()
-            .when(!b.inspector.split, |d| d.flex_col())
-            .when(b.inspector.split, |d| d.items_center().flex_wrap())
-            .child(
-                heading
-                    .min_w(px(if mac { 266. } else { 205. }))
-                    .when(b.inspector.split, |d| d.flex_1()),
-            )
-            .child(controls);
+            .items_center()
+            .flex_wrap()
+            .child(heading.min_w(px(if mac { 300. } else { 240. })).flex_1())
+            .child(controls.ml_auto());
         div()
             .size_full()
             .flex()
@@ -998,6 +992,87 @@ mod tests {
         assert_eq!(super::token_count(200000), "200,000");
         assert_eq!(super::token_count(1_000_000_000_000), "1,000,000,000,000");
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
+    fn agent_usage_dashboard_after_suspend(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        cx.update(|cx| {
+            let mut prefs = cx.global::<Preferences>().clone();
+            prefs.agents_stall_minutes = 1;
+            prefs.native_notifications = false;
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.simulate_resize(gpui::size(px(1190.), px(820.)));
+        cx.run_until_parked();
+        let packet = (
+            rmux_protocol::USAGE_CLAUDE,
+            Some(4215),
+            Some(530),
+            Some(4312),
+            Some(200000),
+            Some(125000),
+        );
+        let terminal = cx.update(|_, cx| {
+            let terminal = pane(root.read(cx), 0, cx);
+            report(terminal.clone(), "Claude Code", State::Working, cx);
+            terminal.update(cx, |v, cx| {
+                v.program_status.as_mut().unwrap().record.id = "rmux-claude".into();
+                let monitor =
+                    crate::agent_usage::Monitor::bind(1, &mut vec![], cx.background_executor())
+                        .unwrap();
+                monitor.test_sample(packet, 0);
+                v.agent_usage = Some(monitor);
+                v.agent_last_report = Some(crate::agent_usage::ReportTime::now());
+            });
+            terminal
+        });
+        cx.simulate_keystrokes("ctrl-alt-a");
+        cx.run_until_parked();
+        let card = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let board = root.read(cx).dashboard.as_ref().unwrap();
+                let c = board
+                    .cards
+                    .iter()
+                    .find(|c| c.id == terminal.entity_id())
+                    .unwrap();
+                (c.usage.unwrap(), c.last_report.unwrap(), c.quiet)
+            })
+        };
+        assert!(!card(cx).0.warning());
+        cx.update(|_, cx| {
+            terminal.update(cx, |v, cx| {
+                v.agent_usage.as_ref().unwrap().test_sample(packet, 900);
+                v.agent_last_report = Some(crate::agent_usage::ReportTime::after_sleep(900));
+                v.refresh_stall(cx);
+            })
+        });
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(550));
+        cx.run_until_parked();
+        let (reading, status, quiet) = card(cx);
+        assert!(reading.warning() && reading.received.stale() && status.stale());
+        assert!(!quiet);
+        cx.simulate_keystrokes("v");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-inspector").is_some());
+        cx.update(|_, cx| {
+            terminal
+                .read(cx)
+                .agent_usage
+                .as_ref()
+                .unwrap()
+                .test_sample(packet, 0)
+        });
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(550));
+        cx.run_until_parked();
+        let (reading, status, _) = card(cx);
+        assert!(!reading.warning() && status.stale());
+    }
+
     #[gpui::test]
     fn agent_dashboard_focus_in_owning_window(cx: &mut gpui::TestAppContext) {
         setup(cx);

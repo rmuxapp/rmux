@@ -1290,7 +1290,7 @@ fn agent_quiet_usage_matching_and_exit(cx: &mut gpui::TestAppContext) {
                     crate::agent_usage::Monitor::bind(1, &mut env, cx.background_executor())
                         .unwrap(),
                 );
-                v.agent_last_report = Some(Instant::now() - Duration::from_secs(70));
+                v.agent_last_report = Some(crate::agent_usage::ReportTime::ago(70));
                 v.refresh_stall(cx);
                 assert!(v.agent_quiet());
             });
@@ -1346,7 +1346,7 @@ fn agent_quiet_usage_matching_and_exit(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppContext) {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     setup(cx);
     let h = cx.add_window(workspace);
     cx.run_until_parked();
@@ -1355,7 +1355,7 @@ fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppCon
             let term = pane(root, 1, cx);
             report(term.clone(), "Fixture", State::Working, cx);
             term.update(cx, |view, cx| {
-                view.agent_last_report = Some(Instant::now() - Duration::from_secs(70));
+                view.agent_last_report = Some(crate::agent_usage::ReportTime::ago(70));
                 view.refresh_stall(cx);
                 assert!(!view.agent_quiet());
             });
@@ -1369,14 +1369,14 @@ fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     cx.update(|cx| {
         assert!(!term.read(cx).agent_quiet());
-        term.update(cx, |v, _| v.agent_last_report = Some(Instant::now()));
+        term.update(cx, |v, _| v.agent_last_report = Some(crate::agent_usage::ReportTime::now()));
         cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
     });
     cx.run_until_parked();
     cx.update(|cx| {
         assert!(!term.read(cx).agent_quiet());
         term.update(cx, |v, _| {
-            v.agent_last_report = Some(Instant::now() - Duration::from_secs(65))
+            v.agent_last_report = Some(crate::agent_usage::ReportTime::ago(65))
         });
     });
     cx.background_executor
@@ -1428,7 +1428,7 @@ fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppCon
         let first = pane(root, 0, cx);
         report(first.clone(), "Fixture", State::Working, cx);
         first.update(cx, |v, cx| {
-            v.agent_last_report = Some(Instant::now() - Duration::from_secs(65));
+            v.agent_last_report = Some(crate::agent_usage::ReportTime::ago(65));
             v.program_status.as_mut().unwrap().count = 2;
             v.refresh_stall(cx);
             assert!(!v.agent_quiet());

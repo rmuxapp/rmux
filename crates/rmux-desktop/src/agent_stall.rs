@@ -99,7 +99,7 @@ impl TerminalView {
 
     fn check_stall(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
         let limit = self.stall_limit(cx);
-        let mut activity = self.agent_last_report.max(self.stall.progress);
+        let mut activity = self.agent_last_report.map(|t| t.awake).max(self.stall.progress);
         if limit.is_some()
             && let Some(monitor) = &self.agent_usage
             && let Some(summary) = &self.program_status

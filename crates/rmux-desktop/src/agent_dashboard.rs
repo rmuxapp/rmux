@@ -103,7 +103,7 @@ struct Card {
     message: String,
     elapsed: u64,
     usage: Option<crate::agent_usage::Reading>,
-    last_report: Option<u64>,
+    last_report: Option<crate::agent_usage::Age>,
     review: bool,
     snooze_minutes: Option<u64>,
     quiet: bool,
@@ -334,7 +334,7 @@ impl WorkspaceWindow {
                     } else {
                         None
                     },
-                    last_report: view.agent_last_report.map(|at| at.elapsed().as_secs() / 60),
+                    last_report: view.agent_last_report.map(|at| at.age()),
                     output: None,
                     lines: vec![],
                     terminal: terminal.downgrade(),
@@ -950,9 +950,8 @@ impl WorkspaceWindow {
                         pane = pane.child(metric(detail, false));
                     }
                 }
-                if expanded && let Some(minutes) = c.last_report {
-                    let age = if minutes == 0 { "<1m".into() } else { format!("{minutes}m") };
-                    pane = pane.child(metric(format!("Last status report · {age} ago"), false));
+                if expanded && let Some(age) = c.last_report {
+                    pane = pane.child(metric(format!("Last status report · {}", age.label()), age.uncertain()));
                 }
                 if previews {
                     if !c.message.is_empty() && &c.message != task && !c.lines.contains(&c.message)

@@ -5,7 +5,7 @@ use rmux_protocol::{USAGE_CLAUDE, USAGE_CODEX, UsagePacket};
 use std::{
     ffi::OsString,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub fn allowed(cx: &gpui::App) -> bool {
@@ -17,18 +17,79 @@ pub fn allowed(cx: &gpui::App) -> bool {
             .is_some_and(|b| permitted(&b.0))
 }
 
+/// A sleeping computer ages the displayed report but cannot make progress.
+/// Only the awake clock participates in quiet-alert decisions.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReportTime {
+    pub awake: Instant,
+    elapsed: Option<Duration>,
+}
+impl ReportTime {
+    pub fn now() -> Self {
+        Self {
+            awake: Instant::now(),
+            elapsed: crate::continuous_clock::continuous(),
+        }
+    }
+    pub fn age(self) -> Age {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return self.age_at(crate::continuous_clock::continuous());
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Age(Some(self.awake.elapsed().as_secs() / 60))
+    }
+    fn age_at(self, now: Option<Duration>) -> Age {
+        Age(self
+            .elapsed
+            .zip(now)
+            .and_then(|(then, now)| now.checked_sub(then))
+            .map(|d| d.as_secs() / 60))
+    }
+    #[cfg(test)]
+    pub fn after_sleep(seconds: u64) -> Self {
+        let mut t = Self::now();
+        t.elapsed = t
+            .elapsed
+            .and_then(|v| v.checked_sub(Duration::from_secs(seconds)));
+        t
+    }
+    #[cfg(test)]
+    pub fn ago(seconds: u64) -> Self {
+        let mut t = Self::after_sleep(seconds);
+        t.awake -= Duration::from_secs(seconds);
+        t
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Age(Option<u64>);
+impl Age {
+    pub fn label(self) -> String {
+        match self.0 {
+            None => "Age unknown".into(),
+            Some(0) => "<1m ago".into(),
+            Some(n) => format!("{n}m ago"),
+        }
+    }
+    pub fn uncertain(self) -> bool {
+        self.0.is_none()
+    }
+    pub fn stale(self) -> bool {
+        self.0.is_none_or(|minutes| minutes >= 2)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Reading {
     pub packet: UsagePacket,
-    pub age_minutes: u64,
+    pub received: Age,
     pub requests: u64,
 }
 impl Reading {
     pub fn age(self) -> String {
-        match self.age_minutes {
-            0 => "<1m ago".into(),
-            1 => "1m ago".into(),
-            n => format!("Stale · {n}m ago"),
+        if self.received.stale() && !self.received.uncertain() {
+            format!("Stale · {}", self.received.label())
+        } else {
+            self.received.label()
         }
     }
     pub fn has_data(self) -> bool {
@@ -39,7 +100,7 @@ impl Reading {
                 .any(Option::is_some)
     }
     pub fn warning(self) -> bool {
-        self.age_minutes >= 2 || self.packet.3.is_some_and(|p| p >= 9000)
+        (self.has_data() && self.received.stale()) || self.packet.3.is_some_and(|p| p >= 9000)
     }
     pub fn lines(self) -> (String, String) {
         let (provider, input, output, used, limit, cost) = self.packet;
@@ -69,12 +130,18 @@ impl Reading {
         let tokens = format!("{} in · {} out", count(input), count(output));
         let compact = if provider == USAGE_CODEX {
             if input.is_none() && output.is_none() {
-                format!("Request · Tokens unavailable · {age}")
+                format!("Request · Tokens unavailable")
             } else {
-                format!("Request tokens · {tokens} · {age}")
+                format!("Request tokens · {tokens}")
             }
         } else {
-            format!("Context {percent} · {cost} · {age}")
+            format!("Context {percent} · {cost}")
+        };
+        // Keep the warning visible even when a narrow card truncates the metrics.
+        let compact = if self.received.stale() {
+            format!("{age} · {compact}")
+        } else {
+            format!("{compact} · {age}")
         };
         let detail = if provider == USAGE_CODEX {
             let reports = if self.requests == 1 {
@@ -92,13 +159,13 @@ impl Reading {
 
 struct Sample {
     requests: u64,
-    received: Instant,
+    received: ReportTime,
     changed: Option<Instant>,
     packet: UsagePacket,
     observed: [Option<u64>; 4],
 }
 impl Sample {
-    fn receive(last: &mut Option<Self>, provider: u8, bytes: &[u8], received: Instant) {
+    fn receive(last: &mut Option<Self>, provider: u8, bytes: &[u8], received: ReportTime) {
         let empty = (USAGE_CODEX, None, None, None, None, None);
         let packet = if bytes == rmux_protocol::CODEX_UNMETERED_REQUEST && provider == USAGE_CODEX {
             empty
@@ -119,7 +186,7 @@ impl Sample {
         *last = Some(Self::record(last.as_ref(), packet, received));
     }
 
-    fn record(last: Option<&Self>, packet: UsagePacket, received: Instant) -> Self {
+    fn record(last: Option<&Self>, packet: UsagePacket, received: ReportTime) -> Self {
         // Codex sends one event per completed request, even when token
         // counts are unavailable. Claude redraws its status line repeatedly.
         // A missing field, a capacity change or the return of the same
@@ -136,7 +203,7 @@ impl Sample {
             }
         }
         let changed = if progress {
-            Some(received)
+            Some(received.awake)
         } else {
             last.and_then(|s| s.changed)
         };
@@ -188,7 +255,7 @@ impl Monitor {
             while let Ok(n) = socket.recv(&mut bytes).await {
                 if n < bytes.len() {
                     let mut latest = writer.lock().unwrap_or_else(|e| e.into_inner());
-                    Sample::receive(&mut latest, provider, &bytes[..n], Instant::now());
+                    Sample::receive(&mut latest, provider, &bytes[..n], ReportTime::now());
                 }
                 futures_lite::future::yield_now().await;
             }
@@ -206,6 +273,11 @@ impl Monitor {
         _: &gpui::BackgroundExecutor,
     ) -> Result<Self> {
         anyhow::bail!("Usage reporting requires Unix")
+    }
+    #[cfg(all(test, unix, feature = "ui-tests"))]
+    pub(crate) fn test_sample(&self, packet: UsagePacket, seconds: u64) {
+        let received = ReportTime::after_sleep(seconds);
+        *self.latest.lock().unwrap() = Some(Sample::record(None, packet, received));
     }
     fn matches(&self, id: &str) -> bool {
         matches!(
@@ -227,15 +299,15 @@ impl Monitor {
         if !self.matches(id) {
             return None;
         }
-        let (age_minutes, packet, requests) = self
+        let (received, packet, requests) = self
             .latest
             .try_lock()
             .ok()?
             .as_ref()
-            .map(|s| (s.received.elapsed().as_secs() / 60, s.packet, s.requests))
-            .unwrap_or((0, (self.provider, None, None, None, None, None), 0));
+            .map(|s| (s.received.age(), s.packet, s.requests))
+            .unwrap_or((Age(None), (self.provider, None, None, None, None, None), 0));
         Some(Reading {
-            age_minutes,
+            received,
             packet,
             requests,
         })
@@ -247,9 +319,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agent_usage_suspend_and_clock_failure() {
+        let start = Duration::from_secs(100);
+        let report = ReportTime {
+            awake: Instant::now(),
+            elapsed: Some(start),
+        };
+        let sample = Sample::record(
+            None,
+            (USAGE_CLAUDE, None, None, Some(4300), None, Some(125000)),
+            report,
+        );
+        let reading = |at| Reading {
+            packet: sample.packet,
+            received: sample.received.age_at(at),
+            requests: 0,
+        };
+        assert!(!reading(Some(start + Duration::from_secs(119))).warning());
+        let after_sleep = reading(Some(start + Duration::from_secs(900)));
+        assert!(
+            after_sleep
+                .lines()
+                .0
+                .starts_with("Stale · 15m ago · Context 43.0%")
+        );
+        assert!(after_sleep.warning());
+        assert_eq!(sample.changed, Some(report.awake));
+        for at in [None, Some(Duration::ZERO)] {
+            let unknown = reading(at);
+            assert!(unknown.warning() && unknown.lines().0.starts_with("Age unknown"));
+        }
+        assert!(
+            ReportTime {
+                elapsed: None,
+                ..report
+            }
+            .age_at(Some(start))
+            .uncertain()
+        );
+    }
+
+    #[test]
     fn agent_usage_progress_ignores_redraws_and_missing_fields() {
-        let now = Instant::now();
-        let later = now + std::time::Duration::from_secs(90);
+        let now = ReportTime::ago(90);
+        let later = ReportTime::now();
         let empty = (USAGE_CLAUDE, None, None, None, None, None);
         let capacity = (USAGE_CLAUDE, None, None, None, Some(200000), None);
         let data = (
@@ -266,17 +379,20 @@ mod tests {
         s = Sample::record(Some(&s), data, now);
         for packet in [data, empty, capacity, data] {
             s = Sample::record(Some(&s), packet, later);
-            assert_eq!(s.received, later);
-            assert_eq!(s.changed, Some(now));
+            assert_eq!(s.received.awake, later.awake);
+            assert_eq!(s.changed, Some(now.awake));
         }
         let mut next = data;
         next.2 = Some(20);
-        assert_eq!(Sample::record(Some(&s), next, later).changed, Some(later));
+        assert_eq!(
+            Sample::record(Some(&s), next, later).changed,
+            Some(later.awake)
+        );
         let request = (USAGE_CODEX, None, None, None, None, None);
         let first = Sample::record(None, request, now);
         assert_eq!(
             Sample::record(Some(&first), request, later).changed,
-            Some(later)
+            Some(later.awake)
         );
     }
 
@@ -291,7 +407,7 @@ mod tests {
                 Some(200000),
                 Some(125000),
             ),
-            age_minutes: 1,
+            received: Age(Some(1)),
             requests: 0,
         };
         assert!(!reading.warning());
@@ -303,7 +419,7 @@ mod tests {
         assert!(reading.warning());
         reading.packet = (USAGE_CODEX, Some(25), Some(12), None, None, None);
         reading.requests = 1;
-        reading.age_minutes = 2;
+        reading.received = Age(Some(2));
         assert!(reading.warning());
         assert!(reading.lines().0.contains("Stale"));
         assert!(reading.lines().1.contains("Cost unavailable"));

@@ -1073,3 +1073,17 @@ queued tasks, with the first waiting on the second, and cleared the
 offer. Offscreen dark 740 × 620 and light 1130 × 1020 renders used
 sample prompts. This exercise did not involve a real sleep cycle or a
 live provider.
+
+### Phase 3 follow-up — report age after suspend
+
+On macOS and Linux, usage and status ages include system suspend. A
+missing or reversed clock reading displays **Age unknown**. Stale usage
+warnings precede compact metrics. Quiet checks still use awake time.
+
+14 focused macOS tests passed including synthetic hook input through
+rmuxctl and a virtual dashboard with quiet alerts enabled. A simulated
+15-minute sleep aged both readings without triggering a quiet badge.
+Refreshing usage left the status age intact. Offscreen GPUI renders used
+synthetic Claude Code metrics at 1190 × 820 dark and 720 × 700 light.
+The narrow header now wraps its controls only when they need the space.
+Physical sleep, Linux runtime and live provider timing remain unverified.

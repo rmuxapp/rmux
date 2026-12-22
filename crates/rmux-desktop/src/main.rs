@@ -685,7 +685,7 @@ struct TerminalView {
     agent_capture: Option<agent_resume::Capture>,
     agent_usage: Option<agent_usage::Monitor>,
     stall: agent_stall::Watch,
-    agent_last_report: Option<std::time::Instant>,
+    agent_last_report: Option<agent_usage::ReportTime>,
     agent_history: agent_history::Session,
     agent_task: Option<String>,
     task_run: Option<Arc<agent_tasks::Run>>,
@@ -1079,7 +1079,7 @@ impl TerminalView {
                             }
                             view.agent_review = false;
                             view.agent_snooze = None;
-                            view.agent_last_report = status.as_ref().map(|_| std::time::Instant::now());
+                            view.agent_last_report = status.as_ref().map(|_| agent_usage::ReportTime::now());
                             view.program_status = status;
                             view.program_status_revision = revision;
                             view.refresh_stall(cx);
