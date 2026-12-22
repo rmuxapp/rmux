@@ -129,6 +129,18 @@ impl Event {
     }
 }
 
+pub(super) fn session(id: EntityId, started: Instant, cx: &App) -> Vec<(&'static str, String)> {
+    let completed = cx.global::<Preferences>().agents_completed;
+    cx.try_global::<Feed>()
+        .into_iter()
+        .flat_map(|f| f.events.iter())
+        .filter(|e| {
+            e.terminal == id && e.started == started && (completed || e.state != State::Done)
+        })
+        .map(|e| (e.badge, e.age()))
+        .collect()
+}
+
 fn visible<'a>(board: &Dashboard, cx: &'a App) -> Vec<&'a Event> {
     let completed = cx.global::<Preferences>().agents_completed;
     cx.try_global::<Feed>()

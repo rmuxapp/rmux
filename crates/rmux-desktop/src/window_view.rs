@@ -5166,7 +5166,7 @@ impl Render for WorkspaceWindow {
             .on_action(cx.listener(|this, _: &DismissAllNotifications, _, cx| this.dismiss_all_notifications(cx)))
             .on_action(cx.listener(|this, _: &MarkAllRead, _, cx| this.mark_all_read(cx)))
             .map(|root| crate::workspace_actions::bind(root, cx))
-            .when(self.sidebar, |div| {
+            .when(self.sidebar && !self.agent_detail_open(), |div| {
                 div.child(
                     crate::sidebar_presentation::sidebar(sidebar_width)
                         // AppKit overlays the traffic lights. Reserve the whole titlebar

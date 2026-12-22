@@ -428,6 +428,40 @@ for launcher sessions refresh periodically against HEAD. Click the counts
 or **Worktrees** to inspect the local repository. A report can describe
 an entire terminal, so review the actual session before acting.
 
+### Focus one agent
+
+On the dashboard, **Enter** jumps to the original pane and **Space** expands
+a preview when previews are enabled. **V** gives the selected session the
+whole window with a Summary and Activity pane. It focuses the existing
+terminal in its owning window and makes that workspace active. No new
+process starts. The sidebar returns when you leave this view.
+
+**T** switches between **All agents** and **Selected agent** on the dashboard
+when Summary is available. **W** changes the dashboard’s window filter.
+With Selected agent active, use the arrows to move between cards, **S**
+for Summary, **F** for Activity, **Page Up/Down** to scroll and **R** to
+refresh the checkout. **G** opens Worktrees and **E** opens the branch
+diff. Activity shows recorded status changes for that session. Summary
+shows available progress, usage and worktree data. File counts compare
+the entire checkout with HEAD, so they can include edits by other people
+or agents. Line counts exclude untracked and binary files.
+
+In Agent view, ordinary typing, arrows, Enter and Esc go to the terminal
+when it has focus. Use these shortcuts for the surrounding view.
+
+| Action | macOS | Linux and Windows |
+| --- | --- | --- |
+| Return to Agents | ⌘⇧A | Ctrl+Alt+A |
+| Cycle Summary and Activity | ⌘⇧J | Ctrl+Alt+Shift+J |
+| Previous / next agent in this window | ⌘⇧H / ⌘⇧L | Ctrl+Alt+Shift+H / L |
+| Open original pane | ⌘⇧Y | Ctrl+Alt+Shift+Y |
+| Worktrees | ⌘⇧K | Ctrl+Alt+Shift+K |
+| Review branch diff | ⌘⇧E | Ctrl+Alt+Shift+E |
+
+In a narrow window the cycle includes a terminal-only view. **Esc** closes
+a full-width side pane. If the reporting session disappears, return to
+the cards and choose a new target.
+
 ### Compare worktrees
 
 Use the arrow keys to select a local agent and press **G** to open its checkout.
@@ -437,11 +471,11 @@ current local terminal when its directory is known, or **Browse folder**.
 uses its own primary worktree for comparisons. **New worktree** uses the selected
 checkout’s repository in this view.
 
-Press **O** to switch sources or **R** to refresh. Use **↑** and **↓** to
+The repository header is read-only. Press **R** to refresh. Use **↑** and **↓** to
 move through the filtered list.
 The list and details scroll independently. **Page Up** and **Page Down** scroll
 the details, which return to the top when you select another worktree.
-Press **Esc** to return to Agents. **New worktree** creates a branch and
+Press **Esc** to return to Sources and again for Agents. **New worktree** creates a branch and
 opens a shell workspace without starting a provider. The first worktree
 is the comparison base. Git registrations marked prunable are hidden. Live
 detached checkouts show their commit ID. Each row includes tracked changes since the
@@ -629,7 +663,7 @@ enable collection again.
 
 ### Summarize work in Agents
 
-The **Summary** (**S**) and **Activity** (**F**) tabs share a pane in Agents.
+With **All agents** selected, the **Summary** (**S**) and **Activity** (**F**) tabs share a pane in Agents.
 When the pane fits beside the cards, Activity is visible by default. Press
 **S** or **F** to focus a tab and **Esc** to return to the cards while
 keeping the pane visible. Switching tabs preserves your snapshot and handoff.

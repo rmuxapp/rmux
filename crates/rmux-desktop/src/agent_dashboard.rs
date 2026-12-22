@@ -1,6 +1,8 @@
 //! The overview never sends input to a reporting terminal.
 #[path = "agent_summary.rs"]
 mod summary;
+#[path = "agent_focus.rs"]
+mod focus;
 #[path = "agent_feed.rs"]
 pub(crate) mod feed;
 #[path = "agent_git.rs"]
@@ -82,6 +84,7 @@ impl Filter {
 #[derive(PartialEq)]
 struct Card {
     id: EntityId,
+    started: std::time::Instant,
     workspace: EntityId,
     window: Option<AnyWindowHandle>,
     name: String,
@@ -114,6 +117,7 @@ impl Card {
 }
 
 pub(super) struct Dashboard {
+    inspector: focus::Inspector,
     tools: tools::Tools,
     feed: feed::Panel,
     summary: Option<summary::Panel>,
@@ -216,6 +220,10 @@ impl WorkspaceWindow {
         if self.automation_available(cx).is_err() {
             return;
         }
+        if self.dashboard.as_ref().is_some_and(|b|b.inspector.dedicated()){
+            self.exit_detail(window,cx);
+            return;
+        }
         self.close_inspectors(window, cx);
         if self.dashboard.is_some() {
             self.leave_dashboard(window, cx);
@@ -240,6 +248,7 @@ impl WorkspaceWindow {
             }
         });
         self.dashboard = Some(Dashboard {
+            inspector: Default::default(),
             tools: tools::Tools::default(),
             feed: feed::Panel::default(),
             summary: None,
@@ -302,6 +311,7 @@ impl WorkspaceWindow {
                 let quiet = view.agent_quiet();
                 let mut card = Card {
                     id,
+                    started:view.agent_started,
                     workspace: entry.workspace.entity_id(),
                     window: destination,
                     name: entry.name.clone(),
@@ -428,16 +438,22 @@ impl WorkspaceWindow {
 
     fn dashboard_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if !key.modifiers.modified() && self.summary_key(&key.key, window, cx) {
+        if !key.modifiers.modified() && self.inspector_key(&key.key,window,cx){
             cx.stop_propagation();
-            cx.notify();
             return;
         }
-        if self.dashboard.as_ref().is_some_and(|b| b.summary_visible() && (!b.pinned || b.pane_focused)) { return; }
-        if !key.modifiers.modified() && self.activity_key(&key.key, window, cx) {
-            cx.stop_propagation();
-            cx.notify();
-            return;
+        if !self.dashboard.as_ref().is_some_and(|b| b.inspector.single && !b.tools.active()) {
+            if !key.modifiers.modified() && self.summary_key(&key.key, window, cx) {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if self.dashboard.as_ref().is_some_and(|b| b.summary_visible() && (!b.pinned || b.pane_focused)) { return; }
+            if !key.modifiers.modified() && self.activity_key(&key.key, window, cx) {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
         let Some(board) = self.dashboard.as_mut() else {
             return;
@@ -629,7 +645,7 @@ impl WorkspaceWindow {
     pub(super) fn dashboard_view(
         &mut self,
         sidebar_width: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let prefs = cx.global::<Preferences>();
@@ -639,7 +655,7 @@ impl WorkspaceWindow {
         self.dashboard.as_mut().unwrap().tools.forget_memory(cx);
         self.dashboard.as_mut().unwrap().tools.clear_private_github(cx);
         let width =
-            f32::from(window.viewport_size().width) - if self.sidebar { sidebar_width } else { 0. };
+            f32::from(window.viewport_size().width) - if self.sidebar && !self.agent_detail_open() { sidebar_width } else { 0. };
         let board = self.dashboard.as_mut().unwrap();
         board.pinned = !board.tools.active() && width >= feed::MIN_SPLIT && crate::agent_tasks::path(cx).is_some();
         let dialog = board.tools.dialog();
@@ -657,6 +673,9 @@ impl WorkspaceWindow {
                 card.output = None;
             }
         }
+        self.prepare_inspector(width,window,cx);
+        if self.dashboard.as_ref().unwrap().inspector.dedicated(){return self.detail_view(cx)}
+        let board=self.dashboard.as_mut().unwrap();
         let grid_width = board.summary_width(width);
         board.columns = if grid_width < 640. {
             1
@@ -740,10 +759,10 @@ impl WorkspaceWindow {
         let filters = if crate::agent_tasks::path(cx).is_some() {
             let split = width >= feed::MIN_SPLIT;
             div().flex().flex_none()
-                .when(split, |d| d.items_center())
+                .when(split, |d| d.items_end())
                 .when(!split, |d| d.flex_col())
                 .child(filters.when(split, |d| d.flex_1().min_w_0().pb_0()))
-                .child(pane_tabs(board, split, cx))
+                .child(focus::controls(board, split, cx))
         } else {
             filters.child(feed::toggle(board, cx).ml_auto())
         };
@@ -1113,7 +1132,7 @@ impl WorkspaceWindow {
                 d.child(div().px_3().pb_2().child(tools::actions(board, width, cx)))
             })
             .child(filters)
-            .child(summary::body(board, width, grid, cx))
+            .child(if board.inspector.single {focus::body(board,grid,cx)} else {summary::body(board, width, grid, cx)})
             .child(
                 div()
                     .px_3()
@@ -1128,7 +1147,9 @@ impl WorkspaceWindow {
                     .border_t_1()
                     .border_color(color::border())
                     .child(
-                        crate::keycap::guide(if board.pinned && board.pane_focused && board.summary_visible() {
+                        crate::keycap::guide(if board.inspector.single {
+                            &[("↑↓←→","Select"),("V","Agent view"),("Enter","Terminal"),("T","All agents"),("R","Refresh"),("Esc","Back")]
+                        } else if board.pinned && board.pane_focused && board.summary_visible() {
                             &[("↑↓", "Scroll"), ("A", "AI handoff"), ("R", "Refresh"), ("Esc", "Focus cards")]
                         } else if board.pinned && board.pane_focused && board.feed.open() {
                             &[("↑↓", "Activity"), ("Enter", "Open terminal"), ("Esc", "Focus cards")]
@@ -1149,6 +1170,7 @@ impl WorkspaceWindow {
                             &[
                                 ("←→", "Navigate"),
                                 ("Enter", "Open terminal"),
+                                ("V","Agent view"),
                                 ("Esc", "Collapse"),
                             ]
                         } else if previews {
@@ -1156,12 +1178,14 @@ impl WorkspaceWindow {
                                 ("Tab", "Filter"),
                                 ("↑↓←→", "Navigate"),
                                 ("Enter", "Open terminal"),
+                                ("V","Agent view"),
                                 ("Space", "Expand"),
                                 ("Esc", "Back"),
                             ]
                         } else {
                             &[
                                 ("", "Previews hidden"),
+                                ("V","Agent view"),
                                 ("Enter", "Open terminal"),
                                 ("Esc", "Back"),
                             ]

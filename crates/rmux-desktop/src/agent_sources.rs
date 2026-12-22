@@ -349,14 +349,14 @@ mod ui {
         cx.simulate_keystrokes("down r");
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(root.read(cx).dashboard.as_ref().unwrap().tools.index, 1));
-        cx.simulate_keystrokes("o home enter");
+        cx.simulate_keystrokes("escape home enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
             let t = &root.read(cx).dashboard.as_ref().unwrap().tools;
             assert!(!t.sources.grouped && !t.sources.picking);
             assert_eq!(t.trees.len(), 1);
         });
-        cx.simulate_keystrokes("escape right g");
+        cx.simulate_keystrokes("escape escape right g");
         cx.run_until_parked();
         cx.update(|_, cx| {
             let b = root.read(cx).dashboard.as_ref().unwrap();

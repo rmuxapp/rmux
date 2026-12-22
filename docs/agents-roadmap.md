@@ -48,6 +48,19 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
 
 ### Current evidence
 
+The dedicated Agent view uses an existing terminal in its owning window.
+A focused run passed 57 desktop tests and two related CLI and terminal
+tests. Virtual windows covered opening a second window’s session, returning
+to the original pane, switching agents and inspector tabs, a narrow panel,
+losing the report and sending input to one of two local cat PTYs.
+Git fixtures covered tracked, binary and untracked file counts, direct
+branch review, grouped bases, stale registrations, source navigation and
+independent scrolling. Offscreen desktop captures used synthetic reports,
+a local PTY and temporary checkouts at 1280 × 880 and 680 × 740.
+Real provider redraws after resizing, accessibility and native key dispatch
+are still open checks. Session activity shows observed status transitions.
+Checkout totals include edits made by other processes.
+
 Devices has an experimental per-window, loopback-only status view. The host
 starts after confirmation and approves individual grants by matching the
 browser code. Tests exercise cross-origin refusal, pre-approval denial,

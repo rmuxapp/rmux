@@ -464,6 +464,8 @@ impl Root {
         if self.dashboard.as_ref().is_none_or(|b| b.tools.busy) {
             return;
         }
+        let review = key == "agent-diff";
+        let key = if review { "g" } else { key };
         let (sources, path) = if key == "g" {
             self.tree_sources(path, cx)
         } else {
@@ -601,7 +603,7 @@ impl Root {
                 }));
             }
         } else if t.page == Page::Trees && !repo.is_empty() {
-            self.scan_trees(w, cx);
+            self.scan_for_review(review, w, cx);
         }
         cx.notify();
     }
@@ -757,6 +759,8 @@ impl Root {
                 t._scan = None;
                 t.message.clear();
                 t.patch = None;
+            } else if t.page == Page::Trees && !t.sources.picking {
+                self.switch_source(w, cx);
             } else {
                 self.back_to_cards(w, cx);
             }
@@ -772,11 +776,12 @@ impl Root {
             if !self.source_key(key, w, cx) {
                 return;
             }
-        } else if t.page == Page::Trees && b.focus.is_focused(w) && key == "o" {
-            self.switch_source(w, cx);
         } else if t.page == Page::Trees && b.focus.is_focused(w) && key == "r" {
             self.scan_trees(w, cx);
-        } else if key == "tab" && !t.fields.is_empty() && !t.sources.grouped {
+        } else if key == "tab"
+            && !t.fields.is_empty()
+            && (t.page != Page::Trees || t.sources.picking)
+        {
             let ids: Vec<usize> = match t.page {
                 Page::Trees | Page::History | Page::Tasks => vec![0],
                 Page::Create => vec![0, 1, 2],
@@ -917,6 +922,9 @@ impl Root {
         .detach();
     }
     fn scan_trees(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.scan_for_review(false, w, cx);
+    }
+    fn scan_for_review(&mut self, review: bool, w: &mut Window, cx: &mut Cx) {
         let b = self.dashboard.as_mut().unwrap();
         b.focus.focus(w);
         let t = &mut b.tools;
@@ -986,6 +994,9 @@ impl Root {
                             }
                         }
                         t.trees = trees;
+                        if review {
+                            r.inspect_patch(git::ReviewScope::Branch, None, cx);
+                        }
                     }
                     Err(e) => t.message = format!("{e:#}"),
                 }
@@ -1497,6 +1508,8 @@ impl Root {
                                     "agents-back",
                                     if t.github.is_some() {
                                         "‹ Worktrees"
+                                    } else if split_trees && !t.sources.picking {
+                                        "‹ Sources"
                                     } else {
                                         "‹ Agents"
                                     },
@@ -1505,6 +1518,11 @@ impl Root {
                                     |r, w, cx| {
                                         if r.tool().github.is_some() {
                                             r.github_key("escape", w, cx)
+                                        } else if r.tool().page == Page::Trees
+                                            && !r.tool().sources.picking
+                                            && r.tool().patch.is_none()
+                                        {
+                                            r.switch_source(w, cx)
                                         } else {
                                             r.back_to_cards(w, cx)
                                         }
@@ -1653,16 +1671,16 @@ impl Root {
                         &[
                             ("↑↓", "Worktree"),
                             ("Enter", "Review"),
-                            ("O", "Switch source"),
-                            ("Esc", "Back"),
+                            ("R", "Refresh"),
+                            ("Esc", "Sources"),
                         ]
                     } else if t.page == Page::Trees {
                         &[
                             ("↑↓", "Worktree"),
                             ("Enter", "Review"),
                             ("G", "GitHub"),
-                            ("O", "Switch source"),
-                            ("Esc", "Back"),
+                            ("R", "Refresh"),
+                            ("Esc", "Sources"),
                         ]
                     } else {
                         &[("Tab", "Next field"), ("Esc", "Back")]
@@ -2155,38 +2173,38 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .flex_shrink_0()
             .debug_selector(move || name.into())
     };
+    let root = t
+        .trees
+        .first()
+        .map(|tree| tree.path.as_path())
+        .or(t.tree_source.as_deref());
+    let name = if t.sources.grouped {
+        "All repositories"
+    } else {
+        root.and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .unwrap_or("Repository")
+    };
     let mut view = div().flex().flex_col().flex_1().min_h_0().gap_3().child(
         row()
-            .items_end()
             .flex_shrink_0()
-            .when(width < 750., |d| d.flex_col().items_start())
-            .when(!t.sources.grouped, |d| {
-                d.child(
-                    field(t, 0, "Local repository").when(width < 750., |d| d.w_full().flex_none()),
-                )
-            })
-            .when(t.sources.grouped, |d| {
-                d.child(title("All repositories").mr_auto())
-            })
+            .when(width < 560., |d| d.flex_col().items_start())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(width < 560., |d| d.flex_none().w_full())
+                    .child(
+                        title(name.to_owned())
+                            .truncate()
+                            .debug_selector(|| "tree-repository".into()),
+                    )
+                    .when_some(root.filter(|_| !t.sources.grouped), |d, path| {
+                        d.child(muted(path.display().to_string()).truncate())
+                    }),
+            )
             .child(
                 row()
-                    .child(control(
-                        button(
-                            "switch-source",
-                            "Switch source",
-                            false,
-                            cx,
-                            Root::switch_source,
-                        )
-                        .child(crate::keycap::cap("O")),
-                        "switch-source",
-                    ))
-                    .when(!t.sources.grouped, |d| {
-                        d.child(control(
-                            button("choose-folder", "Browse…", false, cx, Root::choose_repo),
-                            "tree-browse",
-                        ))
-                    })
                     .child(control(
                         button("refresh-trees", "Refresh", false, cx, Root::scan_trees)
                             .child(crate::keycap::cap("R")),
@@ -2724,6 +2742,35 @@ mod review_tests {
     use crate::window_view::agent_ui_tests::{pane, report, setup, workspace};
     use rmux_terminal::program_status::State;
     #[gpui::test]
+    fn agent_dashboard_focus_review(cx: &mut gpui::TestAppContext) {
+        use crate::{Preferences, preferences::AppearanceBaseline};
+        let (dir, repo) = super::git::fixture().unwrap();
+        std::fs::write(repo.join("shared file"), "new text\n").unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("profile.json"));
+        prefs.agents_enabled = true;
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        h.update(cx, |r, _, cx| {
+            let term = pane(r, 0, cx);
+            report(term.clone(), "Codex", State::Working, cx);
+            term.update(cx, |t, _| t.agent_directory = Some(repo.clone()));
+        })
+        .unwrap();
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a t e");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            let t = r.tool();
+            assert_eq!(t.trees[t.index].path, repo);
+            assert!(t.patch.is_some(), "{}", t.message);
+        })
+        .unwrap();
+    }
+    #[gpui::test]
     fn agent_worktree_independent_scrolling(cx: &mut gpui::TestAppContext) {
         use gpui::{px, size};
         setup(cx);
@@ -2754,15 +2801,11 @@ mod review_tests {
         let reveal = cx.debug_bounds("tree-reveal").unwrap();
         let compare = cx.debug_bounds("tree-compare").unwrap();
         assert!((reveal.size.height - compare.size.height).abs() <= px(0.5));
-        let input = cx.debug_bounds("tree-path").unwrap();
-        for id in ["tree-browse", "tree-refresh", "tree-new"] {
-            let button = cx.debug_bounds(id).unwrap();
-            assert!(
-                (button.top() - input.top()).abs() <= px(0.5),
-                "{id} {button:?} {input:?}"
-            );
-            assert!((button.bottom() - input.bottom()).abs() <= px(0.5));
-        }
+        let refresh = cx.debug_bounds("tree-refresh").unwrap();
+        let new = cx.debug_bounds("tree-new").unwrap();
+        assert_eq!(refresh.size.height, new.size.height);
+        assert_eq!(refresh.top(), new.top());
+        assert!(cx.debug_bounds("tree-repository").is_some());
         let check = |cx: &mut gpui::VisualTestContext, index| {
             cx.run_until_parked();
             let row = cx.debug_bounds("selected-tree").unwrap();

@@ -180,7 +180,17 @@ pub(super) struct Changes {
 }
 
 pub(super) fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, Changes)> {
-    let mut files = BTreeSet::new();
+    let (files, total) = file_changes(path, base)?;
+    Ok((files.into_iter().map(|file| file.path).collect(), total))
+}
+
+pub(super) struct FileChange {
+    pub path: String,
+    pub counts: Option<(usize, usize)>,
+    pub untracked: bool,
+}
+pub(super) fn file_changes(path: &Path, base: &str) -> Result<(Vec<FileChange>, Changes)> {
+    let mut files = Vec::new();
     let (mut add, mut del) = (0usize, 0usize);
     let output = git(
         path,
@@ -197,20 +207,30 @@ pub(super) fn changes(path: &Path, base: &str) -> Result<(BTreeSet<String>, Chan
     )?;
     for item in output.split_terminator('\0') {
         let mut parts = item.splitn(3, '\t');
-        add += parts
+        let counts = parts
             .next()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or_default();
-        del += parts
-            .next()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or_default();
+            .and_then(|n| n.parse::<usize>().ok())
+            .zip(parts.next().and_then(|n| n.parse::<usize>().ok()));
         if let Some(file) = parts.next() {
-            files.insert(file.to_owned());
+            if let Some((a, d)) = counts {
+                add += a;
+                del += d;
+            }
+            files.push(FileChange {
+                path: file.to_owned(),
+                counts,
+                untracked: false,
+            });
         }
     }
     let untracked = git(path, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    files.extend(untracked.split_terminator('\0').map(str::to_owned));
+    files.extend(untracked.split_terminator('\0').map(|name| FileChange {
+        path: name.to_owned(),
+        counts: None,
+        untracked: true,
+    }));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
     let label = Changes {
         files: files.len(),
         added: add,
@@ -490,6 +510,20 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_git_inspector_file_counts() -> Result<()> {
+        let (_d, repo) = fixture()?;
+        std::fs::write(repo.join("shared file"), "updated\ntext\n")?;
+        std::fs::write(repo.join("binary"), [0, 1, 2])?;
+        git(&repo, &["add", "binary"])?;
+        std::fs::write(repo.join("extra"), "untracked")?;
+        let (files, total) = file_changes(&repo, "HEAD")?;
+        assert_eq!((total.files, total.added, total.removed), (3, 2, 1));
+        assert!(files[0].counts.is_none() && !files[0].untracked);
+        assert!(files[1].untracked);
+        assert_eq!(files[2].counts, Some((2, 1)));
+        Ok(())
+    }
     #[test]
     fn agent_git_skip_prunable_keep_live_detached() -> Result<()> {
         let (_dir, repo) = fixture()?;
