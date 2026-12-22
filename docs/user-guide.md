@@ -1029,7 +1029,13 @@ observes and skips the backlog. A later missed period replaces the offer.
 Use the assigned host. If automatic approval is active, wait for it to
 end or revoke it with **A** in Schedules before resolving the missed run.
 Runs skipped because the board was full or a previous run was still open
-are listed separately.
+are listed separately. For new overlap entries, **Run history** shows
+the first task that blocked the run and why. **Current status** shows
+that task's state as of the last refresh. Press **R** to refresh,
+**Enter** to open the task, **J** for a live terminal, **G** for its
+worktree or **V** for changes when available. Removing the task leaves
+the historical reason in place. Older entries without a task number
+keep their original explanation.
 
 #### Test a saved schedule
 

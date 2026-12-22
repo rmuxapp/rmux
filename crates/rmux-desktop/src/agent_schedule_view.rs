@@ -110,6 +110,14 @@ impl Panel {
                         ("Esc", "Schedules"),
                     ];
                 }
+                if runs::blocker(board, current, cursor.event).is_some() {
+                    return &[
+                        ("←→", "Run"),
+                        ("Enter", "Task"),
+                        ("R", "Refresh"),
+                        ("Esc", "Schedules"),
+                    ];
+                }
                 if current
                     .history
                     .get(cursor.event)
@@ -1246,6 +1254,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             let note = match event.outcome {
                 Outcome::Queued(id) => format!("{} · {}", progress(id), tasks(id)),
                 Outcome::CaughtUp(id) => format!("Caught up · {} · {}", progress(id), tasks(id)),
+                Outcome::BlockedBy(id, _) => format!("Skipped · Blocked by task #{id}"),
                 Outcome::Overlap => "Skipped · Previous run still open".into(),
                 Outcome::Full => "Skipped · Board full".into(),
                 Outcome::Missed => "Missed · Outside run minute".into(),

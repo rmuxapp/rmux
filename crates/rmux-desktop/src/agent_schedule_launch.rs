@@ -2369,7 +2369,10 @@ exec /bin/cat
         if repeat {
             cx.update(|cx| assert!(active(cx).is_none()));
             let board = tasks::load(&path).unwrap();
-            assert_eq!(board.schedules[0].history[0].outcome, Outcome::Overlap);
+            assert_eq!(
+                board.schedules[0].history[0].outcome,
+                Outcome::BlockedBy(2, Phase::Running)
+            );
             assert_eq!(board.items.len(), 2);
         }
         h.update(cx, |r, _, cx| {
@@ -2651,7 +2654,7 @@ exec /bin/cat
                     later.schedules[0]
                         .history
                         .iter()
-                        .any(|e| e.outcome == scheduler::Outcome::Overlap)
+                        .any(|e| matches!(e.outcome, scheduler::Outcome::BlockedBy(_, _)))
                 );
                 assert_eq!(fs::read_to_string(received)?, "started\n");
             }

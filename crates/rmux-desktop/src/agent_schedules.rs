@@ -43,7 +43,11 @@ pub struct Event {
 pub enum Outcome {
     Queued(u64),
     CaughtUp(u64),
+    // Older boards recorded only that a run overlapped.
     Overlap,
+    // The first blocker found at queue time. A terminal phase means
+    // the task lease could not be acquired, even after completion.
+    BlockedBy(u64, Phase),
     Full,
     Missed,
 }
@@ -171,6 +175,14 @@ impl Board {
                 "Invalid schedule timing"
             );
             for event in &s.history {
+                if let Outcome::BlockedBy(id, _) = event.outcome {
+                    ensure!(
+                        id > 0
+                            && id < self.next
+                            && self.get(id).is_none_or(|task| task.schedule == Some(s.id)),
+                        "Invalid schedule blocker"
+                    );
+                }
                 if let Outcome::Queued(first) | Outcome::CaughtUp(first) = event.outcome {
                     ensure!(
                         first > 0
@@ -195,6 +207,9 @@ impl Board {
         let start = self.items.len();
         match self.queue_occurrence(path, index)? {
             Outcome::Queued(_) => Ok(self.items.split_off(start)),
+            Outcome::BlockedBy(id, _) => anyhow::bail!(
+                "Task #{id} or its terminal is still open. A run due now would be skipped."
+            ),
             Outcome::Overlap => anyhow::bail!(
                 "A previous task or terminal is still open. A run due now would be skipped."
             ),
@@ -212,7 +227,7 @@ impl Board {
             if matches!(item.phase, Phase::Queued | Phase::Running | Phase::Review)
                 || (item.attempts > 0 && run_lock(path, item.id).is_err())
             {
-                return Ok(Outcome::Overlap);
+                return Ok(Outcome::BlockedBy(item.id, item.phase));
             }
         }
         if self.items.len() + s.flow.steps.len() > LIMIT {
@@ -343,6 +358,9 @@ impl Board {
                         let first = match self.queue_occurrence(path, index)? {
                             Outcome::Queued(id) => id,
                             Outcome::Full => anyhow::bail!("Not enough task board space."),
+                            Outcome::BlockedBy(id, _) => anyhow::bail!(
+                                "Task #{id} or its terminal is still open. Check Tasks before catching up."
+                            ),
                             _ => anyhow::bail!("The previous run is still open."),
                         };
                         let s = &mut self.schedules[index];
@@ -944,7 +962,7 @@ mod tests {
         assert!(tick(&path, AT + 60, || true)?);
         assert_eq!(
             load(&path)?.schedules[0].history[0].outcome,
-            Outcome::Overlap
+            Outcome::BlockedBy(3, Phase::Queued)
         );
         for i in &b.items[2..] {
             change(&path, Change::Edit(i.clone(), Action::Cancel))?;
@@ -959,6 +977,48 @@ mod tests {
         assert_eq!(b.items.len(), 6);
         assert_eq!(b.items[5].requires, [5]);
         assert_eq!(b.schedules[0].next, Some(AT + 86460));
+        Ok(())
+    }
+    #[test]
+    fn agent_schedule_overlap_lease_and_legacy_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        seed(&path)?;
+        tick(&path, AT, || true)?;
+        let board = load(&path)?;
+        let item = board.get(3).unwrap().clone();
+        let run = super::super::Run::start(&path, item.clone(), item.spec)?;
+        run.report(Action::Fail)?;
+        tick(&path, AT + 60, || true)?;
+        let blocked = load(&path)?;
+        assert_eq!(
+            blocked.schedules[0].history[0].outcome,
+            Outcome::BlockedBy(3, Phase::Failed)
+        );
+        drop(run);
+        tick(&path, AT + 120, || true)?;
+        let mut board = load(&path)?;
+        assert_eq!(
+            board.schedules[0].history[0].outcome,
+            Outcome::BlockedBy(4, Phase::Queued)
+        );
+        let legacy: Event = serde_json::from_str(r#"{"at":1800000000,"outcome":"Overlap"}"#)?;
+        assert_eq!(legacy.outcome, Outcome::Overlap);
+        board.schedules[0].history.push(legacy);
+        board.validate_schedules()?;
+        for id in [0, 1, board.next] {
+            board.schedules[0].history[0].outcome = Outcome::BlockedBy(id, Phase::Queued);
+            assert!(board.validate_schedules().is_err());
+        }
+        board.schedules[0].history[0].outcome = Outcome::BlockedBy(4, Phase::Queued);
+        board.items.retain(|item| item.id != 4);
+        board.validate_schedules()?;
+        // The per-event reserve also has to cover the separating comma.
+        let largest = Event {
+            at: i64::MIN,
+            outcome: Outcome::BlockedBy(u64::MAX, Phase::Cancelled),
+        };
+        assert!(serde_json::to_vec(&largest)?.len() < 96);
         Ok(())
     }
     #[test]

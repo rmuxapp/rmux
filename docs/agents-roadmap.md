@@ -1727,3 +1727,19 @@ were blocked and X preserved the task. A peer deletion during the exclusive
 launch lease returned busy. Offscreen GPUI renders covered 1160 × 800 dark
 and 740 × 850 light. This used a temporary profile and local test processes,
 without live provider calls.
+
+### Phase 5 · Identify overlapping tasks in run history
+
+New overlap events record the first blocking task ID and phase under the
+board lock. History separates the reason at queue time from the last
+refreshed state. Enter opens the prior task. Its terminal, checkout and
+changes are available when applicable. The skipped run has no steps to
+retry. Legacy Overlap events remain readable. Older development builds
+cannot decode the new BlockedBy outcome on a shared board.
+
+55 scheduler tests and the macOS development build passed. Coverage
+included a failed task holding its lease, queued and running tasks, review,
+missing and invalid task references, history size reservation, and keyboard
+navigation to a temporary Git checkout and back. Offscreen GPUI renders
+covered 1160 × 800 dark and 740 × 850 light. The PTY test used rmuxctl
+with fixture providers. Live provider and multi-machine validation remain open.

@@ -88,6 +88,17 @@ pub(super) fn first(event: &Event) -> Option<u64> {
         _ => None,
     }
 }
+// A blocker belongs to a different occurrence. Keep it out of step
+// selection and retry, even if the original task has since failed.
+pub(super) fn blocker<'a>(board: &'a Board, schedule: &Schedule, event: usize) -> Option<&'a Item> {
+    let Outcome::BlockedBy(id, _) = schedule.history.get(event)?.outcome else {
+        return None;
+    };
+    board
+        .get(id)
+        .filter(|item| item.schedule == Some(schedule.id))
+}
+
 fn step_item<'a>(
     board: &'a Board,
     schedule: &Schedule,
@@ -155,7 +166,10 @@ impl Root {
                 }
             }
             "enter" | "j" | "v" | "g" => {
-                let Some(item) = step_item(&state.board, current, event, c.step).cloned() else {
+                let Some(item) = step_item(&state.board, current, event, c.step)
+                    .or_else(|| blocker(&state.board, current, c.event))
+                    .cloned()
+                else {
                     t.message = "No task available for this step.".into();
                     return true;
                 };
@@ -244,6 +258,43 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
         return body
             .child(missed_panel(current, event.at, cx))
             .child(steps(&current.flow, &[]).debug_selector(|| "missed-run-steps".into()));
+    }
+    if let Outcome::BlockedBy(id, phase) = event.outcome {
+        let reason = match phase {
+            Phase::Queued => format!("Task #{id} was still queued."),
+            Phase::Running => format!("Task #{id} was preparing or running."),
+            Phase::Review => format!("Task #{id} was awaiting review."),
+            _ => format!("rmux could not confirm that the terminal for task #{id} had closed."),
+        };
+        let notice = panel()
+            .p_4()
+            .gap_2()
+            .debug_selector(|| "schedule-overlap".into())
+            .child(badge("Skipped · Previous run still open", color::warning()))
+            .child(title(reason).text_base())
+            .child(muted("No tasks were created for this occurrence."));
+        body = body.child(notice);
+        let Some(item) = blocker(board, current, c.event) else {
+            return body.child(muted(format!(
+                "Task #{id} has been removed from the board."
+            )));
+        };
+        let (label, tint) = phase_label(board, item, blockers(board).contains_key(&id));
+        let detail = panel()
+            .p_4()
+            .gap_3()
+            .child(
+                row()
+                    .child(muted("Current status").mr_2())
+                    .child(badge(label, tint))
+                    .child(
+                        action("enter", "View task", cx)
+                            .ml_auto()
+                            .debug_selector(|| "schedule-overlap-task".into()),
+                    ),
+            )
+            .child(title(format!("#{} · {}", item.id, item.spec.workspace)));
+        return body.child(links::actions(detail, item, None, cx));
     }
     if first(event).is_none() {
         let note = match event.outcome {
@@ -595,7 +646,7 @@ mod tests {
             cx.set_global(AppearanceBaseline(prefs));
             tasks::path(cx).unwrap()
         });
-        for name in ["Review", "Update"] {
+        for name in ["Review checkout retries", "Update checkout tests"] {
             tasks::change(
                 &path,
                 Change::Add(Spec {
@@ -606,7 +657,7 @@ mod tests {
                     task: name.into(),
                     isolated: true,
                     base: "HEAD".into(),
-                    branch: name.into(),
+                    branch: name.replace(' ', "-"),
                     split: false,
                 }),
             )
@@ -674,7 +725,32 @@ mod tests {
             assert_eq!((c.event, c.step), (1, 1));
         })
         .unwrap();
-        keys(cx, "left right up g");
+        keys(cx, "left");
+        h.update(cx, |r, _, cx| {
+            let state = &r.tool().tasks;
+            let s = state.schedules.as_ref().unwrap();
+            assert_eq!(
+                super::blocker(&state.board, &state.board.schedules[s.index], 0)
+                    .unwrap()
+                    .id,
+                3
+            );
+            assert!(
+                s.guide(&state.board, cx)
+                    .iter()
+                    .any(|(key, _)| *key == "Enter")
+            );
+        })
+        .unwrap();
+        keys(cx, "q down v");
+        h.update(cx, |r, _, _| {
+            let t = r.tool();
+            assert!(t.page == Page::Trees && t.patch.is_some());
+            assert_eq!(t.trees[t.index].path, tree);
+        })
+        .unwrap();
+        keys(cx, "escape escape");
+        keys(cx, "right up g");
         h.update(cx, |r, _, _| {
             let t = r.tool();
             assert!(t.page == Page::Trees && t.patch.is_none(), "{}", t.message);
@@ -687,6 +763,13 @@ mod tests {
             let state = &r.tool().tasks;
             assert_eq!(state.board.items[state.selected].id, 4);
             assert!(state.schedules.is_none());
+        })
+        .unwrap();
+        keys(cx, "l h enter");
+        h.update(cx, |r, _, _| {
+            let state = &r.tool().tasks;
+            assert!(state.schedules.is_none());
+            assert_eq!(state.board.items[state.selected].id, 3);
         })
         .unwrap();
     }
