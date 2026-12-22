@@ -405,13 +405,23 @@ pub(super) fn body(
                 .items_center()
                 .justify_between()
                 .px_3()
+                .pt_2()
                 .child(
-                    tools::title(if board.local {
-                        "This window"
+                    if board.tools.active() || crate::agent_tasks::path(cx).is_none() {
+                        tools::title(if board.local {
+                            "This window"
+                        } else {
+                            "Activity"
+                        })
+                        .text_base()
                     } else {
-                        "Activity"
-                    })
-                    .text_base(),
+                        tools::muted(if board.local {
+                            "This window"
+                        } else {
+                            "All windows"
+                        })
+                        .text_xs()
+                    },
                 )
                 .child(
                     tools::button(

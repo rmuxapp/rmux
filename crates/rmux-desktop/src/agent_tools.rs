@@ -272,7 +272,7 @@ fn primary(d: Stateful<Div>) -> Stateful<Div> {
         .text_color(color::on_accent())
         .border_color(color::accent())
 }
-pub(super) fn tab(d: Stateful<Div>, selected: bool) -> Stateful<Div> {
+fn tab(d: Stateful<Div>, selected: bool) -> Stateful<Div> {
     d.bg(color::background())
         .rounded_none()
         .border_0()

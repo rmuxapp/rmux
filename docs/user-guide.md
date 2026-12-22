@@ -563,11 +563,12 @@ enable collection again.
 ### Summarize work in Agents
 
 The **Summary** (**S**) and **Activity** (**F**) tabs share a pane in Agents.
-Switch to Activity and back to keep your snapshot and handoff. Click the
-selected tab again to close the pane and discard the snapshot.
+The raised tab with the accent line shows which view is open. In narrow
+windows the pane fills the area below the tabs. Switch to Activity and back
+to keep your snapshot and handoff. Click the selected tab again to close
+the pane and discard the snapshot.
 
-Press **R** in Summary to refresh
-the snapshot or **W** to switch between this window and all windows. The
+Press **R** in Summary to refresh the snapshot or **W** to switch between this window and all windows. The
 snapshot includes all live reports in that scope, even when a status filter
 hides some cards. Privacy mode hides Summary.
 

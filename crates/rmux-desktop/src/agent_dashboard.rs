@@ -11,6 +11,48 @@ use super::*;
 use crate::chrome_style as color;
 use rmux_terminal::program_status::State;
 
+fn pane_tabs(board: &Dashboard, split: bool, cx: &Context<WorkspaceWindow>) -> Div {
+    let open = board.summary_visible() || board.feed.open();
+    let mut strip = div().debug_selector(|| "agent-pane-tabs".into())
+        .flex().flex_none().h(px(42.)).gap_1().px_1().pt_1()
+        .when(open, |d| d.bg(color::hover()).when(split, |d| d.border_l_1().border_color(color::border())))
+        .when(!open, |d| d.bg(color::elevated()).rounded_l_lg().pb_1())
+        .when(split, |d| d.w(px(feed::PANEL)))
+        .when(!split, |d| d.w_full());
+    for (id, label, key, active) in [
+        ("toggle-summary", "Summary", "S", board.summary_visible()),
+        ("toggle-activity", "Activity", "F", board.feed.open()),
+    ] {
+        let tab = div().id(id).debug_selector(move || id.into())
+            .relative().flex().flex_1().min_w_0().h_full()
+            .items_center().justify_center().gap_2()
+            .when(open, |d| d.rounded_t_md())
+            .when(!open, |d| d.rounded_md())
+            .text_size(px(14.)).cursor_pointer()
+            .text_color(color::muted())
+            .when(active, |d| d.bg(color::background())
+                .text_color(color::foreground()).font_weight(FontWeight::SEMIBOLD)
+                .child(div().absolute().top_0().left_2().right_2().h(px(2.))
+                    .rounded_full().bg(color::accent())))
+            .when(!active, |d| d.hover(|s| s.bg(color::hover_strong()).text_color(color::foreground())))
+            .on_click(cx.listener(move |root, e: &ClickEvent, w, cx| {
+                if !e.standard_click() { return; }
+                cx.stop_propagation();
+                if key == "F" {
+                    root.toggle_activity(w, cx);
+                } else if let Some(b) = &root.dashboard {
+                    b.focus.focus(w);
+                    root.summary_key("s", w, cx);
+                    cx.notify();
+                }
+            }))
+            .child(label)
+            .child(crate::keycap::cap(key));
+        strip = strip.child(tab);
+    }
+    strip
+}
+
 fn test_summary(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("test result: ")
@@ -680,16 +722,19 @@ impl WorkspaceWindow {
                     .child(crate::keycap::cap((index + 1).to_string())),
             );
         }
-        if crate::agent_tasks::path(cx).is_some() {
-            let tabs = div().flex().items_center().ml_auto().flex_shrink_0()
-                .child(tools::tab(summary::toggle(board, cx), board.summary_visible()).pb_1().text_size(px(13.)))
-                .child(tools::tab(feed::toggle(board, cx), board.feed.open()).pb_1().text_size(px(13.)));
-            filters = filters.child(tabs);
+        let filters = if crate::agent_tasks::path(cx).is_some() {
+            let split = width >= feed::MIN_SPLIT;
+            div().flex().flex_none()
+                .when(split, |d| d.items_center())
+                .when(!split, |d| d.flex_col())
+                .child(filters.when(split, |d| d.flex_1().min_w_0().pb_0()))
+                .child(pane_tabs(board, split, cx))
         } else {
-            filters = filters.child(feed::toggle(board, cx).ml_auto());
-        }
+            filters.child(feed::toggle(board, cx).ml_auto())
+        };
         let mut grid = div()
             .id("agent-grid")
+            .pt_2()
             .flex_1()
             .min_h_0()
             .px_3()

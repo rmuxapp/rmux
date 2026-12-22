@@ -501,9 +501,6 @@ fn action(
         _ => key.to_uppercase(),
     }))
 }
-pub(super) fn toggle(board: &Dashboard, cx: &Context<WorkspaceWindow>) -> Stateful<Div> {
-    action("s", "Summary", board.summary_visible(), cx).debug_selector(|| "toggle-summary".into())
-}
 fn note(s: impl Into<SharedString>) -> Div {
     tools::muted(s).text_xs().line_height(px(17.))
 }
@@ -733,24 +730,20 @@ pub(super) fn body(
             line()
                 .justify_between()
                 .px_3()
-                .child(tools::title("Summary"))
+                .py_2()
+                .child(note(format!(
+                    "{} · {}",
+                    if board.local {
+                        "This window"
+                    } else {
+                        "All windows"
+                    },
+                    match p.started.elapsed().as_secs() / 60 {
+                        0 => "Just now".into(),
+                        m => format!("{m}m ago"),
+                    }
+                )))
                 .child(action("s", "Close", false, cx)),
-        )
-        .child(
-            note(format!(
-                "{} · Snapshot {}",
-                if board.local {
-                    "This window"
-                } else {
-                    "All windows"
-                },
-                match p.started.elapsed().as_secs() / 60 {
-                    0 => "just now".into(),
-                    m => format!("{m}m ago"),
-                }
-            ))
-            .px_3()
-            .py_2(),
         );
     if let Some(snapshot) = &p.snapshot {
         panel = panel.child(
@@ -852,6 +845,10 @@ mod tests {
         cx.run_until_parked();
         let wide = cx.debug_bounds("agent-summary").unwrap();
         assert_eq!(wide.size.width, gpui::px(super::WIDTH));
+        let strip = cx.debug_bounds("agent-pane-tabs").unwrap();
+        assert_eq!(strip.left(), wide.left());
+        assert_eq!(strip.right(), wide.right());
+        assert_eq!(strip.bottom(), wide.top());
         cx.update(|_, cx| {
             let b = root.read(cx).dashboard.as_ref().unwrap();
             assert_eq!(
@@ -895,8 +892,15 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        let narrow = cx.debug_bounds("agent-summary").unwrap();
         let summary = cx.debug_bounds("toggle-summary").unwrap();
         let activity = cx.debug_bounds("toggle-activity").unwrap();
+        let strip = cx.debug_bounds("agent-pane-tabs").unwrap();
+        assert_eq!(strip.left(), narrow.left());
+        assert_eq!(strip.right(), narrow.right());
+        assert!(f32::from(strip.bottom() - narrow.top()).abs() <= 0.5);
+        // An odd number of physical pixels leaves one extra pixel on one side.
+        assert!(f32::from(summary.size.width - activity.size.width).abs() <= 1.);
         assert_eq!(summary.top(), activity.top());
         assert!(summary.right() <= activity.left() && activity.right() <= gpui::px(760.));
         cx.simulate_click(activity.center(), gpui::Modifiers::default());
