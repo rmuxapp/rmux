@@ -7,11 +7,73 @@ const PAGE_SIZE: usize = 12;
 pub(super) struct History {
     source: Option<PathBuf>,
     entries: Vec<Entry>,
-    pub(super) page: usize,
+    page: usize,
+    selected: usize,
+    scroll: ScrollHandle,
     pending: bool,
 }
 
+impl History {
+    pub(super) fn go_to(&mut self, page: usize) {
+        self.page = page;
+        self.selected = 0;
+        self.scroll = ScrollHandle::new();
+    }
+}
+
 impl Root {
+    pub(super) fn history_key(&mut self, key: &str, w: &mut Window, cx: &mut Cx) -> bool {
+        let Some(path) = crate::agent_history::active_path(cx) else {
+            return false;
+        };
+        let t = self.tool();
+        if t.history.pending || t.history.source.as_ref() != Some(&path) {
+            return false;
+        }
+        let query = t.value(0, cx);
+        let h = &mut t.history;
+        let entries = h
+            .entries
+            .iter()
+            .filter(|e| e.matches(&query))
+            .collect::<Vec<_>>();
+        let index = h.page * PAGE_SIZE + h.selected;
+        match key {
+            "r" => self.history_request(Op::List, cx),
+            "up" | "down" if !entries.is_empty() => {
+                let next = if key == "up" {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(entries.len() - 1)
+                };
+                if next / PAGE_SIZE != h.page {
+                    h.go_to(next / PAGE_SIZE);
+                }
+                h.selected = next % PAGE_SIZE;
+                h.scroll.scroll_to_item(h.selected);
+            }
+            "enter" if crate::agent_resume::enabled(cx) => {
+                let Some(e) = entries.get(index).copied().cloned() else {
+                    return false;
+                };
+                let Some(target) = e.resume.as_ref() else {
+                    return false;
+                };
+                if target.live() {
+                    self.confirm_hibernate(e, w, cx)
+                } else {
+                    self.confirm_resume(e, w, cx)
+                }
+            }
+            "delete" | "backspace" if index < entries.len() => {
+                let id = entries[index].id.clone();
+                self.remove_history(Some(id), w, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn history_request(&mut self, op: Op, cx: &mut Cx) {
         let Some(path) = crate::agent_history::active_path(cx) else {
             return;
@@ -56,7 +118,180 @@ impl Root {
         }));
         cx.notify();
     }
+    fn completed_terminal(
+        &self,
+        entry: &Entry,
+        w: &Window,
+        cx: &App,
+    ) -> Option<Entity<TerminalView>> {
+        let mut found = None;
+        self.visit_agents(w.window_handle(), cx, |_, _, _, _, _, _, term, _| {
+            if term.read(cx).completed_launch(entry) {
+                found = Some(term.clone());
+            }
+        });
+        found
+    }
+
+    fn confirm_hibernate(&mut self, entry: Entry, w: &mut Window, cx: &mut Cx) {
+        self.hibernate_with(entry, w, cx, agent_command);
+    }
+
+    fn hibernate_with(
+        &mut self,
+        entry: Entry,
+        w: &mut Window,
+        cx: &mut Cx,
+        command: impl FnOnce(usize, &str) -> Result<Vec<std::ffi::OsString>> + Send + 'static,
+    ) {
+        if !crate::agent_resume::enabled(cx) {
+            return;
+        }
+        let Some(path) = crate::agent_history::active_path(cx) else {
+            return;
+        };
+        let Some(target) = &entry.resume else { return };
+        let Some(term) = self.completed_terminal(&entry, w, cx) else {
+            self.tool().message = "Session changed. Refresh History.".into();
+            return;
+        };
+        let view = term.read(cx);
+        let revision = view.program_status_revision;
+        let output = view.session.output_bytes();
+        let terminal = term.entity_id();
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let title = format!("Hibernate this {} session?", entry.provider);
+        let detail = format!(
+            "{}\nFolder  {}\nBranch  {}\nSession  {}\n\nStop this agent and its terminal jobs. Resume later from the provider’s saved conversation. Unsent input and running processes cannot be restored.",
+            entry.task,
+            entry.directory,
+            if entry.branch.is_empty() {
+                "Unknown"
+            } else {
+                &entry.branch
+            },
+            target.id
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &["Cancel", "Hibernate"],
+            cx,
+        );
+        let focus = self.dashboard.as_ref().unwrap().focus.clone();
+        cx.spawn_in(w, async move |root, cx| {
+            let confirmed = matches!(answer.await, Ok(1));
+            drop(permit);
+            if !confirmed {
+                return;
+            }
+            let archive = path.clone();
+            let check = entry.clone();
+            let validation = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::agent_history::flush().await;
+                    let target = check.checked_target(&archive)?;
+                    let provider = match target.provider.as_str() {
+                        "codex" => 0,
+                        "claude" => 1,
+                        _ => anyhow::bail!("Unsupported provider"),
+                    };
+                    target.argv(command(provider, &target.id)?)?;
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await;
+            let _ = cx.update(|w, cx| {
+                root.update(cx, |r, cx| {
+                    if !r.dashboard.as_ref().is_some_and(|b| {
+                        b.focus == focus
+                            && b.tools.page == Page::History
+                            && b.tools.history.source.as_ref() == Some(&path)
+                            && !b.tools.history.pending
+                            && b.tools.history.entries.contains(&entry)
+                    }) || !crate::agent_resume::enabled(cx)
+                        || crate::agent_history::active_path(cx).as_ref() != Some(&path)
+                        || r.automation_available(cx).is_err()
+                    {
+                        return;
+                    }
+                    let result = validation.and_then(|_| {
+                        let term = r
+                            .completed_terminal(&entry, w, cx)
+                            .filter(|t| t.entity_id() == terminal)
+                            .context("This session changed. Refresh History.")?;
+                        term.update(cx, |view, _| {
+                            let target = entry.resume.as_ref().context("Missing session")?;
+                            ensure!(
+                                view.agent_capture.as_mut().and_then(|c| c.read())
+                                    == Some(target.unpinned()),
+                                "Session identity changed."
+                            );
+                            view.session.stop_completed_agent(
+                                &format!("rmux-{}", target.provider),
+                                revision,
+                                output,
+                            )?;
+                            Ok(view.session.shutdown_handle())
+                        })
+                    });
+                    match result {
+                        Err(e) => r.tool().message = format!("Could not hibernate. {e}"),
+                        Ok(shutdown) => {
+                            r.tool().message = "Stopping the agent…".into();
+                            cx.spawn(async move |root, cx| {
+                                shutdown.wait().await;
+                                shutdown.wait_output_drained().await;
+                                let result = match crate::agent_history::request(
+                                    path.clone(),
+                                    Op::Hibernated(entry),
+                                ) {
+                                    Ok(rx) => rx
+                                        .recv()
+                                        .await
+                                        .context("History worker stopped")
+                                        .and_then(|r| r),
+                                    Err(e) => Err(e),
+                                };
+                                let _ = root.update(cx, |r, cx| {
+                                    if r.dashboard.as_ref().is_some_and(|b| {
+                                        b.focus == focus && b.tools.page == Page::History
+                                    }) && crate::agent_history::active_path(cx) == Some(path)
+                                    {
+                                        match result {
+                                            Ok(_) => r.history_request(Op::List, cx),
+                                            Err(e) => {
+                                                r.tool().message = format!("Agent stopped. {e}")
+                                            }
+                                        }
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
     fn confirm_resume(&mut self, entry: Entry, w: &mut Window, cx: &mut Cx) {
+        self.resume_with(entry, w, cx, agent_command);
+    }
+
+    fn resume_with(
+        &mut self,
+        entry: Entry,
+        w: &mut Window,
+        cx: &mut Cx,
+        command: impl FnOnce(usize, &str) -> Result<Vec<std::ffi::OsString>> + Send + 'static,
+    ) {
         if !crate::agent_resume::enabled(cx) {
             return;
         }
@@ -106,7 +341,7 @@ impl Root {
                             && !b.tools.history.pending
                             && b.tools.history.entries.contains(&entry)
                     }) {
-                        r.launch_with(w, cx, Some((path, entry)), agent_command);
+                        r.launch_with(w, cx, Some((path, entry)), command);
                     }
                 })
             });
@@ -148,7 +383,7 @@ impl Root {
         .detach();
     }
 }
-pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
+pub(super) fn view(root: &Root, w: &Window, t: &Tools, cx: &Cx) -> Div {
     let prefs = cx.global::<Preferences>();
     let h = &t.history;
     let mut content = div().flex().flex_col().gap_3();
@@ -211,15 +446,29 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
     )));
     if h.page > 0 {
         nav = nav.child(button("history-prev", "Previous", false, cx, |r, _, _| {
-            r.tool().history.page -= 1
+            let h = &mut r.tool().history;
+            h.go_to(h.page.saturating_sub(1))
         }));
     }
     if results.len() > (h.page + 1) * PAGE_SIZE {
         nav = nav.child(button("history-next", "Next", false, cx, |r, _, _| {
-            r.tool().history.page += 1
+            let h = &mut r.tool().history;
+            h.go_to(h.page + 1)
         }));
     }
     content = content.child(nav);
+    let focused = root
+        .dashboard
+        .as_ref()
+        .is_some_and(|b| b.focus.is_focused(w));
+    let mut list = div()
+        .id("agent-history-results")
+        .track_scroll(&h.scroll)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .max_h(px((f32::from(w.viewport_size().height) - 264.).max(150.)))
+        .overflow_y_scroll();
     for (i, e) in results
         .into_iter()
         .enumerate()
@@ -257,8 +506,12 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
         } else {
             format!("{provider} · {}", e.age())
         };
-        content = content.child(
+        list = list.child(
             panel()
+                .flex_shrink_0()
+                .when(focused && i % PAGE_SIZE == h.selected, |d| {
+                    d.border_color(color::accent())
+                })
                 .w_full()
                 .child(
                     row()
@@ -270,7 +523,25 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
                                 .filter(|_| crate::agent_resume::enabled(cx)),
                             |d, target| {
                                 if target.live() {
-                                    d.child(muted("Open in rmux").ml_auto())
+                                    if e.status == "Done"
+                                        && root.completed_terminal(e, w, cx).is_some()
+                                    {
+                                        let entry = (*e).clone();
+                                        d.child(
+                                            button(
+                                                ("history-hibernate", i),
+                                                "Hibernate",
+                                                false,
+                                                cx,
+                                                move |r, w, cx| {
+                                                    r.confirm_hibernate(entry.clone(), w, cx)
+                                                },
+                                            )
+                                            .ml_auto(),
+                                        )
+                                    } else {
+                                        d.child(muted("Open in rmux").ml_auto())
+                                    }
                                 } else {
                                     let entry = (*e).clone();
                                     d.child(
@@ -312,7 +583,7 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
                 }),
         );
     }
-    content
+    content.child(list)
 }
 
 #[cfg(all(test, unix, feature = "ui-tests"))]
@@ -324,6 +595,165 @@ mod tests {
         preferences::AppearanceBaseline,
     };
     use rmux_terminal::program_status::State;
+    #[gpui::test]
+    fn agent_hibernate_confirmation_and_recovery(cx: &mut gpui::TestAppContext) {
+        use std::{fs, os::unix::net::UnixDatagram, thread, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        if std::env::var_os("RMUX_TEST_HIBERNATE_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("agent_hibernate_confirmation_and_recovery")
+                .env("RMUX_TEST_HIBERNATE_CHILD", "1")
+                .env("CODEX_HOME", dir.path())
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && log.contains("1 passed"),
+                "{log} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        prefs.agents_history = true;
+        prefs.agents_resume = true;
+        let path = prefs.agent_history_path().unwrap();
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        let id = "019548e5-3344-7ed9-8912-aabbccddeeff";
+        let root =
+            std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("sessions");
+        fs::create_dir_all(&root).unwrap();
+        let profile = tempfile::tempdir_in(root).unwrap();
+        let file = profile.path().join(format!("rollout-test-{id}.jsonl"));
+        fs::write(&file, b"fixture").unwrap();
+        let mut env = vec![];
+        let capture = crate::agent_resume::Capture::bind(0, &mut env).unwrap();
+        let packet = serde_json::to_vec(&("codex", id, dir.path(), &file)).unwrap();
+        UnixDatagram::unbound()
+            .unwrap()
+            .send_to(&packet, &env[0].1)
+            .unwrap();
+        h.update(cx, |r, _, cx| {
+            pane(r, 0, cx).update(cx, |v, _| {
+                v.agent_directory = Some(dir.path().to_path_buf());
+                v.agent_capture = Some(capture);
+                v.agent_task = Some("This task must never be submitted twice".into());
+                v.session
+                    .input(b"\x1b]7501;state=done:id=rmux-codex:app=Codex\x07\n")
+                    .unwrap();
+            });
+        })
+        .unwrap();
+        let list = || {
+            request(path.clone(), Op::List)
+                .unwrap()
+                .recv_blocking()
+                .unwrap()
+                .unwrap()
+        };
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if !list().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let saved = list().remove(0);
+        assert_eq!(saved.checked_target(&path).unwrap().id, id);
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a h");
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if h.update(cx, |r, _, _| !r.tool().history.pending).unwrap() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        cx.simulate_keystrokes(h.into(), "enter enter");
+        assert!(cx.pending_prompt().unwrap().0.contains("Hibernate"));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        for answer in ["Cancel", "Hibernate"] {
+            h.update(cx, |r, w, cx| {
+                assert!(!pane(r, 0, cx).read(cx).session.process_exited());
+                r.hibernate_with(saved.clone(), w, cx, |provider, id| {
+                    super::client_command("/bin/cat".into(), provider, id)
+                });
+            })
+            .unwrap();
+            assert!(cx.pending_prompt().unwrap().0.contains("Hibernate"));
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        }
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if list()[0].status == "Hibernated" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let updated = list().remove(0);
+        h.update(cx, |r, _, cx| {
+            assert_eq!(updated.status, "Hibernated", "{}", r.tool().message);
+            assert!(pane(r, 0, cx).read(cx).session.process_exited());
+            assert!(!pane(r, 1, cx).read(cx).session.process_exited());
+        })
+        .unwrap();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if h.update(cx, |r, _, _| r.tool().history.entries.contains(&updated))
+                .unwrap()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!updated.checked_target(&path).unwrap().live());
+        use std::os::unix::fs::PermissionsExt;
+        let client = dir.path().join("fixture client");
+        fs::write(
+            &client,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > received\nexec /bin/cat\n",
+        )
+        .unwrap();
+        fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
+        let received = dir.path().join("received");
+        for answer in ["Cancel", "Resume"] {
+            let client = client.clone();
+            h.update(cx, |r, w, cx| {
+                assert_eq!(r.workspace_state.entries.len(), 2);
+                assert!(!received.exists());
+                r.resume_with(updated.clone(), w, cx, move |provider, id| {
+                    super::client_command(client, provider, id)
+                });
+            })
+            .unwrap();
+            assert!(cx.pending_prompt().unwrap().0.contains("Resume"));
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        }
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if fs::read_to_string(&received).ok() == Some(format!("codex\nresume\n{id}\n")) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            fs::read_to_string(received).unwrap(),
+            format!("codex\nresume\n{id}\n")
+        );
+        h.update(cx, |r, _, _| assert_eq!(r.workspace_state.entries.len(), 3))
+            .unwrap();
+        assert!(updated.checked_target(&path).unwrap().live());
+    }
+
     #[gpui::test]
     fn agent_history_preserves_corrupt_file_and_retries(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

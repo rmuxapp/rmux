@@ -69,5 +69,16 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   private Unix socket. The combined headless run passed 84 tests across
   desktop, CLI and protocol. Synthetic fixtures cover duplicate launches,
   invalid identities, changed branches, replaced files and deleted history.
-  Live provider compatibility, confirmation UI and Hibernate remain open.
+  Live provider compatibility remains open.
   Native window checks are deferred to avoid changing desktop focus.
+
+- Hibernate requires confirmation, a recoverable completed turn, and a
+  matching terminal, session, archive record and provider environment.
+  The original pane remains available after shutdown. A combined 85-test
+  headless run covered stale reports, unsent input and active processes.
+  Six focused History and Hibernate checks passed after keyboard navigation
+  was added. The virtual lifecycle fixture exercises keyboard confirmation,
+  cancellation, stopping only the selected PTY, persisting the outcome,
+  and resuming in a fresh workspace with the exact ID and no task argument.
+  This fixture uses a local test client. Real provider retention and
+  resume behavior, accessibility and native layout still need verification.

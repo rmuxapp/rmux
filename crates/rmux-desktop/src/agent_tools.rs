@@ -391,7 +391,9 @@ impl Root {
                     }
                     EditEvent::Submitted { .. } => b.focus.focus(w),
                     EditEvent::Changed(_) => {
-                        b.tools.history.page = 0;
+                        if b.tools.page == Page::History {
+                            b.tools.history.go_to(0);
+                        }
                         if i == 0
                             && b.tools.page == Page::Trees
                             && b.tools.tree_source.as_ref() != Some(&b.tools.repo(cx))
@@ -567,6 +569,10 @@ impl Root {
             t.fields[ids[i]].read(cx).focus.focus(w);
         } else if !t.active() {
             self.show_agent_tools(key, None, w, cx);
+        } else if t.page == Page::History && b.focus.is_focused(w) {
+            if !self.history_key(key, w, cx) {
+                return;
+            }
         } else if t.page == Page::Trees && b.focus.is_focused(w) && !t.trees.is_empty() {
             match key {
                 "up" | "down" => {
@@ -1096,7 +1102,7 @@ impl Root {
         } else {
             content = content.child(match t.page {
                 Page::Inbox => inbox_view(b, width, cx),
-                Page::History => history::view(t, cx),
+                Page::History => history::view(self, w, t, cx),
                 Page::Trees => match &t.patch {
                     Some(patch) => review::view(patch, &t.trees[t.index], b, width, cx),
                     None => tree_view(t, width, cx),
@@ -1234,7 +1240,13 @@ impl Root {
                             ("Esc", "Worktrees"),
                         ]
                     } else if t.page == Page::History {
-                        &[("Tab", "Search"), ("Esc", "Back")]
+                        &[
+                            ("↑↓", "Session"),
+                            ("Enter", "Review action"),
+                            ("R", "Refresh"),
+                            ("Tab", "Search"),
+                            ("Esc", "Back"),
+                        ]
                     } else if t.page == Page::Trees {
                         &[
                             ("↑↓", "Worktree"),

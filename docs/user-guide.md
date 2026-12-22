@@ -421,6 +421,11 @@ save. Press **H** from the Agents cards. Search by task, agent, status,
 folder or branch. Combine terms such as `checkout done`. Choose **Refresh**
 to load reports received since opening History.
 
+Press **Enter** in search to focus the results. Use **↑** and **↓** to
+move across results and pages. **Enter** opens the confirmation for
+Hibernate or Resume when available. **Delete** opens the deletion prompt,
+**R** refreshes the list and **Tab** returns to search.
+
 The default profile keeps up to 200 summaries in
 `config.agent-history.json` beside the settings file. Each includes the
 last reported status, update time, elapsed time, provider label, local
@@ -459,6 +464,25 @@ the conversation. A missing or replaced session file, a changed folder or
 a different recorded branch blocks recovery. **Delete** removes the rmux
 record only. Disabling recovery hides the action and leaves existing records
 on disk.
+
+### Hibernate a completed agent
+
+With conversation recovery enabled, open **Agents → History** and choose
+**Refresh** after the provider reports **Done**. The latest completed turn
+of a recoverable local launch offers **Hibernate**. Review the folder,
+branch and session ID. **Cancel** keeps the process running.
+
+Confirming stops the agent and its terminal jobs. Check for background
+jobs first. The exited pane stays open for scrollback. The **Hibernated**
+entry offers **Resume** once shutdown finishes. Recovery depends on the
+provider keeping the conversation available. It cannot recover a draft or
+restart a background job.
+
+rmux checks the saved record, local session file, provider executable and
+live terminal again after confirmation. If the turn has changed, there is
+new input, or output arrives during confirmation, inspect the terminal
+and refresh History. An agent that is working, idle, awaiting approval or
+reporting an error cannot be hibernated.
 
 ### Triage requests
 

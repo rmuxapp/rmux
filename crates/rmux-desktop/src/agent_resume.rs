@@ -43,6 +43,12 @@ fn storage(provider: &str) -> Option<PathBuf> {
 }
 
 impl Target {
+    pub fn unpinned(&self) -> Self {
+        Self {
+            identity: None,
+            ..self.clone()
+        }
+    }
     pub fn pin(&mut self, project: &Path) -> Result<()> {
         self.identity = Some(self.inspect(project)?);
         Ok(())

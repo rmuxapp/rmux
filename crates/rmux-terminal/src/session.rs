@@ -70,6 +70,13 @@ impl Interactions {
     }
 }
 
+#[derive(Default)]
+struct AgentActivity {
+    input: AtomicU64,
+    reported_input: AtomicU64,
+    received: AtomicU64,
+}
+
 pub struct Session {
     initial_directory: Option<std::path::PathBuf>,
     shell_history_id: Option<String>,
@@ -92,6 +99,7 @@ pub struct Session {
     size: (u16, u16),
     exit: Arc<Mutex<Option<String>>>,
     output_bytes: Arc<AtomicU64>,
+    activity: Arc<AgentActivity>,
 }
 
 /// A one-shot background read; creating it does not lock or retain the session.
@@ -421,6 +429,8 @@ impl Session {
         let read_terminal = terminal.clone();
         let output_bytes = Arc::new(AtomicU64::new(0));
         let read_bytes = output_bytes.clone();
+        let activity = Arc::new(AgentActivity::default());
+        let read_activity = activity.clone();
         let (writer, writes) = mpsc::sync_channel::<InputMessage>(32);
         let (input_error, input_errors) = async_channel::bounded(1);
         let input_notify = notify.clone();
@@ -459,6 +469,7 @@ impl Session {
             size: (columns, rows),
             exit,
             output_bytes,
+            activity,
             report_all_keys,
             mouse_tracking,
         };
@@ -517,10 +528,16 @@ impl Session {
                     match reader.read(&mut bytes) {
                         Ok(0) => break,
                         Ok(count) => {
+                            read_activity.received.fetch_add(count as u64, Ordering::Release);
+                            let input = read_activity.input.load(Ordering::Acquire);
                             let (replies, history_update) = {
                                 let mut terminal =
                                     read_terminal.lock().unwrap_or_else(|e| e.into_inner());
+                                let before = terminal.program_status().revision();
                                 terminal.write(&bytes[..count]);
+                                if terminal.program_status().revision() != before {
+                                    read_activity.reported_input.store(input, Ordering::Release);
+                                }
                                 match terminal.reports_all_keys() {
                                     Ok(enabled) => reader_report_all_keys.store(enabled, Ordering::Release),
                                     Err(error) => { let _ = mode_error.try_send(format!("Keyboard mode query failed: {error}")); }
@@ -768,6 +785,7 @@ impl Session {
             bytes.len() <= 64 * 1024,
             "input exceeds the prototype's 64 KiB limit"
         );
+        if self.direct_command { self.activity.input.fetch_add(1, Ordering::Release); }
         self.writer
             .try_send(bytes.to_vec().into())
             .map_err(|_| anyhow::anyhow!("terminal input queue is full or closed"))?;
@@ -780,6 +798,7 @@ impl Session {
     /// Application reports use the existing bounded, ordered input worker.
     pub fn queue_mouse(&self, event: crate::mouse::Event) -> Result<bool> {
         if !self.mouse_tracking.load(Ordering::Acquire) { return Ok(false); }
+        if self.direct_command { self.activity.input.fetch_add(1, Ordering::Release); }
         self.writer.try_send(InputMessage {
             payload: InputPayload::Mouse { terminal: Arc::downgrade(&self.terminal), event },
             _paste: None,
@@ -874,6 +893,7 @@ impl Session {
         anyhow::ensure!(self.exit_status().is_none(), "process has exited");
         anyhow::ensure!(key.len() <= 128 && text.is_none_or(|text| text.len() <= 4096), "oversized key name or text");
         let plain_text = native_text_key.then(|| text.unwrap_or(rmux_core::keyboard::key_text(key)).to_owned());
+        if self.direct_command { self.activity.input.fetch_add(1, Ordering::Release); }
         self.writer.try_send(InputMessage {
             payload: InputPayload::KeyPress { terminal: Arc::downgrade(&self.terminal), key: key.into(), mods, repeat, plain_text },
             _paste: None,
@@ -905,6 +925,7 @@ impl Session {
         anyhow::ensure!(self.exit_status().is_none(), "process has exited");
         let permit = PastePermit::acquire(&self.paste_pending, &self.paste_generation)?;
         anyhow::ensure!(!self.shutdown.closing.load(Ordering::Acquire), "terminal is closing");
+        if self.direct_command { self.activity.input.fetch_add(1, Ordering::Release); }
         self.writer.try_send(InputMessage {
             payload: InputPayload::NativePaste { terminal: Arc::downgrade(&self.terminal), text: text.into_owned() },
             _paste: Some(permit),
@@ -931,6 +952,7 @@ impl Session {
         };
         // Borrowed input is copied only after admission; owned clipboard/image
         // paths move their existing allocation. No parser guard spans the copy.
+        if self.direct_command { self.activity.input.fetch_add(1, Ordering::Release); }
         self.writer.try_send(InputMessage { payload: InputPayload::Paste { text: text.into_owned(), bracketed }, _paste: Some(permit) })
             .map_err(|_| anyhow::anyhow!("terminal input queue is full or closed"))?;
         Ok(true)
@@ -1236,6 +1258,25 @@ impl Session {
             Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner().program_status().has_active_work(),
             Err(std::sync::TryLockError::WouldBlock) => true,
         }
+    }
+    /// Last check after a user-confirmed hibernation. Never relax the ordinary
+    /// close warning for a running direct command. Hold the parser guard through
+    /// shutdown admission so a newer report cannot be mistaken for this one.
+    pub fn stop_completed_agent(&self, id: &str, revision: u64, output: u64) -> Result<()> {
+        anyhow::ensure!(self.direct_command && self.remote_destination.is_none()
+            && !self.shutdown.closing.load(Ordering::Acquire) && !self.process_exited(),
+            "The local agent is no longer available.");
+        let terminal = self.terminal.try_lock().map_err(|_| anyhow::anyhow!("Terminal busy. Try again."))?;
+        let records = terminal.program_status();
+        let mut reports = records.iter();
+        anyhow::ensure!(records.revision() == revision
+            && reports.next().is_some_and(|r| r.id == id && r.state == crate::program_status::State::Done)
+            && reports.next().is_none(), "The completed turn has changed.");
+        anyhow::ensure!(!self.paste_pending()
+            && self.activity.input.load(Ordering::Acquire) == self.activity.reported_input.load(Ordering::Acquire)
+            && self.output_bytes() == output && self.activity.received.load(Ordering::Acquire) == output,
+            "New terminal activity detected. Review the session before hibernating.");
+        self.shutdown.request()
     }
     pub fn program_status_since(
         &self,
@@ -2394,6 +2435,40 @@ trap - EXIT HUP TERM
             thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn agent_hibernate_requires_one_unchanged_completed_turn() -> Result<()> {
+        for (state, input) in [("working", false), ("blocked", false), ("idle", false),
+                               ("done", true), ("done", false)] {
+            let script = format!(r"printf '\033]7501;state={state}:id=rmux-codex:app=Codex\007'; exec /bin/cat");
+            let argv = ["/bin/sh", "-c", &script].map(std::ffi::OsString::from);
+            let session = Session::command_in(&argv, 80, 8, None)?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let revision = loop {
+                if let Some((rev, Some(_))) = session.program_status_since(0)
+                    && session.output_bytes() > 0 { break rev; }
+                anyhow::ensure!(std::time::Instant::now() < deadline, "missing report");
+                thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let output = session.output_bytes();
+            assert!(session.stop_completed_agent("rmux-claude", revision, output).is_err());
+            assert!(session.stop_completed_agent("rmux-codex", revision + 1, output).is_err());
+            assert!(session.stop_completed_agent("rmux-codex", revision, output - 1).is_err());
+            if input { session.input(b"draft")?; }
+            let result = session.stop_completed_agent("rmux-codex", revision, session.output_bytes());
+            if state == "done" && !input {
+                result?;
+                while !session.process_exited() {
+                    anyhow::ensure!(std::time::Instant::now() < deadline, "shutdown timed out");
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+            } else {
+                assert!(result.is_err() && !session.process_exited());
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn close_detection_tracks_foreground_jobs_and_direct_commands() -> Result<()> {

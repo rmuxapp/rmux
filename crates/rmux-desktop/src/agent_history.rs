@@ -112,6 +112,31 @@ pub fn active_path(cx: &gpui::App) -> Option<PathBuf> {
 }
 
 impl TerminalView {
+    pub fn completed_launch(&self, entry: &Entry) -> bool {
+        let Some(target) = &entry.resume else {
+            return false;
+        };
+        let Some(summary) = &self.program_status else {
+            return false;
+        };
+        if self.agent_history.retry
+            || self.agent_capture.is_none()
+            || self.process_exit.is_some()
+            || self.session.remote_destination().is_some()
+            || self.agent_directory.as_deref() != Some(Path::new(&entry.directory))
+            || entry.status != "Done"
+            || summary.count != 1
+            || summary.record.state != State::Done
+            || summary.record.id != format!("rmux-{}", target.provider)
+            || !target.live()
+        {
+            return false;
+        }
+        let mut expected = entry.clone();
+        expected.resume = Some(target.unpinned());
+        self.agent_history.last.as_ref() == Some(&expected)
+    }
+
     pub fn fill_history_branch(&mut self, cx: &mut gpui::Context<Self>) {
         if self
             .agent_history
@@ -249,6 +274,7 @@ struct Archive {
 
 pub enum Op {
     Save(Entry),
+    Hibernated(Entry),
     List,
     Delete(String),
     Clear,
@@ -372,6 +398,14 @@ fn update(path: &Path, op: Op) -> Response {
             sessions.insert(0, entry);
             sessions.truncate(LIMIT);
         }
+        Op::Hibernated(entry) => {
+            let saved = sessions
+                .iter_mut()
+                .find(|e| **e == entry)
+                .context("History changed during shutdown. Refresh to see current records.")?;
+            saved.status = "Hibernated".into();
+            saved.updated = now();
+        }
         Op::Delete(id) => sessions.retain(|e| e.id != id),
         _ => unreachable!(),
     }
@@ -450,6 +484,8 @@ mod tests {
         saved.checked_target(&path)?;
         update(&path, Op::Delete(saved.id.clone()))?;
         assert!(saved.checked_target(&path).is_err());
+        assert!(update(&path, Op::Hibernated(saved)).is_err());
+        assert!(load(&path)?.is_empty());
         Ok(())
     }
     #[test]
