@@ -150,20 +150,21 @@ impl Records {
         if revision == self.revision {
             return None;
         }
-        let selected = self.records.iter().max_by_key(|record| match record.state {
-            State::Blocked => 5,
-            State::Error => 4,
-            State::Done => 3,
-            State::Working => 2,
-            State::Idle => 1,
-        });
+        let mut count = 0;
+        let selected = self
+            .distinct_reports()
+            .inspect(|_| count += 1)
+            .max_by_key(|record| match record.state {
+                State::Blocked => 5,
+                State::Error => 4,
+                State::Done => 3,
+                State::Working => 2,
+                State::Idle => 1,
+            });
         let summary = selected.map(|selected| {
             let mut record = selected.clone();
             record.app = self.effective_app(&record.id).unwrap_or("").to_owned();
-            Summary {
-                record,
-                count: self.records.len(),
-            }
+            Summary { record, count }
         });
         Some((self.revision, summary))
     }
@@ -172,6 +173,27 @@ impl Records {
     }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Record> {
         self.records.iter()
+    }
+
+    // Codex 0.179 emits an unkeyed OSC 7501 alongside rmux's launch
+    // hooks. Keep the raw root for inheritance, clears and input checks.
+    // Only collapse a bare, matching lifecycle echo, never a request.
+    pub(crate) fn distinct_reports(&self) -> impl Iterator<Item = &Record> {
+        self.iter().filter(|root| {
+            !(root.id.is_empty()
+                && root.app == "codex"
+                && root.kind == Kind::None
+                && matches!(root.state, State::Idle | State::Working | State::Done)
+                && root.progress.is_none()
+                && root.title.is_empty()
+                && root.message.is_empty()
+                && self.iter().any(|hook| {
+                    hook.id == "rmux-codex"
+                        && hook.app == "Codex"
+                        && hook.kind == Kind::None
+                        && hook.state == root.state
+                }))
+        })
     }
 
     pub fn put(&mut self, record: Record) {
@@ -270,6 +292,44 @@ mod tests {
         );
         records.clear("");
         assert!(records.summary_since(revision).unwrap().1.is_none());
+    }
+    #[test]
+    fn codex_native_echo_keeps_hook_identity_without_masking_distinct_work() {
+        for state in [State::Idle, State::Working, State::Done] {
+            let mut records = Records::default();
+            records.put(record("", state, "codex"));
+            assert_eq!(records.summary_since(0).unwrap().1.unwrap().record.id, "");
+            records.put(record("rmux-codex", state, "Codex"));
+            for _ in 0..2 {
+                let summary = records.summary_since(0).unwrap().1.unwrap();
+                assert_eq!(summary.count, 1);
+                assert_eq!(summary.record.id, "rmux-codex");
+                assert_eq!(records.iter().count(), 2);
+                records.put(record("", state, "codex"));
+            }
+            records.put(record("worker", state, ""));
+            assert_eq!(records.effective_app("worker"), Some("codex"));
+            assert_eq!(records.distinct_reports().count(), 2);
+            records.clear("worker");
+            records.clear("rmux-codex");
+            assert_eq!(records.distinct_reports().next().unwrap().id, "");
+        }
+        let mut records = Records::default();
+        records.put(record("rmux-codex", State::Done, "Codex"));
+        for root in [
+            record("", State::Working, "codex"),
+            record("", State::Done, "other"),
+            Record {
+                message: "separate".into(),
+                ..record("", State::Done, "codex")
+            },
+        ] {
+            records.put(root);
+            assert_eq!(records.distinct_reports().count(), 2);
+        }
+        records.put(record("", State::Blocked, "codex"));
+        records.put(record("rmux-codex", State::Blocked, "Codex"));
+        assert_eq!(records.distinct_reports().count(), 2);
     }
     #[test]
     fn replacement_inheritance_and_subtree_clear() {

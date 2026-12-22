@@ -994,6 +994,68 @@ mod tests {
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[gpui::test]
+    fn agent_usage_codex_native_and_hook_reports(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        let packet = (
+            rmux_protocol::USAGE_CODEX,
+            Some(120),
+            Some(8),
+            None,
+            None,
+            None,
+        );
+        let term = h
+            .update(cx, |r, _, cx| {
+                let term = pane(r, 1, cx);
+                term.update(cx, |v, cx| {
+                    let monitor =
+                        crate::agent_usage::Monitor::bind(0, &mut vec![], cx.background_executor())
+                            .unwrap();
+                    monitor.test_sample(packet, 0);
+                    v.agent_usage = Some(monitor);
+                    v.session
+                        .input(
+                            concat!(
+                                "\x1b[2J\x1b[HLocal fixture completed.\n",
+                                "\x1b]7501;state=done:app=codex\x1b\\",
+                                "\x1b]7501;state=done:id=rmux-codex:app=Codex\x07\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .unwrap();
+                });
+                term
+            })
+            .unwrap();
+        for _ in 0..200 {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            if cx.update(|cx| {
+                term.read(cx)
+                    .program_status
+                    .as_ref()
+                    .is_some_and(|s| s.record.id == "rmux-codex")
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a");
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            let cards = &r.dashboard.as_ref().unwrap().cards;
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].state, State::Done);
+            assert_eq!(cards[0].usage.unwrap().packet, packet);
+        })
+        .unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui::test]
     fn agent_usage_dashboard_after_suspend(cx: &mut gpui::TestAppContext) {
         setup(cx);
         cx.update(|cx| {

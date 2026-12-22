@@ -1219,7 +1219,7 @@ impl Session {
     fn snapshot_program_status(terminal: &Terminal) -> Vec<crate::program_status::Record> {
         let records = terminal.program_status();
         let mut snapshot: Vec<_> = records
-            .iter()
+            .distinct_reports()
             .map(|record| {
                 let mut record = record.clone();
                 record.app = records.effective_app(&record.id).unwrap_or("").to_owned();
@@ -1381,7 +1381,7 @@ impl Session {
             "The local agent is no longer available.");
         let terminal = self.terminal.try_lock().map_err(|_| anyhow::anyhow!("Terminal busy. Try again."))?;
         let records = terminal.program_status();
-        let mut reports = records.iter();
+        let mut reports = records.distinct_reports();
         anyhow::ensure!(records.revision() == revision
             && reports.next().is_some_and(|r| r.id == id && r.state == crate::program_status::State::Done)
             && reports.next().is_none(), "The completed turn has changed.");
@@ -1410,14 +1410,7 @@ impl Session {
         };
         let program_status = terminal.program_status().summary_since(program_status_revision);
         let program_status_records = if include_records && program_status.is_some() {
-            let records = terminal.program_status();
-            let mut snapshot: Vec<_> = records.iter().map(|record| {
-                let mut record = record.clone();
-                record.app = records.effective_app(&record.id).unwrap_or("").to_owned();
-                record
-            }).collect();
-            snapshot.sort_by(|left, right| left.id.cmp(&right.id));
-            Some(snapshot)
+            Some(Self::snapshot_program_status(&terminal))
         } else { None };
         Some(MetadataUpdate {
             program_status,
@@ -2551,15 +2544,22 @@ trap - EXIT HUP TERM
     #[cfg(unix)]
     #[test]
     fn agent_hibernate_requires_one_unchanged_completed_turn() -> Result<()> {
-        for (state, input) in [("working", false), ("blocked", false), ("idle", false),
-                               ("done", true), ("done", false)] {
-            let script = format!(r"printf '\033]7501;state={state}:id=rmux-codex:app=Codex\007'; exec /bin/cat");
+        for (state, input, native, allowed) in [
+            ("working", false, "", false), ("blocked", false, "", false),
+            ("idle", false, "", false), ("done", true, "", false),
+            ("done", false, "", true), ("done", false, "done", true),
+            ("done", true, "done", false), ("done", false, "working", false),
+        ] {
+            let prefix = if native.is_empty() { String::new() } else {
+                format!(r"\033]7501;state={native}:app=codex\033\134")
+            };
+            let script = format!(r"printf '{prefix}\033]7501;state={state}:id=rmux-codex:app=Codex\007'; exec /bin/cat");
             let argv = ["/bin/sh", "-c", &script].map(std::ffi::OsString::from);
             let session = Session::command_in(&argv, 80, 8, None)?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
             let revision = loop {
                 if let Some((rev, Some(_))) = session.program_status_since(0)
-                    && session.output_bytes() > 0 { break rev; }
+                    && rev >= 1 + u64::from(!native.is_empty()) && session.output_bytes() > 0 { break rev; }
                 anyhow::ensure!(std::time::Instant::now() < deadline, "missing report");
                 thread::sleep(std::time::Duration::from_millis(5));
             };
@@ -2569,7 +2569,7 @@ trap - EXIT HUP TERM
             assert!(session.stop_completed_agent("rmux-codex", revision, output - 1).is_err());
             if input { session.input(b"draft")?; }
             let result = session.stop_completed_agent("rmux-codex", revision, session.output_bytes());
-            if state == "done" && !input {
+            if allowed {
                 result?;
                 while !session.process_exited() {
                     anyhow::ensure!(std::time::Instant::now() < deadline, "shutdown timed out");

@@ -1482,3 +1482,37 @@ open requests, member removal, timeout and loss of access. GPUI checked
 keyboard and mouse navigation. Offscreen renders used sample messages at
 1170 × 830 dark and 740 × 850 light. Live provider behavior remains
 unverified. Agents must read the channel or already be waiting for a post.
+
+### Phases 1 and 3 · Installed CLI compatibility
+
+Codex CLI 0.179.0 reported each turn through both native OSC 7501 and
+rmux hooks. Matching idle, working and completed reports now count once
+in the dashboard, details and hibernation check. A second report with
+different state, progress, message or title remains separate. Questions
+and permission requests keep the original input checks.
+
+On macOS, build the local client and run the opt-in compatibility test
+with installed CLIs. Append `claude` or `codex` to check just one.
+
+```sh
+mise exec -- cargo build --locked -p rmux-cli
+mise exec -- python scripts/test-offline-providers.py
+```
+
+The test uses temporary profiles and PTYs, a local response server and
+macOS sandbox-exec. It accepts only rmux's generated hooks in the fresh
+Codex profile. Claude Code 2.1.263 and Codex CLI 0.179.0 with
+`--no-daemon` both reported idle, working and done, 120 input tokens and
+8 output tokens. After terminating the first process group, each CLI
+resumed the same session ID and included the prior answer in a follow-up
+request. This checks installed client behavior with synthetic responses.
+Account authentication, billing, background daemon behavior and live
+model responses remain unverified.
+
+Eight terminal tests and eight desktop tests passed, including a PTY
+replay that showed one Codex card with the expected usage. The macOS
+desktop and CLI development build passed.
+Offscreen GPUI used a background test terminal on the dashboard and in
+the wide agent view at 1190 × 820 dark. The narrow 760 × 780 light view
+showed the Summary tab after pressing Shift-Command-J. The replay used
+sample output and usage values from the offline test.
