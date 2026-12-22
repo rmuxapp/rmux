@@ -85,7 +85,9 @@ button:disabled {opacity:.65}
 #connection[data-state]::before {content:""; width:.5rem; height:.5rem; border-radius:50%; background:currentColor}
 #connection[data-state=online] {color:#96d8a5}
 #connection[data-state=offline] {color:#f7c57d}
-#retry {margin-bottom:.75rem}
+#routeLabel {font-variant-numeric:tabular-nums}
+#routeHint {margin:.5rem 0 1rem}
+#restartHint {display:block; margin-top:.875rem; padding-top:.75rem; border-top:1px solid #8886}
 @media (prefers-color-scheme:light) {
   #identity {color:#515e70}
   #identity b {color:#1f2732}

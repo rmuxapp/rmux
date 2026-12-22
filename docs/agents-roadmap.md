@@ -102,7 +102,7 @@ disconnect, expiry, stale snapshots, revocation, maximum grants, denied
 control routes and privacy shutdown. A temporary headless Chrome run at
 390 × 780 paired with a real loopback listener using synthetic reports,
 displayed three agents and cleared cards after revocation. Offscreen GPUI
-renders cover the approval flow. Physical mobile devices, SSH forwarding,
+renders cover the approval flow. Physical mobile devices, cross-machine SSH forwarding,
 multiple machines and independent security review remain unverified.
 
 Tailscale Serve is an opt-in alternative on Unix. A foreground helper
@@ -469,7 +469,7 @@ simulated outage required reopening terminal text. A longer one expired
 the screen grant while status recovered under the same device ID.
 Revoking one device while its tab was hidden left the other connected.
 Both listeners ended with no paired devices. This exercises two sharing
-sessions on one Mac. Separate machines, physical phones, SSH forwarding
+sessions on one Mac. Separate machines, physical phones, cross-machine SSH forwarding
 and a live tailnet remain unverified.
 
 ### Review checkout identity and recovery
@@ -1800,9 +1800,40 @@ covered a reconnect without extra time and local countdown expiry before
 approval arrived. A separate host test paired 95 seconds into an invitation,
 reconnected with 15 seconds left and rejected approval at expiry. Four
 desktop checks passed after the keyboard guide and timer polish. These
-fixtures used one computer and loopback. Physical phone, SSH forwarding
+fixtures used one computer and loopback. Physical phone, cross-machine SSH forwarding
 and separate-machine behavior remain unverified.
 
 The macOS development build passed. Offscreen GPUI renders covered the
 870 × 790 offline view and the 1150 × 760 connected request. The desktop
 and mobile screenshots use separate invitations.
+
+### Phase 4 · Mobile supervision through OpenSSH
+
+On macOS, run the two-host test through disposable local OpenSSH forwards.
+It uses the installed ssh, sshd and ssh-keygen, temporary keys and a private
+known-hosts file. No system SSH configuration changes are needed.
+
+```sh
+RMUX_TEST_DEVICE_SSH=1 \
+RMUX_TEST_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  mise exec -- cargo test --locked -p rmux-desktop --features ui-tests,gpui/runtime_shaders \
+  agent_remote_two_host_browser -- --ignored --nocapture
+```
+
+The browser and hosts run on the same Mac, so Chrome maps each connection
+to a separate local forward while retaining the original Host and Origin.
+The test checks Chrome's response ports and requires a mismatched Host to
+fail. The fixture server listens on loopback, permits only the two rmux
+destinations and disables shell sessions. Closing the first forward while
+terminal text is visible tests outage detection without a browser offline
+event. Restoring the forward and reconnecting must recover the same host
+and device without restoring the expired terminal view.
+
+All 23 focused remote and device checks passed with SSH enabled, followed
+by the macOS development build. Chrome observed 43 responses through one
+forward and 29 through the other. The unprivileged sshd logged a macOS
+audit session warning. Authentication, forwarding, interruption and
+recovery succeeded. The 390 × 740 dark view shows the SSH port to restore.
+The 320 × 740 light Tailscale recovery screen used a simulated HTTPS
+environment. Physical phones, a live tailnet and separate machines still
+need validation.

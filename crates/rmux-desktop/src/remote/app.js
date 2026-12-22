@@ -423,7 +423,21 @@ function updateCode(peer) {
     countdown("codeTime", remaining);
     el("comparison").hidden = el("code").hidden = false;
 }
+function showRecovery() {
+    connection("Offline", "offline");
+    clearView("Automatic retries paused. Check the connection, then try again.");
+    el("routeLabel").textContent = tail ? "Tailscale" : "Local port " + location.port;
+    el("routeHint").textContent = tail
+        ? "Check that both devices are connected to the same tailnet and sharing is still on."
+        : "If you use SSH, reopen the tunnel with port " + location.port + " on both ends.";
+    el("restartHint").textContent = tail
+        ? "Sharing ended? Scan a new code in Agents → Devices."
+        : "Sharing ended? Start pairing in Agents → Devices and check the new port.";
+    el("recovery").hidden = el("retry").hidden = false;
+}
 function clearView(message) {
+    el("recovery").hidden = el("retry").hidden = true;
+    el("routeLabel").textContent = el("routeHint").textContent = el("restartHint").textContent = "";
     clearInterval(freshnessTimer);
     freshnessTimer = snapshot = undefined;
     clearScreen();
@@ -446,7 +460,7 @@ function reset(message) {
     connection("Devices");
     document.title = "rmux · Agents";
     el("host").textContent = el("device").textContent = "";
-    el("deviceLabel").hidden = el("identity").hidden = el("retry").hidden = true;
+    el("deviceLabel").hidden = el("identity").hidden = true;
     el("invite").hidden = !tail;
     el("pairing").hidden = tail;
     el("leave").hidden = true;
@@ -563,9 +577,7 @@ async function poll(peer) {
         if (peer !== session || document.hidden) return;
         peer.failures = (peer.failures || 0) + 1;
         if (peer.failures >= 5) {
-            connection("Offline", "offline");
-            clearView("Check your connection and reconnect to this host. If sharing ended, pair again from Devices.");
-            el("retry").hidden = false;
+            showRecovery();
             return;
         }
         connection("Reconnecting", "offline");
@@ -624,7 +636,6 @@ el("leave").onclick = () => {
 };
 el("retry").onclick = () => {
     if (!session || document.hidden || el("retry").hidden) return;
-    el("retry").hidden = true;
     connection("Reconnecting");
     clearView("Checking access…");
     session = {...session, failures: 0};

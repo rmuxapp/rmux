@@ -1,5 +1,7 @@
 // Driven by agent_remote_two_host_browser. Chrome uses a disposable profile
 // and a private debugging pipe. Only fixture listeners receive requests.
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { testDeviceAlerts } from "./test-device-alerts.mjs";
 import { writeFileSync, unlinkSync } from "node:fs";
@@ -10,12 +12,31 @@ import assert from "node:assert/strict";
 const [chrome, dir, ...ports] = process.argv.slice(2);
 assert.equal(ports.length, 2);
 assert(ports.every(port => /^\d+$/.test(port)));
+// Both ends run on one computer. Map only the connection ports, preserving
+// the actual URL, Host and Origin that a same-port SSH forward would carry.
+let tunnel, lines, forwarded;
+async function tunnelReply(command) {
+    if (command) tunnel.stdin.write(command + "\n");
+    const {value, done} = await lines.next();
+    assert(!done, "SSH fixture exited early");
+    return value;
+}
+if (process.env.RMUX_TEST_DEVICE_SSH === "1") {
+    tunnel = spawn("python", [fileURLToPath(new URL("./test-device-forward.py", import.meta.url)), ...ports],
+        {stdio: ["pipe", "pipe", "inherit"]});
+    lines = createInterface({input: tunnel.stdout})[Symbol.asyncIterator]();
+    forwarded = (await tunnelReply()).split(" ");
+    assert(forwarded.length === 2 && forwarded.every(port => /^\d+$/.test(port)));
+}
+const routes = forwarded?.map((port, i) => `MAP 127.0.0.1:${ports[i]} 127.0.0.1:${port}`);
 const browser = spawn(chrome, [
+    ...(routes ? ["--host-resolver-rules=" + routes.join(",")] : []),
     "--headless=new", "--no-first-run", "--disable-background-networking",
     "--disable-sync", "--disable-extensions", "--no-default-browser-check",
     "--user-data-dir=" + join(dir, "profile"), "--remote-debugging-pipe"
 ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 
+const responsePorts = new Map();
 let seq = 0, buffer = "", sessionId;
 const waiting = new Map();
 browser.stdio[4].setEncoding("utf8").on("data", chunk => {
@@ -24,6 +45,14 @@ browser.stdio[4].setEncoding("utf8").on("data", chunk => {
     while ((end = buffer.indexOf("\0")) >= 0) {
         const message = JSON.parse(buffer.slice(0, end));
         buffer = buffer.slice(end + 1);
+        if (forwarded && message.method === "Network.responseReceived") {
+            const {url, remotePort} = message.params.response;
+            const index = ports.findIndex(port => url.startsWith("http://127.0.0.1:" + port + "/"));
+            if (index >= 0) {
+                assert.equal(remotePort, Number(forwarded[index]), "Request bypassed SSH");
+                responsePorts.set(index, (responsePorts.get(index) || 0) + 1);
+            }
+        }
         if (!message.id) continue;
         const { resolve, reject } = waiting.get(message.id);
         waiting.delete(message.id);
@@ -297,17 +326,29 @@ try {
     await evaluate("el('read').click()");
     assert(await evaluate("!el('screen').hidden && el('reply').hidden && " + hiddenText));
     await openScreen();
-    await network(true);
+    if (tunnel) {
+        assert.equal(await tunnelReply("stop"), "stopped");
+        // No simulated browser offline event. The next poll must detect the broken forward.
+        await until("el('connection').textContent === 'Reconnecting' && " + empty);
+        await capture("mobile-tunnel-interrupted");
+    } else await network(true);
     await until("!el('retry').hidden && " + empty);
+    assert(await evaluate(`!el("recovery").hidden && el("routeLabel").textContent === "Local port " + location.port &&
+        el("routeHint").textContent.includes("SSH") && el("routeHint").textContent.includes(location.port) &&
+        !el("routeHint").textContent.includes("tailnet") && !el("restartHint").textContent.includes("Scan")`));
     await capture("mobile-host-offline");
     // Let the ten-second terminal grant heartbeat expire on the listener.
     await sleep(2500);
-    await network(false);
+    if (tunnel) assert.equal(await tunnelReply("restart"), "ready");
+    else await network(false);
     await evaluate("el('retry').click()");
     await until(online);
     assert(await evaluate("el('screen').hidden && " + hiddenText));
+    assert(await evaluate(`el("recovery").hidden && !el("routeLabel").textContent &&
+        !el("routeHint").textContent && !el("restartHint").textContent`));
     assert.equal(await evaluate("el('device').textContent"), code);
     assert.equal(await evaluate("el('host').textContent"), hosts[0]);
+    if (tunnel) await capture("mobile-tunnel-restored");
     writeFileSync(join(dir, "renew"), "");
     await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, deviceScaleFactor: 2, mobile: true });
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
@@ -505,7 +546,12 @@ try {
     tabs.push(tab.sessionId);
     await activate(2);
     await testDeviceAlerts({ send, evaluate, until, capture });
+    if (tunnel) {
+        assert(responsePorts.get(0) > 10 && responsePorts.get(1) > 10);
+        console.log("Verified browser traffic over both SSH forwards", [...responsePorts.values()]);
+    }
 } finally {
     clearTimeout(watchdog);
     browser.kill();
+    if (tunnel) tunnel.stdin.end();
 }

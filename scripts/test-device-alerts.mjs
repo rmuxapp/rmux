@@ -41,13 +41,14 @@ export async function testDeviceAlerts({ send, evaluate, until, capture }) {
         (function(window, navigator, location, Notification, fetch) {
             ${source}
             session = { key: "fixture", host: "e81f35bf24" };
-            el("identity").hidden = el("leave").hidden = false;
+            el("identity").hidden = el("deviceLabel").hidden = el("leave").hidden = false;
             el("invite").hidden = true;
             el("host").textContent = session.host;
             el("device").textContent = "753F2AB1";
             render([]);
             mock.grant = (key, active = false) => showAlerts(key ? {public: key, active} : null);
             mock.pause = pause;
+            mock.offline = showRecovery;
         })(phone, {serviceWorker: worker}, {protocol:"https:", hash:""}, prompt, api);
         const button = document.getElementById("toggle");
         const panel = document.getElementById("alerts");
@@ -84,4 +85,11 @@ export async function testDeviceAlerts({ send, evaluate, until, capture }) {
     assert(await evaluate("document.getElementById('notice').textContent.includes('Could not')"));
     await evaluate("button.click(); mock.pause(); mock.answer('granted')");
     assert(await evaluate("panel.hidden && !button.onclick && mock.calls.length === 3"));
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    await evaluate("mock.offline()");
+    assert(await evaluate(`!document.getElementById("recovery").hidden &&
+        document.getElementById("routeLabel").textContent === "Tailscale" &&
+        document.getElementById("restartHint").textContent.includes("Scan") &&
+        !document.body.innerText.includes("SSH") && !document.body.innerText.includes("port ")`));
+    await capture("mobile-tailnet-offline");
 }

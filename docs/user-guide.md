@@ -444,9 +444,13 @@ agent details and terminal text. The tab checks access again when visible.
 If the last status request is six seconds old without an update, the
 tab clears the screen, unsent reply and pending confirmation and checks
 the host again. A suspended browser can do this only once it resumes.
-After five consecutive failures, automatic retries stop. Restore the
-connection to the same computer and tap **Reconnect to host**. Reopen
-terminal text manually if the desktop still allows it. Reloading the tab
+After five consecutive failures, automatic retries stop. Keep the tab open.
+For SSH, restart the forward with the displayed port on both ends. For
+Tailscale, check that both devices are on the same tailnet and that the
+computer is still sharing. Tap **Reconnect to host**. The tab checks the
+host ID and device access again. Reopen terminal text manually if the
+desktop still allows it. If the screen grant expired during the outage,
+share the terminal again from **Devices**. Reloading the tab
 or losing the grant requires pairing again. **Disconnect** asks the host
 to revoke access. If offline, revoke on the host too.
 
