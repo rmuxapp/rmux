@@ -430,10 +430,14 @@ an entire terminal, so review the actual session before acting.
 
 ### Compare worktrees
 
-Press **G** in Agents. Browse to the repository and choose **Refresh**
+Press **G** in Agents. Use **↑** and **↓** to move through the filtered list.
+The list and details scroll independently. **Page Up** and **Page Down** scroll
+the details, which return to the top when you select another worktree.
+Press **Esc** to return to Agents. Browse to the repository and choose **Refresh**
 after changing branches or files. **New worktree** creates a branch and
 opens a shell workspace without starting a provider. The first worktree
-is the comparison base. Each row includes tracked changes since the
+is the comparison base. Git registrations marked prunable are hidden. Live
+detached checkouts show their commit ID. Each row includes tracked changes since the
 common ancestor and untracked file names. Line totals and **Compare
 changes** cover tracked files only.
 The bars show how many of each branch’s changed files also changed on the
@@ -619,10 +623,11 @@ enable collection again.
 ### Summarize work in Agents
 
 The **Summary** (**S**) and **Activity** (**F**) tabs share a pane in Agents.
-The raised tab with the accent line shows which view is open. In narrow
-windows the pane fills the area below the tabs. Switch to Activity and back
-to keep your snapshot and handoff. Click the selected tab again to close
-the pane and discard the snapshot.
+When the pane fits beside the cards, Activity is visible by default. Press
+**S** or **F** to focus a tab and **Esc** to return to the cards while
+keeping the pane visible. Switching tabs preserves your snapshot and handoff.
+In narrow windows the pane fills the area below the tabs. Press **Esc**
+or click the selected tab again to close it and discard the snapshot.
 
 Press **R** in Summary to refresh the snapshot or **W** to switch between this window and all windows. The
 snapshot includes all live reports in that scope, even when a status filter
@@ -655,7 +660,7 @@ a reply but cannot recall data already sent.
 
 Click **Activity** on the dashboard, in Inbox, History, Worktrees or Review.
 Press **F** when the dashboard has keyboard focus. In a narrow window the
-feed temporarily fills the content area. **Esc** closes the feed and returns
+feed temporarily fills the content area. **Esc** closes a full-width feed and returns
 to the previous view. The shortcut leaves text fields and launch dialogs
 alone.
 

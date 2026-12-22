@@ -24,6 +24,12 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
+    pub(super) fn nested(&self) -> bool {
+        self.reading_channel()
+            || self.reviewing_team()
+            || self.library.is_some()
+            || self.dependency.is_some()
+    }
     pub(super) fn reading_channel(&self) -> bool {
         self.channel.is_some()
     }
@@ -353,6 +359,25 @@ impl Root {
     }
 }
 
+fn task_preview(text: &str) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if line.width() + word.width() + usize::from(!line.is_empty()) > 23 {
+            if line.is_empty() {
+                line.extend(word.chars().take(10));
+            }
+            line.push('…');
+            break;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    line
+}
+
 pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     let mut body = div().flex().flex_col().gap_3();
     let Some(path) = tasks::path(cx) else {
@@ -364,6 +389,14 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     let action = |id: &'static str, label: &'static str, key: &'static str| {
         button(id, label, false, cx, move |r, w, cx| {
             r.task_key(key, w, cx);
+        })
+        .when(!matches!(key, "up" | "down"), |d| {
+            d.child(crate::keycap::cap(match key {
+                "enter" => "↵".to_owned(),
+                "delete" => "Del".to_owned(),
+                "escape" => "Esc".to_owned(),
+                _ => key.to_uppercase(),
+            }))
         })
     };
     if s.source.as_ref() == Some(&path)
@@ -379,16 +412,16 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     }
     body = body.child(
         row()
-            .child(primary(action("task-new", "+ New task", "n")))
+            .child(primary(action("task-new", "+ New task", "n")).py_1())
             .when(s.source.as_ref() == Some(&path), |d| {
-                d.child(action("task-workflows", "Workflows", "w").child(crate::keycap::cap("W")))
+                d.child(action("task-workflows", "Workflows", "w"))
             })
             .when(!crate::agent_channel::active(cx).is_empty(), |d| {
-                d.child(action("task-channels", "Channels", "c").child(crate::keycap::cap("C")))
+                d.child(action("task-channels", "Channels", "c"))
             })
             .child(action("task-refresh", "Refresh", "r"))
             .when(s.team.selected.len() >= 2, |d| {
-                d.child(action("task-team", "Review team", "p").child(crate::keycap::cap("P")))
+                d.child(action("task-team", "Review team", "p"))
             })
             .child(muted(if s.team.selected.is_empty() {
                 "Local only · Manual launch".to_owned()
@@ -442,8 +475,13 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                         d.child(badge("✓ Team", color::accent()))
                     }),
             )
-            .child(title(x.spec.workspace.clone()).text_base().line_clamp(1))
-            .child(muted(x.spec.task.clone()).line_clamp(2).overflow_hidden()),
+            .child(
+                title(x.spec.workspace.clone())
+                    .text_base()
+                    .w_full()
+                    .truncate(),
+            )
+            .child(muted(task_preview(&x.spec.task)).w_full().truncate()),
         );
     }
     let spec = &item.spec;
@@ -512,7 +550,7 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
                             },
                             "enter",
                         ))
-                        .child(action("back-dep", "Back", "d")),
+                        .child(action("back-dep", "Back", "escape")),
                 );
         }
     } else {
@@ -525,21 +563,18 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             _ => None,
         };
         if let Some(text) = primary_label {
-            buttons = buttons.child(primary(action("task-act", text, "enter")));
+            buttons = buttons.child(primary(action("task-act", text, "enter")).py_1());
         }
         if s.board.ready(item) {
-            buttons = buttons.child(
-                action(
-                    "task-team-toggle",
-                    if s.team.selected.contains(&item.id) {
-                        "Remove from team"
-                    } else {
-                        "Add to team"
-                    },
-                    "t",
-                )
-                .child(crate::keycap::cap("T")),
-            );
+            buttons = buttons.child(action(
+                "task-team-toggle",
+                if s.team.selected.contains(&item.id) {
+                    "Remove from team"
+                } else {
+                    "Add to team"
+                },
+                "t",
+            ));
         }
         if item.phase == Queued && s.board.items.len() > 1 {
             buttons = buttons.child(action("task-deps", "Dependencies", "d"));

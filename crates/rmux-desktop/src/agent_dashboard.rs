@@ -12,7 +12,7 @@ use crate::chrome_style as color;
 use rmux_terminal::program_status::State;
 
 fn pane_tabs(board: &Dashboard, split: bool, cx: &Context<WorkspaceWindow>) -> Div {
-    let open = board.summary_visible() || board.feed.open();
+    let open = split || board.summary_visible() || board.feed.open();
     let mut strip = div().debug_selector(|| "agent-pane-tabs".into())
         .flex().flex_none().h(px(42.)).gap_1().px_1().pt_1()
         .when(open, |d| d.bg(color::hover()).when(split, |d| d.border_l_1().border_color(color::border())))
@@ -21,7 +21,7 @@ fn pane_tabs(board: &Dashboard, split: bool, cx: &Context<WorkspaceWindow>) -> D
         .when(!split, |d| d.w_full());
     for (id, label, key, active) in [
         ("toggle-summary", "Summary", "S", board.summary_visible()),
-        ("toggle-activity", "Activity", "F", board.feed.open()),
+        ("toggle-activity", "Activity", "F", board.feed.open() || (split && !board.summary_visible())),
     ] {
         let tab = div().id(id).debug_selector(move || id.into())
             .relative().flex().flex_1().min_w_0().h_full()
@@ -117,6 +117,8 @@ pub(super) struct Dashboard {
     tools: tools::Tools,
     feed: feed::Panel,
     summary: Option<summary::Panel>,
+    pinned: bool,
+    pane_focused: bool,
     cards: Vec<Card>,
     selected: Option<EntityId>,
     stale: bool,
@@ -239,6 +241,8 @@ impl WorkspaceWindow {
             tools: tools::Tools::default(),
             feed: feed::Panel::default(),
             summary: None,
+            pinned: false,
+            pane_focused: false,
             cards: Vec::new(),
             selected: None,
             stale: false,
@@ -426,7 +430,7 @@ impl WorkspaceWindow {
             cx.notify();
             return;
         }
-        if self.dashboard.as_ref().is_some_and(Dashboard::summary_visible) { return; }
+        if self.dashboard.as_ref().is_some_and(|b| b.summary_visible() && (!b.pinned || b.pane_focused)) { return; }
         if !key.modifiers.modified() && self.activity_key(&key.key, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -436,7 +440,7 @@ impl WorkspaceWindow {
             return;
         };
         let m = key.modifiers;
-        if board.feed.open() && board.focus.is_focused(window) && !board.tools.dialog() && m.shift {
+        if board.feed.open() && (!board.pinned || board.pane_focused) && board.focus.is_focused(window) && !board.tools.dialog() && m.shift {
             return;
         }
         if board.tools.active()
@@ -629,7 +633,11 @@ impl WorkspaceWindow {
         self.dashboard.as_mut().unwrap().clear_private_summary(cx);
         self.dashboard.as_mut().unwrap().tools.forget_memory(cx);
         self.dashboard.as_mut().unwrap().tools.clear_private_github(cx);
-        let dialog = self.dashboard.as_ref().unwrap().tools.dialog();
+        let width =
+            f32::from(window.viewport_size().width) - if self.sidebar { sidebar_width } else { 0. };
+        let board = self.dashboard.as_mut().unwrap();
+        board.pinned = !board.tools.active() && width >= feed::MIN_SPLIT && crate::agent_tasks::path(cx).is_some();
+        let dialog = board.tools.dialog();
         let overlay = dialog.then(|| self.agent_tool_view(window, cx));
         if !dialog && self.dashboard.as_ref().unwrap().tools.active() {
             return self.agent_tool_view(window, cx);
@@ -644,8 +652,6 @@ impl WorkspaceWindow {
                 card.output = None;
             }
         }
-        let width =
-            f32::from(window.viewport_size().width) - if self.sidebar { sidebar_width } else { 0. };
         let grid_width = board.summary_width(width);
         board.columns = if grid_width < 640. {
             1
@@ -1110,9 +1116,13 @@ impl WorkspaceWindow {
                     .border_t_1()
                     .border_color(color::border())
                     .child(
-                        crate::keycap::guide(if board.summary_visible() {
+                        crate::keycap::guide(if board.pinned && board.pane_focused && board.summary_visible() {
+                            &[("↑↓", "Scroll"), ("A", "AI handoff"), ("R", "Refresh"), ("Esc", "Focus cards")]
+                        } else if board.pinned && board.pane_focused && board.feed.open() {
+                            &[("↑↓", "Activity"), ("Enter", "Open terminal"), ("Esc", "Focus cards")]
+                        } else if !board.pinned && board.summary_visible() {
                             &[("↑↓", "Scroll"), ("A", "AI handoff"), ("R", "Refresh"), ("Esc", "Back")]
-                        } else if board.feed.open() {
+                        } else if !board.pinned && board.feed.open() {
                             &[
                                 ("↑↓", "Activity"),
                                 ("Enter", "Open terminal"),

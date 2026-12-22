@@ -213,7 +213,7 @@ impl Dashboard {
         self.summary.is_some() && !self.feed.open()
     }
     pub(super) fn summary_width(&self, width: f32) -> f32 {
-        if self.summary.is_some() && width >= SPLIT {
+        if self.pinned || (self.summary.is_some() && width >= SPLIT) {
             width - WIDTH
         } else {
             self.feed.width(width)
@@ -235,6 +235,7 @@ impl WorkspaceWindow {
         if b.tools.active() {
             return;
         }
+        b.pane_focused = true;
         b.feed = feed::Panel::default();
         b.focus.focus(w);
         let (mut snapshot, dirs) = Snapshot::capture(b);
@@ -418,6 +419,11 @@ impl WorkspaceWindow {
             }
             return false;
         }
+        if key == "s" {
+            b.pane_focused = true;
+        } else if b.pinned && !b.pane_focused {
+            return false;
+        }
         if b.feed.open() && b.summary.is_some() {
             if key == "s" {
                 b.feed = feed::Panel::default();
@@ -438,6 +444,8 @@ impl WorkspaceWindow {
                 p.setup = false;
                 p.message.clear();
             }
+            "escape" if b.pinned => b.pane_focused = false,
+            "s" if b.pinned => {}
             "escape" | "s" => b.summary = None,
             "r" => self.open_summary(w, cx),
             "w" => {
@@ -489,7 +497,8 @@ fn action(
         active,
         cx,
         move |r, w, cx| {
-            if let Some(b) = &r.dashboard {
+            if let Some(b) = &mut r.dashboard {
+                b.pane_focused = true;
                 b.focus.focus(w)
             }
             r.summary_key(key, w, cx);
@@ -743,7 +752,7 @@ pub(super) fn body(
                         m => format!("{m}m ago"),
                     }
                 )))
-                .child(action("s", "Close", false, cx)),
+                .when(!board.pinned, |d| d.child(action("s", "Close", false, cx))),
         );
     if let Some(snapshot) = &p.snapshot {
         panel = panel.child(
@@ -843,6 +852,17 @@ mod tests {
         });
         cx.simulate_keystrokes("ctrl-alt-a s");
         cx.run_until_parked();
+        cx.simulate_keystrokes("s escape");
+        cx.update(|_, cx| {
+            let b = root.read(cx).dashboard.as_ref().unwrap();
+            assert!(b.pinned && b.summary_visible() && !b.pane_focused);
+        });
+        cx.simulate_keystrokes("f f escape");
+        cx.update(|_, cx| {
+            let b = root.read(cx).dashboard.as_ref().unwrap();
+            assert!(b.feed.open() && !b.pane_focused);
+        });
+        cx.simulate_keystrokes("s");
         let wide = cx.debug_bounds("agent-summary").unwrap();
         assert_eq!(wide.size.width, gpui::px(super::WIDTH));
         let strip = cx.debug_bounds("agent-pane-tabs").unwrap();

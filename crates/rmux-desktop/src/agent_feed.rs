@@ -152,6 +152,12 @@ impl WorkspaceWindow {
         if board.tools.dialog() {
             return;
         }
+        board.pane_focused = true;
+        if board.pinned && board.feed.open {
+            board.focus.focus(w);
+            cx.notify();
+            return;
+        }
         // Switching tabs keeps the snapshot. Closing the pane discards both tabs.
         if board.feed.open {
             board.summary = None;
@@ -234,6 +240,15 @@ impl WorkspaceWindow {
         if !board.focus.is_focused(w) || board.tools.dialog() {
             return false;
         }
+        if board.pinned && key != "f" {
+            if !board.pane_focused {
+                return false;
+            }
+            if board.feed.open && matches!(key, "escape" | "tab") {
+                board.pane_focused = false;
+                return true;
+            }
+        }
         if key == "f" || (board.feed.open && key == "escape") {
             self.toggle_activity(w, cx);
             return true;
@@ -303,7 +318,7 @@ pub(super) fn body(
     content: impl IntoElement,
     cx: &Context<WorkspaceWindow>,
 ) -> AnyElement {
-    if !board.feed.open {
+    if !board.feed.open && !board.pinned {
         return content.into_any_element();
     }
     let prefs = cx.global::<Preferences>();
@@ -345,11 +360,13 @@ pub(super) fn body(
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(if board.feed.selected == Some(id) {
-                    color::accent()
-                } else {
-                    gpui::transparent_black().into()
-                })
+                .border_color(
+                    if (!board.pinned || board.pane_focused) && board.feed.selected == Some(id) {
+                        color::accent()
+                    } else {
+                        gpui::transparent_black().into()
+                    },
+                )
                 .when(card.is_some(), |d| {
                     d.cursor_pointer()
                         .hover(|d| d.bg(color::hover()))
@@ -423,17 +440,19 @@ pub(super) fn body(
                         .text_xs()
                     },
                 )
-                .child(
-                    tools::button(
-                        "close-activity",
-                        "Close",
-                        false,
-                        cx,
-                        WorkspaceWindow::toggle_activity,
+                .when(!board.pinned, |d| {
+                    d.child(
+                        tools::button(
+                            "close-activity",
+                            "Close",
+                            false,
+                            cx,
+                            WorkspaceWindow::toggle_activity,
+                        )
+                        .debug_selector(|| "close-activity".into())
+                        .child(crate::keycap::cap("Esc")),
                     )
-                    .debug_selector(|| "close-activity".into())
-                    .child(crate::keycap::cap("Esc")),
-                ),
+                }),
         )
         .when_some(board.feed.note, |d, note| {
             d.child(tools::muted(note).px_3().text_color(color::warning()))

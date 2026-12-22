@@ -274,7 +274,8 @@ fn summary(flow: &Workflow) -> String {
 pub(super) fn view(t: &Tools, lib: &Library, cx: &Cx) -> Div {
     let board = &t.tasks.board;
     let mut body = div().flex().flex_col().gap_3();
-    let mut bar = row().child(action("workflow-back", "‹ Back", "escape", cx));
+    let mut bar = row()
+        .child(action("workflow-back", "‹ Back", "escape", cx).child(crate::keycap::cap("Esc")));
     match lib.mode {
         Mode::Browse => {
             bar = bar

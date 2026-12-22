@@ -132,15 +132,12 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
     let rooms = channel::active(cx);
     let mut body = div().flex().flex_col().gap_3();
     let nav = row()
-        .child(button(
-            "channels-back",
-            "‹ Tasks",
-            false,
-            cx,
-            |r, w, cx| {
+        .child(
+            button("channels-back", "‹ Tasks", false, cx, |r, w, cx| {
                 r.channel_key("escape", w, cx);
-            },
-        ))
+            })
+            .child(crate::keycap::cap("Esc")),
+        )
         .child(title("Team channel"))
         .when(rooms.len() > 1, |d| {
             d.child(

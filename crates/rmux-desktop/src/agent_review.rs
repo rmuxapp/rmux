@@ -180,18 +180,15 @@ pub(super) fn view(
     let scope = data.scope;
     let stacked = width < 520.;
     let mut controls = row()
-        .child(button(
-            "patch-back",
-            "‹ Worktrees",
-            false,
-            cx,
-            |r, _, _| {
+        .child(
+            button("patch-back", "‹ Worktrees", false, cx, |r, _, _| {
                 let t = r.tool();
                 t._scan = None;
                 t.message.clear();
                 t.patch = None;
-            },
-        ))
+            })
+            .child(crate::keycap::cap("Esc")),
+        )
         .child(title(tree.branch.clone()));
     for (i, (kind, label)) in SCOPES.into_iter().enumerate() {
         controls = controls.child(tab(

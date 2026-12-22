@@ -122,6 +122,8 @@ pub(super) struct Tools {
     tree_source: Option<PathBuf>,
     tree_aliases: HashMap<PathBuf, PathBuf>,
     trees: Vec<git::Tree>,
+    tree_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
     index: usize,
     patch: Option<review::Review>,
     github: Option<github::Panel>,
@@ -190,6 +192,33 @@ impl Tools {
     }
     fn repo(&self, cx: &App) -> PathBuf {
         PathBuf::from(self.value(0, cx))
+    }
+    fn select_tree(&mut self, index: usize) {
+        self._scan = None;
+        self.message.clear();
+        if self.index != index {
+            self.detail_scroll = ScrollHandle::new();
+        }
+        self.index = index;
+        if index < self.trees.len() {
+            let row = self.trees[..index]
+                .iter()
+                .enumerate()
+                .filter(|(i, tree)| self.tree_visible(*i, tree))
+                .count();
+            self.tree_scroll.scroll_to_item(row);
+        }
+    }
+    fn filter_trees(&mut self, clean_only: bool) {
+        self.clean_only = clean_only;
+        self.tree_scroll = ScrollHandle::new();
+        let index = self
+            .trees
+            .iter()
+            .enumerate()
+            .position(|(i, tree)| self.tree_visible(i, tree))
+            .unwrap_or(usize::MAX);
+        self.select_tree(index);
     }
     fn tree_visible(&self, i: usize, t: &git::Tree) -> bool {
         !self.clean_only || (i > 0 && t.clean && t.merged && !t.locked)
@@ -389,6 +418,9 @@ fn field(t: &Tools, i: usize, label: &str) -> Div {
                         .py_2()
                         .border_color(color::selected_border())
                 })
+                .when(t.page == Page::Trees, |d| {
+                    d.debug_selector(|| "tree-path".into())
+                })
                 .child(t.fields[i].clone()),
         )
 }
@@ -447,6 +479,7 @@ impl Root {
         b.focus.focus(w);
         let t = &mut b.tools;
         b.summary = None;
+        b.pane_focused = false;
         b.feed = feed::Panel::default();
         t.tasks = task_view::Tasks::default();
         t.memory = Default::default();
@@ -703,7 +736,7 @@ impl Root {
         if t.page == Page::Devices {
             self.device_key(key, w, cx);
         } else if t.github.is_some() {
-            self.github_key(key,w,cx);
+            self.github_key(key, w, cx);
         } else if key == "escape" {
             if t.patch.is_some() {
                 t._scan = None;
@@ -744,12 +777,17 @@ impl Root {
                     for _ in 0..count {
                         i = (i + offset) % count;
                         if t.tree_visible(i, &t.trees[i]) {
-                            t.index = i;
-                            t._scan = None;
-                            t.message.clear();
+                            t.select_tree(i);
                             break;
                         }
                     }
+                }
+                "pageup" | "pagedown" => {
+                    let mut offset = t.detail_scroll.offset();
+                    let page = t.detail_scroll.bounds().size.height * 0.9;
+                    offset.y = (offset.y + if key == "pageup" { page } else { -page })
+                        .clamp(-t.detail_scroll.max_offset().height, px(0.));
+                    t.detail_scroll.set_offset(offset);
                 }
                 "g" => self.github_key("g", w, cx),
                 "enter" => self.inspect_patch(git::ReviewScope::Branch, None, cx),
@@ -857,6 +895,8 @@ impl Root {
         let t = &mut b.tools;
         let path = t.repo(cx);
         t.tree_source = Some(path.clone());
+        t.tree_scroll = ScrollHandle::new();
+        t.detail_scroll = ScrollHandle::new();
         t.message = "Reading local worktrees…".into();
         t.trees.clear();
         t.index = 0;
@@ -879,6 +919,7 @@ impl Root {
                     Ok((trees, index, aliases)) => {
                         t.message.clear();
                         t.index = index;
+                        t.tree_scroll.scroll_to_item(index);
                         t.tree_aliases = aliases;
                         for c in &b.cards {
                             if let Some(dir) = &c.directory
@@ -1322,7 +1363,13 @@ impl Root {
             Page::Launch => "New agent",
             _ => "New worktree",
         };
-        let mut content = div().flex().flex_col().gap_3().w_full();
+        let split_trees = t.page == Page::Trees && t.github.is_none() && t.patch.is_none();
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .when(split_trees, |d| d.h_full().min_h_0());
         if !t.message.is_empty() {
             content = content.child(
                 div()
@@ -1335,7 +1382,7 @@ impl Root {
             content = content.child(muted("Please wait…"));
         } else {
             content = content.child(match t.page {
-                Page::Devices => devices::view(self,t,cx),
+                Page::Devices => devices::view(self, t, cx),
                 Page::Inbox => inbox_view(b, width, cx),
                 Page::Tasks => task_view::view(t, width, cx),
                 Page::History => history::view(self, w, t, cx),
@@ -1394,13 +1441,32 @@ impl Root {
                             .items_center()
                             .gap(px(14.))
                             .flex_shrink_0()
-                            .child(button(
-                                "agents-back",
-                                if t.github.is_some() {"‹ Worktrees"} else {"‹ Agents"},
-                                false,
-                                cx,
-                                |r, w, cx| if r.tool().github.is_some() {r.github_key("escape",w,cx)} else {r.back_to_cards(w, cx)},
-                            ))
+                            .child(
+                                button(
+                                    "agents-back",
+                                    if t.github.is_some() {
+                                        "‹ Worktrees"
+                                    } else {
+                                        "‹ Agents"
+                                    },
+                                    false,
+                                    cx,
+                                    |r, w, cx| {
+                                        if r.tool().github.is_some() {
+                                            r.github_key("escape", w, cx)
+                                        } else {
+                                            r.back_to_cards(w, cx)
+                                        }
+                                    },
+                                )
+                                .when(
+                                    !t.busy
+                                        && !b.feed.open()
+                                        && t.patch.is_none()
+                                        && !t.tasks.nested(),
+                                    |d| d.child(crate::keycap::cap("Esc")),
+                                ),
+                            )
                             .child(title(heading)),
                     )
                     .when(!t.busy, |d| d.child(feed::toggle(b, cx).ml_3()))
@@ -1443,10 +1509,16 @@ impl Root {
                     .id("tool-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .when(!split_trees, |d| d.overflow_y_scroll())
+                    .when(split_trees, |d| d.overflow_hidden())
                     .px_4()
                     .pb_4()
-                    .child(div().mx_auto().child(content)),
+                    .child(
+                        div()
+                            .mx_auto()
+                            .when(split_trees, |d| d.h_full())
+                            .child(content),
+                    ),
                 cx,
             ))
             .child(
@@ -1462,7 +1534,13 @@ impl Root {
                             ("Esc", "Close feed"),
                         ]
                     } else if t.page == Page::Devices {
-                        &[("P","Pair"), ("↑↓","Device"), ("Delete","Revoke"), ("X","Stop"), ("Esc","Back")]
+                        &[
+                            ("P", "Pair"),
+                            ("↑↓", "Device"),
+                            ("Delete", "Revoke"),
+                            ("X", "Stop"),
+                            ("Esc", "Back"),
+                        ]
                     } else if t.inbox() {
                         &[
                             ("↑↓", "Select"),
@@ -1514,7 +1592,12 @@ impl Root {
                             ("Esc", "Worktrees"),
                         ]
                     } else if t.page == Page::Trees && agent_tasks::path(cx).is_none() {
-                        &[("↑↓", "Worktree"), ("Enter", "Review"), ("Tab", "Folder"), ("Esc", "Back")]
+                        &[
+                            ("↑↓", "Worktree"),
+                            ("Enter", "Review"),
+                            ("Tab", "Folder"),
+                            ("Esc", "Back"),
+                        ]
                     } else if t.page == Page::Trees {
                         &[
                             ("↑↓", "Worktree"),
@@ -2005,30 +2088,42 @@ fn inbox_view(b: &Dashboard, width: f32, cx: &Cx) -> Div {
         .when(t.request.is_some(), |d| d.child(body))
 }
 fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
-    let mut view = div().flex().flex_col().gap_3().child(
+    let control = |d: Stateful<Div>, name: &'static str| {
+        d.h(px(34.))
+            .py_1()
+            .flex_shrink_0()
+            .debug_selector(move || name.into())
+    };
+    let mut view = div().flex().flex_col().flex_1().min_h_0().gap_3().child(
         row()
             .items_end()
-            .child(field(t, 0, "Local repository"))
-            .child(button(
-                "choose-folder",
-                "Browse…",
-                false,
-                cx,
-                Root::choose_repo,
-            ))
-            .child(button("refresh-trees", "Refresh", false, cx, |r, w, cx| {
-                r.scan_trees(w, cx)
-            }))
-            .child(primary(button(
-                "new-tree",
-                "+ New worktree",
-                true,
-                cx,
-                |r, w, cx| {
-                    let path = r.tool().repo(cx);
-                    r.show_agent_tools("create", Some(path), w, cx);
-                },
-            ))),
+            .flex_shrink_0()
+            .when(width < 560., |d| d.flex_col().items_start())
+            .child(field(t, 0, "Local repository").when(width < 560., |d| d.w_full().flex_none()))
+            .child(
+                row()
+                    .child(control(
+                        button("choose-folder", "Browse…", false, cx, Root::choose_repo),
+                        "tree-browse",
+                    ))
+                    .child(control(
+                        button("refresh-trees", "Refresh", false, cx, Root::scan_trees),
+                        "tree-refresh",
+                    ))
+                    .child(control(
+                        primary(button(
+                            "new-tree",
+                            "+ New worktree",
+                            true,
+                            cx,
+                            |r, w, cx| {
+                                let path = r.tool().repo(cx);
+                                r.show_agent_tools("create", Some(path), w, cx);
+                            },
+                        )),
+                        "tree-new",
+                    )),
+            ),
     );
     if t.trees.is_empty() {
         return view;
@@ -2041,27 +2136,31 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
                 label,
                 t.clean_only == (i == 1),
                 cx,
-                move |r, _, _| {
-                    let t = r.tool();
-                    t.clean_only = i == 1;
-                    t.index = t
-                        .trees
-                        .iter()
-                        .enumerate()
-                        .position(|(i, tree)| t.tree_visible(i, tree))
-                        .unwrap_or(usize::MAX);
+                move |r, w, _| {
+                    r.dashboard.as_ref().unwrap().focus.focus(w);
+                    r.tool().filter_trees(i == 1);
                 },
             ),
             t.clean_only == (i == 1),
         ));
     }
-    view = view.child(filters.child(muted(format!("Base · {}", t.trees[0].branch)).ml_auto()));
+    view = view.child(
+        filters
+            .flex_shrink_0()
+            .child(muted(format!("Base · {}", t.trees[0].branch)).ml_auto()),
+    );
     let mut list = div()
+        .id("worktree-list")
+        .track_scroll(&t.tree_scroll)
+        .overflow_y_scroll()
         .flex()
         .flex_col()
+        .flex_none()
+        .min_h_0()
         .gap_2()
-        .when(width < 650., |d| d.w_full());
-    let mut detail = panel().flex_1().child(muted(
+        .when(width < 650., |d| d.w_full().h(relative(0.4)))
+        .when(width >= 650., |d| d.w(px(260.)).h_full());
+    let mut detail = panel().child(muted(
         "Select a worktree. Clean & merged excludes the primary and locked trees.",
     ));
     for (i, tree) in t
@@ -2071,12 +2170,14 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
         .filter(|(i, tree)| t.tree_visible(*i, tree))
     {
         list = list.child(
-            button(("tree", i), "", i == t.index, cx, move |r, _, _| {
-                let t = r.tool();
-                t.index = i;
-                t._scan = None;
-                t.message.clear();
+            button(("tree", i), "", i == t.index, cx, move |r, w, _| {
+                r.dashboard.as_ref().unwrap().focus.focus(w);
+                r.tool().select_tree(i);
             })
+            .when(i == t.index, |d| {
+                d.debug_selector(|| "selected-tree".into())
+            })
+            .flex_shrink_0()
             .flex_col()
             .items_start()
             .p_3()
@@ -2099,8 +2200,6 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
         }
         let path = tree.path.clone();
         detail = panel()
-            .when(width < 650., |d| d.w_full())
-            .when(width >= 650., |d| d.flex_1())
             .gap_3()
             .p_5()
             .child(
@@ -2204,34 +2303,60 @@ fn tree_view(t: &Tools, width: f32, cx: &Cx) -> Div {
             row()
                 .justify_between()
                 .mt_2()
-                .child(button(
-                    "reveal-tree",
-                    "Reveal folder",
-                    false,
-                    cx,
-                    move |_, _, cx| cx.reveal_path(&path),
-                ))
-                .when(agent_tasks::path(cx).is_some(), |d| d.child(button("github-preview", "GitHub", false, cx, |r,w,cx| r.github_key("g",w,cx)).child(crate::keycap::cap("G"))))
-                .child(primary(button(
-                    "compare",
-                    "Compare changes",
-                    true,
-                    cx,
-                    |r, w, cx| {
-                        r.dashboard.as_ref().unwrap().focus.focus(w);
-                        r.inspect_patch(git::ReviewScope::Branch, None, cx)
-                    },
-                ))),
+                .child(
+                    button(
+                        "reveal-tree",
+                        "Reveal folder",
+                        false,
+                        cx,
+                        move |_, _, cx| cx.reveal_path(&path),
+                    )
+                    .debug_selector(|| "tree-reveal".into()),
+                )
+                .when(agent_tasks::path(cx).is_some(), |d| {
+                    d.child(
+                        button("github-preview", "GitHub", false, cx, |r, w, cx| {
+                            r.github_key("g", w, cx)
+                        })
+                        .child(crate::keycap::cap("G")),
+                    )
+                })
+                .child(
+                    primary(button(
+                        "compare",
+                        "Compare changes",
+                        true,
+                        cx,
+                        |r, w, cx| {
+                            r.dashboard.as_ref().unwrap().focus.focus(w);
+                            r.inspect_patch(git::ReviewScope::Branch, None, cx)
+                        },
+                    ))
+                    .py_1()
+                    .child(crate::keycap::cap("↵"))
+                    .debug_selector(|| "tree-compare".into()),
+                ),
         );
     }
     view.child(
         div()
             .flex()
-            .items_start()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .gap_3()
             .when(width < 650., |d| d.flex_col())
-            .child(list.when(width >= 650., |d| d.w(px(260.))))
-            .child(detail),
+            .child(list)
+            .child(
+                div()
+                    .id("worktree-detail")
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&t.detail_scroll)
+                    .child(detail.w_full()),
+            ),
     )
 }
 
@@ -2469,6 +2594,86 @@ mod tests {
 mod review_tests {
     use crate::window_view::agent_ui_tests::{pane, report, setup, workspace};
     use rmux_terminal::program_status::State;
+    #[gpui::test]
+    fn agent_worktree_independent_scrolling(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        setup(cx);
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.simulate_resize(size(px(1200.), px(620.)));
+        cx.simulate_keystrokes("ctrl-alt-a g");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            root.update(cx, |r, cx| {
+                r.dashboard.as_ref().unwrap().focus.focus(w);
+                let t = r.tool();
+                t.trees = (0..30)
+                    .map(|i| super::git::Tree {
+                        path: format!("/demo/tree-{i}").into(),
+                        branch: format!("branch-{i}"),
+                        clean: i % 2 == 0,
+                        merged: true,
+                        files: ["shared".to_owned()].into_iter().collect(),
+                        ..Default::default()
+                    })
+                    .collect();
+                t.filter_trees(false);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let reveal = cx.debug_bounds("tree-reveal").unwrap();
+        let compare = cx.debug_bounds("tree-compare").unwrap();
+        assert!((reveal.size.height - compare.size.height).abs() <= px(0.5));
+        let input = cx.debug_bounds("tree-path").unwrap();
+        for id in ["tree-browse", "tree-refresh", "tree-new"] {
+            let button = cx.debug_bounds(id).unwrap();
+            assert!(
+                (button.top() - input.top()).abs() <= px(0.5),
+                "{id} {button:?} {input:?}"
+            );
+            assert!((button.bottom() - input.bottom()).abs() <= px(0.5));
+        }
+        let check = |cx: &mut gpui::VisualTestContext, index| {
+            cx.run_until_parked();
+            let row = cx.debug_bounds("selected-tree").unwrap();
+            cx.update(|_, cx| {
+                let t = &root.read(cx).dashboard.as_ref().unwrap().tools;
+                assert_eq!(t.index, index);
+                let list = t.tree_scroll.bounds();
+                assert!(
+                    row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.),
+                    "{row:?} {list:?}"
+                );
+                assert_eq!(t.detail_scroll.offset().y, px(0.));
+                t.tree_scroll.offset()
+            })
+        };
+        cx.simulate_keystrokes("down ".repeat(16).trim());
+        let position = check(cx, 16);
+        assert!(position.y < px(0.));
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let t = &root.read(cx).dashboard.as_ref().unwrap().tools;
+            assert_eq!(t.tree_scroll.offset(), position);
+            assert!(t.detail_scroll.offset().y < px(0.));
+        });
+        cx.simulate_keystrokes("down");
+        check(cx, 17);
+        cx.simulate_keystrokes("up ".repeat(18).trim());
+        check(cx, 29);
+        cx.simulate_keystrokes("down");
+        check(cx, 0);
+        cx.simulate_resize(size(px(730.), px(660.)));
+        cx.update(|_, cx| {
+            root.update(cx, |r, cx| {
+                r.tool().filter_trees(true);
+                cx.notify();
+            })
+        });
+        cx.simulate_keystrokes("down ".repeat(12).trim());
+        check(cx, 26);
+    }
     #[gpui::test]
     fn agent_tools_review_queue(cx: &mut gpui::TestAppContext) {
         setup(cx);

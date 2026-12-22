@@ -242,6 +242,13 @@ pub(super) fn inspect(dir: &Path) -> Result<Vec<Tree>> {
     let output = git(dir, &["worktree", "list", "--porcelain", "-z"])?;
     let mut trees = Vec::new();
     for item in output.split("\0\0").filter(|s| !s.is_empty()) {
+        // Git retains registrations for missing checkouts. Leave cleanup to Git.
+        if item
+            .split_terminator('\0')
+            .any(|f| f == "prunable" || f.starts_with("prunable "))
+        {
+            continue;
+        }
         let mut t = Tree::default();
         for field in item.split_terminator('\0') {
             if let Some(p) = field.strip_prefix("worktree ") {
@@ -250,12 +257,17 @@ pub(super) fn inspect(dir: &Path) -> Result<Vec<Tree>> {
             if let Some(b) = field.strip_prefix("branch refs/heads/") {
                 t.branch = b.to_string();
             }
-            if field.starts_with("locked") || field.starts_with("prunable") {
+            if field.starts_with("locked") {
                 t.locked = true;
             }
         }
         if t.branch.is_empty() {
-            t.branch = "Detached".into();
+            let head = item
+                .split_terminator('\0')
+                .find_map(|f| f.strip_prefix("HEAD "));
+            t.branch = head
+                .and_then(|h| h.get(..8))
+                .map_or_else(|| "Detached".into(), |id| format!("Detached · {id}"));
             t.locked = true;
         }
         trees.push(t);
@@ -477,6 +489,22 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_git_skip_prunable_keep_live_detached() -> Result<()> {
+        let (_dir, repo) = fixture()?;
+        git(
+            &repo,
+            &["worktree", "add", "--detach", "../scratch", "HEAD"],
+        )?;
+        let trees = inspect(&repo)?;
+        assert_eq!(trees.len(), 2);
+        assert!(trees[1].branch.starts_with("Detached · "));
+        assert!(trees[1].locked && trees[1].changes.is_some());
+        std::fs::remove_dir_all(repo.parent().unwrap().join("scratch"))?;
+        assert_eq!(inspect(&repo)?.len(), 1);
+        assert!(git(&repo, &["worktree", "list", "--porcelain"])?.contains("prunable"));
+        Ok(())
+    }
     #[test]
     fn agent_git_isolation_overlaps_and_patch() -> Result<()> {
         let (_dir, repo) = super::fixture()?;
