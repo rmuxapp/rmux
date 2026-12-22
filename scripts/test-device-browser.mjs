@@ -171,6 +171,63 @@ try {
     await until(online);
     assert.equal(await evaluate("el('host').textContent"), hosts[1]);
     assert.equal(await evaluate("document.querySelector('article strong').textContent"), "Claude");
+    // Use the second host for an actual single-use task offer. A delayed
+    // pre-confirmation status must not reactivate an already used control.
+    writeFileSync(join(dir, "offer"), "");
+    await until("!el('offerAction').hidden");
+    assert.equal(await evaluate("el('offerLabel').textContent"), "Claude · Task #1 · Checkout review");
+    assert(await evaluate("!document.body.innerText.includes('private prompt')"));
+    await evaluate("el('offerAction').click(); el('offerAction').click()");
+    assert(await evaluate("!el('offerConfirm').hidden && document.activeElement === el('offerBack')"));
+    assert.equal(await evaluate("el('offerHost').textContent"), "Host " + hosts[1]);
+    await capture("mobile-offer-light");
+    assert(await evaluate(`window.dispatchEvent(new Event("offline"));
+        el("offer").hidden && !el("offerHost").textContent && !el("offerLabel").textContent`));
+    await evaluate('window.dispatchEvent(new Event("online"))');
+    await until("!el('offerAction').hidden");
+    assert(await evaluate("el('offerConfirm').hidden && !el('offerAction').hidden"));
+    await evaluate("el('offerConfirm').click()");
+    assert(await evaluate("!el('offerAction').hidden && el('offerWithdraw').hidden"));
+    // Spend the remaining offer lifetime in transit. Even a direct click
+    // must not send an expired ticket while the timer is pending.
+    assert(await evaluate(`clearTimeout(timer);
+        showOffer(offer, performance.now() - offer.seconds * 1000);
+        el("offerAction").click();
+        el("offerAction").hidden && !el("offerLabel").textContent`));
+    await evaluate("resume()");
+    await until("!el('offerAction').hidden");
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 740, deviceScaleFactor: 2, mobile: true });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    await evaluate(`clearTimeout(timer);
+        const originalFetch = window.fetch.bind(window);
+        const calls = [];
+        window.fetch = async (path, options) => {
+            if (path === "/request" || path === "/withdraw") calls.push(path);
+            const response = await originalFetch(path, options);
+            if (path === "/status" && !window.releaseStatus) {
+                await new Promise(resolve => window.releaseStatus = resolve);
+            }
+            return response;
+        };
+        el("offerAction").click();
+        poll(session)`);
+    await until("!!window.releaseStatus");
+    await capture("mobile-offer-dark");
+    await evaluate("el('offerConfirm').click(); el('offerConfirm').click()");
+    await until("el('offerState').textContent.includes('Checking request')");
+    await evaluate("window.releaseStatus()");
+    await sleep(100);
+    assert(await evaluate("el('offerConfirm').hidden && el('offerAction').hidden && el('offerWithdraw').hidden"));
+    await until("el('connection').textContent === 'Connected' && !el('offerWithdraw').hidden");
+    assert.deepEqual(await evaluate("calls"), ["/request"]);
+    await capture("mobile-offer-pending");
+    await evaluate("el('offerConfirm').click(); el('offerWithdraw').click(); el('offerWithdraw').click()");
+    await until("el('offerState').textContent.includes('cancelled')");
+    assert.deepEqual(await evaluate("calls"), ["/request", "/withdraw"]);
+    await evaluate("resume()");
+    await until("el('offerState').textContent.includes('cancelled')");
+    assert(await evaluate("el('offerAction').hidden && el('offerWithdraw').hidden"));
+    await capture("mobile-offer-cancelled");
     await evaluate("el('leave').click()");
     await until("el('identity').hidden && " + empty);
     await sleep(300);

@@ -692,6 +692,32 @@ mod tests {
                         host.invite_reply(&code, target, stamp)?;
                     }
                 }
+                let offer = dir.path().join("offer");
+                if index == 1 && offer.exists() {
+                    use crate::agent_tasks::{Change, Spec, change};
+                    std::fs::remove_file(offer)?;
+                    let (code, _, _) = host
+                        .info()
+                        .devices
+                        .into_iter()
+                        .next()
+                        .context("No device")?;
+                    let path = dir.path().join("tasks.json");
+                    let board = change(
+                        &path,
+                        Change::Add(Spec {
+                            workspace: "Checkout review".into(),
+                            task: "private prompt".into(),
+                            directory: dir.path().into(),
+                            provider: 1,
+                            isolated: false,
+                            split: false,
+                            base: "HEAD".into(),
+                            branch: String::new(),
+                        }),
+                    )?;
+                    host.offer(&code, dispatch::Target::Task(path, board.items[0].clone()))?;
+                }
                 let renew = dir.path().join("renew");
                 if index == 0 && renew.exists() {
                     std::fs::remove_file(renew)?;

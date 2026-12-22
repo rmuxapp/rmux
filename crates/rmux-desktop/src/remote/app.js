@@ -160,66 +160,99 @@ function showScreenAfterHide() {
 }
 
 
-// Keep device actions attached to an exact, desktop-selected offer through
-// polling. A replacement always requires a fresh confirmation.
-let offer, confirming = false, submitting;
-function showOffer(next) {
+// A delayed status response must never restore a consumed confirmation.
+// The desktop is authoritative. After a mutation, wait for a fresh poll.
+let offer, confirming = false, submitting, offerVersion = 0, offerTimer;
+function showOffer(next, requested = performance.now()) {
+    clearTimeout(offerTimer);
+    if (!next) {
+        submitting = undefined;
+        offerVersion++;
+    }
     if (next?.id !== offer?.id || next?.state !== "open") confirming = false;
+    if (next?.id) {
+        const previous = offer?.id === next.id ? offer.until : Infinity;
+        const until = Math.min(previous, requested + next.seconds * 1000);
+        next = { ...next, until };
+        const remaining = until - performance.now();
+        if (Number.isFinite(remaining) && remaining > 0) {
+            offerTimer = setTimeout(() => showOffer({state: "checking"}), remaining);
+        } else {
+            next = {state: "checking"};
+            confirming = false;
+        }
+    }
     offer = next;
+    renderOffer();
+}
+function renderOffer() {
+    const next = offer;
+    const seconds = next?.id ? Math.max(0, Math.ceil((next.until - performance.now()) / 1000)) : 0;
     el("offer").hidden = !next;
     el("offerLabel").textContent = next?.label || "";
-    el("offerTime").textContent = next?.id
-        ? Math.floor(next.seconds / 60) + ":" + String(next.seconds % 60).padStart(2, "0") + " left"
+    el("offerLabel").hidden = !next?.label;
+    el("offerTime").textContent = seconds
+        ? Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + " left"
         : "";
-    if (!next) {
-        el("offerState").textContent = "";
-        el("offerTitle").textContent = "";
-        return;
-    }
-    const open = next.state === "open", pending = next.state === "pending";
-    el("offerTitle").textContent = next.action ? next.action + " request" : "Device request";
+    const open = next?.state === "open", pending = next?.state === "pending";
+    el("offerAction").hidden = !open || confirming || !!submitting;
+    el("offerWithdraw").hidden = !pending || !!submitting;
+    el("offerConfirm").hidden = !open || !confirming || !!submitting;
+    el("offerBack").hidden = !confirming || !!submitting;
+    el("offerHost").hidden = !confirming;
+    el("offerHost").textContent = confirming ? "Host " + session.host : "";
+    el("offerTitle").textContent = !next ? "" : next.action ? next.action + " request" : "Device request";
     const messages = {
-        open: confirming ? "Confirm the target above and host " + session.host + ". The desktop must approve before starting."
+        open: confirming ? "Check the host and target. Someone at the desktop must approve this request."
             : "Open a background workspace on the paired desktop with approval.",
         pending: "Waiting for desktop approval. You can withdraw before approval.",
         starting: "Approved. Preparing a workspace…",
         started: "Workspace opened on the desktop.",
         cancelled: "Request cancelled. Nothing started.",
         expired: "Offer expired. Ask for a new offer on the desktop.",
+        checking: "Checking request status with the desktop…",
+        uncertain: "Unable to confirm. Checking the desktop before you try again.",
         failed: "Unable to confirm startup. Check the desktop before retrying."
     };
-    const msg = messages[next.state] || "";
+    const msg = submitting ? "Contacting the desktop…" : messages[next?.state] || "";
     if (el("offerState").textContent !== msg) el("offerState").textContent = msg;
-    el("offerAction").hidden = !open && !pending;
-    el("offerAction").disabled = !!submitting;
-    el("offerAction").classList.toggle("request", open);
-    el("offerAction").textContent = pending ? "Withdraw request" : confirming ? "Confirm request" : "Review request";
-    el("offerBack").hidden = !confirming || !!submitting;
 }
-el("offerBack").onclick = () => { confirming = false; showOffer(offer); };
-el("offerAction").onclick = async () => {
-    if (!offer?.id || !session || document.hidden || submitting) return;
-    if (offer.state === "open" && !confirming) {
-        confirming = true;
-        showOffer(offer);
-        return;
-    }
-    const peer = session, id = offer.id, state = offer.state;
-    submitting = id;
-    el("offerAction").disabled = true;
-    el("offerBack").hidden = true;
-    try {
-        const response = await request(state === "pending" ? "/withdraw" : "/request", peer.key, null, null, id);
-        if (!response.ok) throw Error();
-    } catch {
-        if (session === peer && offer?.id === id && state === offer.state) {
-            confirming = false;
-            el("offerState").textContent = "Check the request status before trying again.";
-        }
-    } finally {
-        submitting = undefined;
-    }
+el("offerAction").onclick = () => {
+    if (!offer?.id || offer.state !== "open" || !session || document.hidden || submitting || confirming) return;
+    if (performance.now() >= offer.until) return showOffer({state: "checking"});
+    confirming = true;
+    renderOffer();
+    el("offerBack").focus({preventScroll: true});
 };
+el("offerBack").onclick = () => {
+    confirming = false;
+    renderOffer();
+    el("offerAction").focus({preventScroll: true});
+};
+async function sendOffer(withdraw) {
+    if (!offer?.id || !session || document.hidden || submitting ||
+        offer.state !== (withdraw ? "pending" : "open")) return;
+    if (performance.now() >= offer.until) return showOffer({state: "checking"});
+    if (!withdraw && !confirming) return;
+    const peer = session, id = offer.id;
+    const version = ++offerVersion;
+    submitting = version;
+    confirming = false;
+    renderOffer();
+    let state = "uncertain";
+    try {
+        const response = await request(withdraw ? "/withdraw" : "/request", peer.key, null, null, id);
+        if (response.ok) state = withdraw ? "cancelled" : "checking";
+    } catch {
+        // A missing response cannot tell us whether the host received the request.
+    }
+    if (session !== peer || submitting !== version) return;
+    submitting = undefined;
+    offerVersion++;
+    showOffer({state});
+}
+el("offerConfirm").onclick = () => sendOffer(false);
+el("offerWithdraw").onclick = () => sendOffer(true);
 
 function connection(label, state = "waiting") {
     const badge = el("connection");
@@ -278,6 +311,7 @@ async function poll(peer) {
     if (peer !== session || document.hidden) return;
     try {
         const requested = performance.now();
+        const version = offerVersion;
         const result = await request("/status", peer.key);
         if (peer !== session || document.hidden) return;
         if (result.status === 401) return reset("Access ended. Pair again on your computer.");
@@ -292,7 +326,7 @@ async function poll(peer) {
             if (peer !== session || document.hidden) return;
             if (peer.host !== data.host) return reset("Host changed. Pair again.");
             render(data.reports);
-            showOffer(data.dispatch);
+            if (!submitting && version === offerVersion) showOffer(data.dispatch, requested);
             showAlerts(data.alerts);
             showScreen(data.view, requested + (data.view?.seconds ?? 0) * 1000);
             if (reading) readScreen();

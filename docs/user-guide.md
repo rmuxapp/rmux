@@ -435,7 +435,10 @@ mode ends sharing. Already received data cannot be recalled.
    shares the provider, folder name and first eight session ID characters.
    The prompt, full path and remaining history stay on the desktop.
 3. On the phone, tap **Review request**, check the host and target,
-   then tap **Confirm request**. You can withdraw until desktop approval.
+   then tap **Confirm request** below **Back**. If the connection drops
+   during review, check the target again after reconnecting. Once the desktop
+   reports a pending request, **Withdraw request** is available until approval.
+   Leaving the page does not withdraw an already submitted request.
 4. In **Devices**, select that device and press **L** to review. Check
    the folder and prompt or provider session, then choose **Launch** or
    **Resume**. A new workspace opens in the background. Resume reopens

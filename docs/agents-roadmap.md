@@ -891,3 +891,21 @@ revision ended automatic progression without creating the second worktree.
 Offscreen GPUI captures at 1280 × 880 dark and 760 × 820 light used a
 temporary Git repository, simulated time and a local test provider.
 Physical sleep and live provider behavior remain unverified.
+
+### Phase 4 follow-up — mobile request confirmation across reconnects
+
+Review, confirmation and withdrawal use separate controls. Review shows
+the target and host together and moves keyboard focus to Back. Reconnecting
+drops confirmation. The client counts status transit time against the
+offer lifetime and ignores pre-submission status responses after a request.
+Only a fresh pending status enables withdrawal. The desktop still checks
+the exact ticket, device and deadline and requires its own approval.
+
+17 focused remote checks passed. The two-host browser check also passed
+after separating Review and Confirm, as did the desktop development build.
+Headless Chrome at 320 × 740 light and 390 × 740 dark verified a saved
+task offer, simulated offline and online events, an expired local deadline,
+a delayed status response, repeated clicks and withdrawal. The browser
+observed one request and one withdrawal. Both listeners ran on loopback on
+one Mac. No provider was launched. Physical phone behavior and remote
+provider startup remain unverified by this check.
