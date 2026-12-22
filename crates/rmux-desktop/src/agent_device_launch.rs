@@ -173,6 +173,7 @@ mod tests {
             tasks::path(cx).unwrap()
         });
         let spec = Spec {
+            review_source: None,
             workspace: "Checkout".into(),
             directory: dir.path().into(),
             provider: 0,

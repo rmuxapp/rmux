@@ -291,6 +291,20 @@ pub(super) fn task_checkout(dir: &Path) -> Result<Checkout> {
     })
 }
 
+/// Handoffs follow live edits and new commits, but stay on the reviewed branch.
+pub(super) fn verify_handoff(spec: &crate::agent_tasks::Spec) -> Result<()> {
+    let Some(source) = &spec.review_source else {
+        return Ok(());
+    };
+    let current = task_checkout(&spec.directory)
+        .context("Review checkout unavailable. Reopen Worktrees.")?;
+    ensure!(
+        &current == source && !current.git_dir.join("locked").try_exists()?,
+        "Review checkout changed or locked. Restore the original branch and checkout or create a new handoff."
+    );
+    Ok(())
+}
+
 pub(super) fn stats(path: &Path) -> Result<Changes> {
     Ok(changes(path, "HEAD")?.1)
 }

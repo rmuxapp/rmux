@@ -905,6 +905,7 @@ mod tests {
         let board = tasks::change(
             path,
             tasks::Change::Add(tasks::Spec {
+                review_source: None,
                 directory: path.parent().unwrap().into(),
                 workspace: "Private schedule".into(),
                 provider: 0,
@@ -1098,6 +1099,7 @@ mod tests {
         std::fs::write(nested.join("secrets.txt"), "NEVER SEND")?;
         let board = tmp.path().join("tasks.json");
         let spec = tasks::Spec {
+            review_source: None,
             directory: repo.clone(),
             workspace: "private workspace".into(),
             task: "NEVER SEND".into(),

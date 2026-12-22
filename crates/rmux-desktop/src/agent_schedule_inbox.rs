@@ -354,6 +354,7 @@ mod tests {
             tasks::change(
                 &path,
                 Change::Add(Spec {
+                    review_source: None,
                     workspace: name.into(),
                     task: "private prompt".into(),
                     provider: 0,

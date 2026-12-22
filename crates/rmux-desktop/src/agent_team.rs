@@ -25,6 +25,7 @@ fn preview(items: Vec<Item>) -> Result<Vec<Member>> {
     let mut members = vec![];
     for item in items {
         let spec = &item.spec;
+        git::verify_handoff(spec)?;
         // Older queued retries can still point at their retained checkout.
         let retained = item
             .checkout
@@ -69,6 +70,7 @@ fn claim(
     let mut plans = vec![];
     for Member { original, tree } in members {
         let mut spec = original.spec.clone();
+        git::verify_handoff(&spec)?;
         ensure!(
             spec.directory.canonicalize()? == tree.source,
             "Task folder changed. Review the team again."
@@ -94,6 +96,7 @@ impl Assignment {
         let run = &mut self.run;
         let result = (|| -> Result<()> {
             tree.check()?;
+            git::verify_handoff(&run.item.spec)?;
             ensure!(
                 tasks::load(&run.path)?.get(run.item.id) == Some(&run.item),
                 "Task was changed or cancelled."
@@ -142,6 +145,7 @@ impl Assignment {
             let path = tree.path.clone();
             #[cfg(unix)]
             tree.verify_checkout()?;
+            git::verify_handoff(&spec)?;
             ensure!(
                 Some(git::task_checkout(&path)?) == run.item.checkout,
                 "Worktree changed during checkout."
@@ -604,6 +608,7 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
     fn spec(repo: &Path, provider: usize) -> Spec {
         Spec {
+            review_source: None,
             workspace: format!("Worker {provider}"),
             directory: repo.into(),
             task: format!("Inspect file {provider} · $(false)"),

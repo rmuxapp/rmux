@@ -199,6 +199,7 @@ mod tests {
     use std::path::Path;
     fn spec(dir: &Path, prompt: &str) -> Spec {
         Spec {
+            review_source: None,
             workspace: "Checkout".into(),
             provider: 0,
             directory: dir.into(),

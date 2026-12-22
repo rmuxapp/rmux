@@ -489,8 +489,27 @@ Virtual keyboard tests covered cancel, stale approval, refresh and retry.
 Offscreen GPUI rendered a temporary linked worktree at 1280 × 880 dark and
 720 × 740 light, including a lock acquired while confirmation was open.
 These checks cannot exclude a filesystem change after final validation.
-A saved handoff uses the live directory at launch. Terminal test summaries
-still lack revision provenance.
+Terminal test summaries still lack revision provenance.
+
+### Review handoffs at launch
+
+New handoffs retain the original checkout identity in the task settings.
+The task board shows the reviewed branch. The launch form keeps the
+source read-only and explains how isolation affects live edits. Retries
+and workflow copies retain the source independently of the worktree
+created for a particular attempt. Manual and device-requested launches,
+teams and scheduled starts check the source before claiming work and
+again during setup. Existing tasks without a saved identity keep their
+original behavior. A handoff follows live edits and commits on the same
+branch. It does not preserve a snapshot of the patch.
+
+On macOS, 23 focused tests passed across review, tasks, teams, workflows,
+schedules and device requests. The handoff fixture checked persistence,
+attempted removal of the source identity, an identical replacement clone,
+a branch switch, a lock, subsequent edits and keyboard traversal. The
+replacement test uses Unix filesystem identity. Offscreen GPUI renders
+covered 1280 × 880 dark and 760 × 820 light. The tests used temporary
+repositories and did not send a handoff to a live provider.
 
 ### Review test evidence
 

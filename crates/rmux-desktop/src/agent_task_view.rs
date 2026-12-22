@@ -196,8 +196,12 @@ impl Tasks {
     }
 }
 impl Tools {
+    pub(super) fn review_source(&self) -> Option<&tasks::Checkout> {
+        self.tasks.launch.as_ref()?.spec.review_source.as_ref()
+    }
     pub(super) fn spec(&self, cx: &App) -> Spec {
         Spec {
+            review_source: self.review_source().cloned(),
             workspace: self.value(4, cx),
             directory: self.repo(cx),
             provider: self.provider,
@@ -813,6 +817,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         .when(!s.board.host_allows(item) && matches!(item.phase,Queued|Failed|Cancelled), |d| d.child(
             muted("Launch requires the original host assignment. Released steps cannot be reassigned.").text_color(color::warning())
         ))
+        .when_some(spec.review_source.as_ref(), |d, source| {
+            d.child(muted(format!("Review handoff · {}", source.branch)).text_color(color::accent()))
+        })
         .child(muted(spec.directory.display().to_string()))
         .when(spec.isolated, |d| {
             let label = if item.phase == Queued && item.attempts > 0 { "Next worktree" } else { "Worktree" };
@@ -1132,6 +1139,7 @@ mod dependency_tests {
             tasks::change(
                 &file,
                 Change::Add(Spec {
+                    review_source: None,
                     workspace: name.into(),
                     task: name.into(),
                     directory: dir.path().into(),

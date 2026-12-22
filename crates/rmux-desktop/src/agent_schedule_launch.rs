@@ -168,6 +168,7 @@ impl Review {
             .position(|s| s.requires.is_empty())
             .context("No ready step.")?;
         let spec = &schedule.flow.steps[step].spec;
+        git::verify_handoff(spec)?;
         let branch = format!("rmux/scheduled-{:08x}-{at}", schedule.id as u32);
         let tree = git::plan(
             &spec.directory,
@@ -241,6 +242,7 @@ impl Review {
         &self.schedule.flow.steps[self.step].spec
     }
     fn verify(&self, resolve: Resolve) -> Result<()> {
+        git::verify_handoff(self.spec())?;
         self.tree.check()?;
         ensure!(
             self.spec().directory.canonicalize()? == self.tree.source
@@ -1117,6 +1119,7 @@ impl Review {
             ensure!(allowed(), "Approval expired.");
             self.tree.create()?;
             self.tree.verify_checkout()?;
+            git::verify_handoff(self.spec())?;
             run.bind_checkout(git::task_checkout(&self.tree.path)?)?;
             ensure!(
                 resolve(self.spec(), &self.tree)? == self.runtime,
@@ -1252,6 +1255,7 @@ exec /bin/cat
         let b = tasks::change(
             &path,
             Change::Add(Spec {
+                review_source: None,
                 workspace: "Review".into(),
                 provider: 0,
                 directory: repo,

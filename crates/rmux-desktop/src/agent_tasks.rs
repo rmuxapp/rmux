@@ -39,6 +39,9 @@ pub fn path(cx: &gpui::App) -> Option<PathBuf> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
+    /// Original review source, independent of any isolated launch destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_source: Option<Checkout>,
     pub workspace: String,
     pub directory: PathBuf,
     pub provider: usize,
@@ -51,6 +54,12 @@ pub struct Spec {
 
 impl Spec {
     pub fn check(&self) -> Result<()> {
+        if let Some(source) = &self.review_source {
+            ensure!(
+                source.root == self.directory && source.git_dir.is_absolute(),
+                "Use the reviewed checkout or create a new task."
+            );
+        }
         ensure!(self.provider <= 1, "Unsupported agent");
         ensure!(
             self.directory.is_absolute()
@@ -449,6 +458,10 @@ fn mutate(
             let mut remove = false;
             match change {
                 Change::Start(_, spec) if board.ready(&next) => {
+                    ensure!(
+                        next.spec.review_source == spec.review_source,
+                        "Review source changed. Reopen Tasks."
+                    );
                     let lease = run_lock(path, next.id)?;
                     next.phase = Running;
                     next.attempts = next
@@ -788,6 +801,7 @@ mod tests {
     use super::*;
     fn spec(folder: &Path) -> Spec {
         Spec {
+            review_source: None,
             workspace: "Checkout".into(),
             directory: folder.into(),
             provider: 0,

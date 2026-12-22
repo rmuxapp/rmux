@@ -724,6 +724,7 @@ mod tests {
             change(
                 path,
                 Change::Add(Spec {
+                    review_source: None,
                     workspace: format!("Review {i}"),
                     directory: path.parent().unwrap().to_path_buf(),
                     provider: i,

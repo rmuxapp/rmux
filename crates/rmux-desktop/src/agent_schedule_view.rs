@@ -907,6 +907,7 @@ mod tests {
         tasks::change(
             &path,
             Change::Add(Spec {
+                review_source: None,
                 workspace: "Morning checks".into(),
                 directory: dir.path().to_path_buf(),
                 provider: 0,

@@ -706,6 +706,7 @@ mod tests {
                     let board = change(
                         &path,
                         Change::Add(Spec {
+                            review_source: None,
                             workspace: "Checkout review".into(),
                             task: "private prompt".into(),
                             directory: dir.path().into(),

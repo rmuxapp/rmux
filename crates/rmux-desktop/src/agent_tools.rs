@@ -855,6 +855,8 @@ impl Root {
             let ids: Vec<usize> = match t.page {
                 Page::Trees | Page::History | Page::Tasks => vec![0],
                 Page::Create => vec![0, 1, 2],
+                _ if t.review_source().is_some() && t.isolated => vec![3, 1, 2, 4],
+                _ if t.review_source().is_some() => vec![3, 4],
                 _ if t.isolated => vec![0, 3, 1, 2, 4, 5],
                 _ => vec![0, 3, 4, 5],
             };
@@ -1377,7 +1379,10 @@ impl Root {
                 command(provider, &prompt)?
             };
             let mut run = queued
-                .map(|(file, item, spec)| agent_tasks::Run::start(&file, item, spec))
+                .map(|(file, item, spec)| {
+                    git::verify_handoff(&spec)?;
+                    agent_tasks::Run::start(&file, item, spec)
+                })
                 .transpose()?;
             let attempt = (|| -> Result<_> {
                 let tree = isolate.then(|| git::plan(&dir, &base, &branch)).transpose()?;
@@ -1388,7 +1393,7 @@ impl Root {
                 if let Some(run) = &mut run {
                     match git::task_checkout(&path) {
                         Ok(checkout) => run.bind_checkout(checkout)?,
-                        Err(e) if isolate => return Err(e),
+                        Err(e) if isolate || run.item.spec.review_source.is_some() => return Err(e),
                         Err(_) => {} // Plain folders can still host a terminal.
                     }
                 }
@@ -1403,6 +1408,7 @@ impl Root {
                         plan.verify_checkout()?;
                     }
                     if let Some(run) = &run {
+                        git::verify_handoff(&run.item.spec)?;
                         let board = agent_tasks::load(&run.path)?;
                         ensure!(board.get(run.item.id) == Some(&run.item) && board.host_allows(&run.item),
                             "Task changed or was cancelled before launch.");
@@ -1937,7 +1943,7 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                 r.back_to_cards(w, cx)
             })),
     );
-    if agent {
+    if agent && t.review_source().is_none() {
         let mut presets = row();
         for (i, p) in t.presets.iter().enumerate() {
             let p = p.clone();
@@ -1971,7 +1977,9 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
     let mut source = row().items_end();
     if agent {
         source = source.child(
-            div().flex().flex_col().gap_1().child(muted("Agent")).child(
+            div().flex().flex_col().gap_1()
+                .when(t.review_source().is_some(), |d| d.flex_row().items_center().gap_3())
+                .child(muted("Agent")).child(
                 row()
                     .gap_1()
                     .child(
@@ -1995,11 +2003,26 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
             ),
         );
     }
-    form = form.child(
-        source
-            .child(field(t, 0, "Repository"))
-            .child(button("choose-folder", "Browse…", false, cx, Root::choose_repo).h(px(34.))),
-    );
+    if let Some(review) = t.review_source() {
+        form = form.gap_2()
+            .child(
+                div().flex().flex_col().gap_1().rounded_md().bg(color::background()).p_3()
+                    .child(muted(format!("Review handoff · {}", review.branch)).text_color(color::accent()))
+                    .child(div().text_sm().child(review.root.display().to_string()))
+                    .child(if t.isolated {
+                        muted("An isolated worktree excludes uncommitted changes.").text_color(color::warning())
+                    } else {
+                        muted("Launch checks this branch and checkout. The agent sees live edits.")
+                    }),
+            )
+            .child(source);
+    } else {
+        form = form.child(
+            source
+                .child(field(t, 0, "Repository"))
+                .child(button("choose-folder", "Browse…", false, cx, Root::choose_repo).h(px(34.))),
+        );
+    }
     if agent {
         form = form.child(field(t, 3, "Task")).child(
             row()
@@ -2067,13 +2090,12 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                 row()
                     .items_end()
                     .child(field(t, 4, "Workspace"))
-                    .child(field(t, 5, "Preset name"))
-                    .child(
-                        button("save-preset", "Save preset", false, cx, |r, _, cx| {
-                            r.save_preset(cx)
-                        })
-                        .h(px(34.)),
-                    ),
+                    .when(t.review_source().is_none(), |d| {
+                        d.child(field(t, 5, "Preset name"))
+                            .child(button("save-preset", "Save preset", false, cx, |r, _, cx| {
+                                r.save_preset(cx)
+                            }).h(px(34.)))
+                    }),
             )
             .child(
                 div()
@@ -2081,11 +2103,15 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                     .bg(color::background())
                     .p_3()
                     .child(
-                        muted(if t.tasks.drafting {"Save stores the full task locally for later review. Nothing runs yet."} else if t.tasks.launch.is_some() {"Launching updates the saved task with these settings and sends the prompt as a command argument."}else{"Launch sends the prompt as a command argument. Save task stores it locally."})
+                        muted(if t.tasks.drafting {"Save stores the full task locally for later review. Nothing runs yet."} else if t.tasks.launch.is_some() {"Launch saves these settings and passes the prompt as a command argument."}else{"Launch sends the prompt as a command argument. Save task stores it locally."})
                             .text_size(px(13.)),
                     )
                     .child(
-                        muted("Review permissions in the terminal. Codex status requires hooks.")
+                        muted(if t.provider == 0 {
+                            "Review permissions in the terminal. Codex status requires hooks."
+                        } else {
+                            "Review permissions in the terminal."
+                        })
                             .text_size(px(13.)),
                     ),
             );

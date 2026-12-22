@@ -181,6 +181,7 @@ mod tests {
         let (dir, root) = git::fixture()?;
         let file = dir.path().join("board");
         let spec = Spec {
+            review_source: None,
             workspace: "Check".into(),
             directory: root.clone(),
             provider: 0,

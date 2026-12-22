@@ -490,6 +490,7 @@ mod tests {
         });
         for name in ["Check", "Build"] {
             let spec = Spec {
+                review_source: None,
                 workspace: name.into(),
                 provider: 1,
                 directory: dir.path().into(),

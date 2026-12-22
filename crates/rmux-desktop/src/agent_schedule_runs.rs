@@ -305,6 +305,7 @@ mod tests {
             tasks::change(
                 &path,
                 Change::Add(Spec {
+                    review_source: None,
                     workspace: name.into(),
                     directory: repo.clone(),
                     provider: 0,

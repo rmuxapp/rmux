@@ -739,16 +739,22 @@ the provider shortcuts. **Esc** discards the draft and returns to the
 same review. **Enter** asks for confirmation before saving to Tasks.
 
 The suggestion includes the scope, selected filename or file count and
-short commit ID. Check this text before saving. Only the edited prompt and
-task settings are saved locally in plain text. No patch or terminal transcript
+short commit ID. Check this text before saving. rmux saves the edited prompt,
+task settings and checkout identity locally in plain text. No patch or terminal transcript
 is attached. If the selected diff changes before saving, refresh the review
 and draft again. If the checkout changes or becomes locked, return to
 Worktrees and refresh. Handoff requires the local board, privacy mode
 off and an unlocked worktree on a branch.
 
 The original session stays open. Launch the task separately when ready.
-The next agent works in the live checkout and can see edits made since
-your review. Coordinate concurrent work before launching. A new isolated
+New handoffs keep the reviewed folder and branch fixed. If the branch
+changes, the checkout is replaced or the worktree is locked, restore the
+original checkout or review again and save a new handoff. On Unix, rmux
+also compares the Git directory’s device and inode to detect a replacement
+clone at the same path. Older tasks have no saved checkout identity.
+
+The next agent can see edits and commits made since your review.
+Coordinate concurrent work before launching. A new isolated
 worktree starts from committed files and excludes local uncommitted edits.
 
 ### Plan work on the task board

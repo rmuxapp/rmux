@@ -59,8 +59,9 @@ impl Tools {
         }
         let data = &self.patch.as_ref()?.data;
         Some(Spec {
+            review_source: Some(data.checkout.clone()),
             workspace: format!("Review {}", short_head(data)),
-            directory: self.trees.get(self.index)?.path.clone(),
+            directory: data.checkout.root.clone(),
             provider: draft.provider,
             task: draft.field.read(cx).value().to_owned(),
             isolated: false,
@@ -291,7 +292,7 @@ pub(super) fn view(review: &Review, draft: &Draft, tree: &git::Tree, w: &Window,
             .child(row().child(badge(tree.branch.clone(),color::accent()).mr_2()).child(muted(format!("{} · {}",scope(data),short_head(data)))))
             .child(div().text_sm().child(target))
             .child(muted(tree.path.display().to_string()).font_family(FONT_FAMILY))
-            .child(muted("The task uses this checkout at launch, including any uncommitted changes.")))
+            .child(muted("Launch checks this branch and checkout. The agent sees live edits, including uncommitted changes.")))
         .child(panel().p_4().gap_3()
             .child(row().child(title("Next agent").text_base().mr_2()).child(recipients))
             .child(row().justify_between().child(title("Task prompt").text_base()).child(crate::keycap::pair("Shift+Enter","New line")))
@@ -408,10 +409,40 @@ mod tests {
         assert_eq!(spec.provider, 1);
         assert_eq!(spec.directory, path);
         assert!(!spec.isolated);
+        assert_eq!(spec.review_source.as_ref().unwrap().branch, "main");
+        let mut unbound = spec.clone();
+        unbound.review_source = None;
+        assert!(agent_tasks::Run::start(&board, saved.items[0].clone(), unbound).is_err());
+        let moved = git::replace_fixture(dir.path(), &path).unwrap();
+        assert!(git::verify_handoff(spec).is_err());
+        std::fs::rename(&path, dir.path().join("second-clone")).unwrap();
+        std::fs::rename(moved, &path).unwrap();
+        git::git(&path, &["switch", "-c", "another"]).unwrap();
+        assert!(git::verify_handoff(spec).is_err());
+        git::git(&path, &["switch", "main"]).unwrap();
+        let lock = path.join(".git/locked");
+        std::fs::write(&lock, "maintenance").unwrap();
+        assert!(git::verify_handoff(spec).is_err());
+        std::fs::remove_file(lock).unwrap();
+        std::fs::write(&file, "new edits since review").unwrap();
+        git::verify_handoff(spec).unwrap();
+        assert_eq!(agent_tasks::load(&board).unwrap().items[0].attempts, 0);
         h.update(cx, |r, w, cx| {
             assert!(r.tool().page == Page::Tasks && !r.tool().handing_off());
             assert_eq!(r.workspace_state.entries.len(), 2);
             assert!(!original.read(cx).session.process_exited());
+            assert!(r.task_key("enter", w, cx));
+            assert_eq!(r.tool().spec(cx).review_source, spec.review_source);
+        })
+        .unwrap();
+        for idx in [4, 3] {
+            keys(cx, "tab");
+            h.update(cx, |r, w, cx| {
+                assert!(r.tool().fields[idx].read(cx).focus.is_focused(w));
+            })
+            .unwrap();
+        }
+        h.update(cx, |r, w, cx| {
             r.show_agent_tools("g", Some(path.clone()), w, cx);
         })
         .unwrap();
