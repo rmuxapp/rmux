@@ -35,7 +35,20 @@ impl Reader {
         self.post_scroll.set_offset(Default::default());
     }
     pub(super) fn guide(&self) -> &'static [(&'static str, &'static str)] {
-        if self.post.is_some() {
+        if let Some(post) = self.post {
+            if self
+                .room
+                .upgrade()
+                .and_then(|room| room.latest_reply(post))
+                .is_none()
+            {
+                return &[
+                    ("←→", "Post"),
+                    ("M", "Latest"),
+                    ("PgUp/PgDn", "Scroll"),
+                    ("Esc", "Channel"),
+                ];
+            }
             &[
                 ("←→", "Post"),
                 ("R", "Latest reply"),
@@ -106,9 +119,7 @@ impl Root {
         }
         if let Some(sequence) = reader.post {
             let next = match key {
-                "r" => direct_replies(&room.snapshot(), sequence)
-                    .next()
-                    .map(|m| m.sequence),
+                "r" => room.latest_reply(sequence),
                 "o" => room
                     .snapshot()
                     .messages
@@ -215,6 +226,7 @@ impl Root {
 fn wait_post(wait: &WaitStatus) -> Option<u64> {
     match *wait {
         WaitStatus::Matched { sequence, .. } => Some(sequence),
+        WaitStatus::Cycle { question, .. } => question,
         WaitStatus::Waiting { reply_to, .. }
         | WaitStatus::Timeout { reply_to, .. }
         | WaitStatus::Unavailable { reply_to, .. } => reply_to,
@@ -393,6 +405,7 @@ fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &
                     from: Some(sender), ..
                 } => format!("Task #{id} awaits Task #{sender}"),
                 WaitStatus::Waiting { .. } => format!("Task #{id} awaits a reply"),
+                WaitStatus::Cycle { .. } => format!("Circular wait avoided for Task #{id}"),
                 WaitStatus::Timeout { .. } => format!("Task #{id} timed out"),
                 WaitStatus::Unavailable {
                     from: Some(sender), ..
@@ -578,6 +591,21 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
                         None => reason,
                     }
                 }),
+                WaitStatus::Cycle {
+                    waiting_task,
+                    question,
+                } => (
+                    "Circular wait avoided",
+                    color::warning(),
+                    match question {
+                        Some(post) => format!(
+                            "Task #{waiting_task} was waiting for #{id} to answer Post {post}"
+                        ),
+                        None => {
+                            format!("Task #{waiting_task} was waiting for a post from Task #{id}")
+                        }
+                    },
+                ),
                 WaitStatus::Gap => (
                     "Missing context",
                     color::warning(),
@@ -715,6 +743,65 @@ mod ui_tests {
             prefs.agents_privacy = false;
             cx.set_global(prefs);
             assert!(crate::agent_channel::active(cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn agent_channel_inspect_circular_wait(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let path = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            crate::agent_tasks::path(cx).unwrap()
+        });
+        let members = crate::agent_channel::open(&path, &[12, 15]).unwrap();
+        let room = &members[0].room;
+        members[0].test_request(json!({"post":"Does the API return the original receipt?"}));
+        members[1]
+            .test_request(json!({"post":"Can you verify the retry keeps the same request ID?"}));
+        std::thread::scope(|scope| {
+            let earlier = scope.spawn(|| {
+                members[1]
+                    .test_request(json!({"wait":{"from":12,"after":2,"reply_to":2,"seconds":15}}))
+            });
+            let start = std::time::Instant::now();
+            while !room.snapshot().waits.contains_key(&15) {
+                assert!(start.elapsed().as_secs() < 2);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let result = members[0]
+                .test_request(json!({"wait":{"from":15,"after":2,"reply_to":1,"seconds":1}}));
+            assert_eq!(result["outcome"], "cycle");
+            let h = cx.add_window(workspace);
+            cx.update(|cx| crate::agent_channel::register(room, cx));
+            let keys = |cx: &mut gpui::TestAppContext, key: &str| {
+                cx.simulate_keystrokes(h.into(), key);
+                cx.run_until_parked();
+            };
+            cx.simulate_window_resize(h.into(), gpui::size(gpui::px(740.), gpui::px(850.)));
+            keys(cx, "ctrl-alt-a b");
+            keys(cx, "c");
+            let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+            assert!(visual.debug_bounds("channel-match-12-2").is_some());
+            keys(cx, "enter");
+            h.update(cx, |r, _, _| {
+                let channel = r.tool().tasks.channel.as_ref().unwrap();
+                assert_eq!(channel.post, Some(2));
+                assert!(!channel.guide().contains(&("R", "Latest reply")));
+            })
+            .unwrap();
+            members[0]
+                .test_request(json!({"reply":{"reply_to":2,"text":"Verified in the retry test."}}));
+            assert_eq!(earlier.join().unwrap()["matched_sequence"], 3);
+            h.update(cx, |r, _, _| {
+                let channel = r.tool().tasks.channel.as_ref().unwrap();
+                assert!(channel.guide().contains(&("R", "Latest reply")));
+            })
+            .unwrap();
         });
     }
 

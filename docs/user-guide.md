@@ -1403,6 +1403,14 @@ For a specific reply request, **Enter** or **View post** opens the
 original question while the member is waiting, after a timeout or if
 the requested teammate is unavailable. Teammates can see outstanding
 requests they can answer in the `reply_requests` list from `channel read`.
+
+**Circular wait avoided** means the newest request would have made
+teammates wait on each other. rmux returns control to the task that made
+that request. Earlier waits continue. Select the flagged task and press
+**Enter** to inspect the question a teammate wanted it to answer, if one
+is still available. Each wait in the chain must name a specific teammate
+for rmux to detect the cycle.
+
 The reader shows the exact post, which members matched it in their latest
 waits and the neighboring posts. **Direct replies** groups answers to that
 post, newest first. Press **R** while inspecting a post to open its newest

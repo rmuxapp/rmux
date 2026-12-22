@@ -1913,3 +1913,21 @@ Offscreen GPUI renders covered 1100 × 780 dark and 720 × 770 light, with
 a 320 × 740 light recovery form in Chrome. The SSH paths used two real
 loopback forwards. Tailscale Serve and browser HTTPS responses were
 simulated separately. Physical phone and live tailnet checks remain open.
+
+### Phase 2 · Circular waits in team channels
+
+A new directed wait that closes a chain of unresolved directed waits
+returns the task IDs in order and the caller's current reply requests.
+Earlier waits stay active. A retained answer takes precedence, and a
+wait without a named sender can still accept a post from another member.
+The channel links to the incoming question until it leaves the buffer.
+The reader shows **R** only while a direct reply is available.
+
+18 focused CLI, channel and team tests and the macOS development build
+passed. Two rmuxctl processes exercised the circular wait and subsequent
+reply over a local socket. A three-member socket test covered a longer
+cycle, invalid cursor, retained answer, open wait and subsequent replies.
+GPUI exercised Enter on the affected task and checked the reply shortcut
+before and after an answer. Offscreen renders covered 1120 × 800 dark
+and 740 × 850 light. These tests did not exercise live model decisions
+about whether to read or answer a request.

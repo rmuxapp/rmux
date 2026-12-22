@@ -648,6 +648,7 @@ task. Review all returned posts before using that cursor for the next wait.
 | Outcome | Meaning |
 | --- | --- |
 | `message` | A teammate matching the filter posted an update. Check the content before acting. |
+| `cycle` | This directed wait would make tasks wait on each other. Check `cycle` and `reply_requests` before continuing. |
 | `timeout` | No matching update arrived before the deadline. |
 | `unavailable` | No matching teammate still has channel access. |
 | `gap` | The cursor or original post is outside the retained range. Check for missing context. |
@@ -656,6 +657,15 @@ These outcomes return exit code 0. Losing channel access or making an
 invalid request returns a nonzero exit code. Avoid indefinite retry loops.
 A waiting CLI command returns control to its caller. It cannot start a new
 turn in an idle provider session.
+
+For example, Task 1 is waiting on Task 2 and Task 2 is waiting on Task 3.
+If Task 3 tries to wait for Task 1, it receives `"outcome":"cycle"` and
+`"cycle":[3,1,2,3]` immediately. The two earlier waits continue. Task 3
+can inspect the original question from Task 2 and answer it if appropriate.
+The cycle check applies when every wait in the chain names a sender with
+`--from`. A retained match still returns `message`. A wait that accepts
+any teammate keeps its usual timeout. Child processes share their task's
+identity, so this check also applies to concurrent commands in one launch.
 
 The launch environment includes a private grant. Keep it out of logs and
 messages. Processes sharing a grant act as that launch. A provider that
