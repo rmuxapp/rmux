@@ -72,7 +72,13 @@ impl State {
         });
         Ok(())
     }
-    pub(super) fn screen(&mut self, key: &str, id: &str, now: DeviceTime) -> Option<Reply> {
+    pub(super) fn screen(
+        &mut self,
+        key: &str,
+        id: &str,
+        question: Option<&str>,
+        now: DeviceTime,
+    ) -> Option<Reply> {
         self.prune(now);
         let view = self
             .devices
@@ -84,7 +90,15 @@ impl State {
             return None;
         }
         Some(match &view.text {
-            Some(text) => respond(200, "text/plain; charset=utf-8", text.clone()),
+            Some(text) => {
+                let mut response = respond(200, "text/plain; charset=utf-8", text.clone());
+                if let Some(ticket) = question.and_then(|q| view.exchange.frame_ticket(q)) {
+                    response
+                        .headers_mut()
+                        .insert("x-rmux-reply", ticket.parse().ok()?);
+                }
+                response
+            }
             None => respond(204, "text/plain", ""),
         })
     }
@@ -142,7 +156,13 @@ impl Host {
                 .find(|g| g.view.as_ref().is_some_and(|v| v.id == id))
             {
                 if let Some(text) = frame {
-                    g.view.as_mut().unwrap().text = text;
+                    let view = g.view.as_mut().unwrap();
+                    // A temporary pause or redraw must invalidate pending desktop
+                    // confirmations even if the original text later reappears.
+                    if text.is_none() || view.text.is_some() && view.text != text {
+                        view.exchange.invalidate();
+                    }
+                    view.text = text;
                 } else {
                     g.view = None;
                 }

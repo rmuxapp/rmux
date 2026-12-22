@@ -46,10 +46,11 @@
 <p id="screenHint"></p>
 <div id="reply" hidden>
 <div class="row"><strong>Reply request</strong><small id="replyTime"></small></div>
+<small id="replyTarget"></small>
 <p id="replyState" role="status"></p>
 <div id="compose">
 <div class="row"><label for="answer">Your reply</label><small id="replyBytes">0 / 512 bytes</small></div>
-<textarea id="answer" rows="1" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="replyBytes replyError"></textarea>
+<textarea id="answer" rows="1" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="replyTarget replyBytes replyError"></textarea>
 <p id="replyError" role="alert" hidden></p>
 <button id="sendDraft" type="button">Send for review</button>
 </div>

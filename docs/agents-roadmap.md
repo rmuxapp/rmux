@@ -1448,3 +1448,21 @@ requests and simulated foreign and unavailable system IDs. Offscreen
 1220 × 830 dark and 740 × 850 light renders showed the setup failure.
 This was one Mac with local locks and a stand-in provider. Shared storage
 across separate computers and live providers remain unverified.
+
+### Phase 4 follow-up — bind device replies to a fresh screen
+
+A reply invitation clears the prior viewport. Status identifies the
+question, while only a subsequent matching screen response carries the
+submission ticket. A desktop pause or changed viewport invalidates pending
+review even if the same text returns. The mobile editor repeats the host
+and numbered pane and clears its ticket when hidden. Desktop approval and
+terminal input checks still apply. Receiving a frame cannot prove someone
+read it.
+
+21 focused remote and device tests passed. The two-listener browser test
+passed after correcting an asynchronous assertion, followed by the desktop
+development build. Checks included status-only attempts, wrong devices,
+old questions, changed and restored screens, withdrawal, reconnect and
+exact bracketed paste without Enter in a test PTY. Headless Chrome used
+synthetic reports at 390 × 740 dark and 320 × 740 light on one Mac.
+Physical devices, live providers and a real tailnet remain unverified.

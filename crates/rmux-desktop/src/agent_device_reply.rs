@@ -6,6 +6,9 @@ use rmux_terminal::session::{QuestionStamp, valid_answer};
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Ticket {
     pub target: Target,
+    // Status exposes only the correlation ID. The submission ticket travels
+    // exclusively with this question's live viewport.
+    public_id: String,
     pub id: String,
     pub stamp: QuestionStamp,
     pub draft: Option<String>,
@@ -25,6 +28,16 @@ impl Exchange {
             _ => None,
         }
     }
+    pub(super) fn frame_ticket(&self, public_id: &str) -> Option<&str> {
+        self.active()
+            .filter(|t| t.public_id == public_id)
+            .map(|t| t.id.as_str())
+    }
+    pub(super) fn invalidate(&mut self) {
+        if self.active().is_some() {
+            *self = Self::Finished("changed");
+        }
+    }
     pub(super) fn expire(&mut self, now: DeviceTime) {
         if self.active().is_some_and(|t| now >= t.until) {
             *self = Self::Finished("expired");
@@ -37,7 +50,7 @@ impl Exchange {
             Self::Active(t) => {
                 serde_json::json!({
                     "state": if t.draft.is_some() { "pending" } else { "open" },
-                    "id": t.id,
+                    "id": t.public_id,
                     "seconds": t.until.saturating_sub(now).as_secs(),
                 })
             }
@@ -137,7 +150,11 @@ impl Host {
         );
         let v = s.view_for(code).context("Device unavailable.")?;
         ensure!(v.target == target && v.text.is_some(), "View unavailable.");
+        // The cached frame can predate this question. Wait for a capture
+        // after the invitation before serving either text or the ticket.
+        v.text = None;
         v.exchange = Exchange::Active(Ticket {
+            public_id: random::<16>()?,
             target,
             stamp,
             id: random::<16>()?,
@@ -241,6 +258,7 @@ pub(crate) mod tests {
         let key = host.lock().devices[0].key.clone();
         let pending = || {
             host.invite_reply(&code, target, stamp).unwrap();
+            host.refresh_views(|_| Some(Some("Question?".into())));
             let id = host.ticket(&code).unwrap().id;
             assert!(host.lock().propose(&key, &id, b"draft", device_time()));
             host.ticket(&code).unwrap()
@@ -259,8 +277,12 @@ pub(crate) mod tests {
         assert!(host.consume_reply(&code, &stale, |_| panic!()).is_err());
         let paused = pending();
         host.refresh_views(|_| Some(None));
-        assert!(host.consume_reply(&code, &paused, |_| panic!()).is_err());
         host.refresh_views(|_| Some(Some("Question?".into())));
+        assert!(host.consume_reply(&code, &paused, |_| panic!()).is_err());
+        let changed = pending();
+        host.refresh_views(|_| Some(Some("Another question?".into())));
+        host.refresh_views(|_| Some(Some("Question?".into())));
+        assert!(host.consume_reply(&code, &changed, |_| panic!()).is_err());
         let revoked = pending();
         host.revoke(&code);
         assert!(host.consume_reply(&code, &revoked, |_| panic!()).is_err());
@@ -299,7 +321,30 @@ pub(crate) mod tests {
         };
         host.invite_reply(&code, target, stamp).unwrap();
         assert!(host.invite_reply(&other, target, stamp).is_err());
-        let id = host.ticket(&code).unwrap().id;
+        let ticket = host.ticket(&code).unwrap();
+        let id = ticket.id;
+        let view = host.lock().devices[0].view.as_ref().unwrap().id.clone();
+        let frame = |peer: &str, question: &str| {
+            let mut req = crate::agent_remote::tests::post("/screen", peer);
+            req.headers_mut()
+                .insert("x-rmux-view", view.parse().unwrap());
+            req.headers_mut()
+                .insert("x-rmux-ticket", question.parse().unwrap());
+            route(req, 4593, &host.state)
+        };
+        let status = host.lock().status(&key, device_time()).1;
+        assert!(status.contains(&ticket.public_id) && !status.contains(&id));
+        assert_eq!(frame(&key, &ticket.public_id).status(), 204);
+        assert_eq!(post(&key, &id, "not ready"), 403);
+        host.refresh_views(|_| Some(Some("Question?".into())));
+        assert_eq!(post(&key, &ticket.public_id, "status only"), 403);
+        assert!(
+            !frame(&foreign, &ticket.public_id)
+                .headers()
+                .contains_key("x-rmux-reply")
+        );
+        assert!(!frame(&key, "older").headers().contains_key("x-rmux-reply"));
+        assert_eq!(frame(&key, &ticket.public_id).headers()["x-rmux-reply"], id);
         assert_eq!(post(&foreign, &id, "x"), 403);
         assert_eq!(post(&key, &id, ""), 403);
         for invalid in [
@@ -324,7 +369,13 @@ pub(crate) mod tests {
         assert_eq!(post(&key, &id, ""), 204);
         assert!(host.consume_reply(&code, &old, |_| panic!()).is_err());
         host.invite_reply(&code, target, stamp).unwrap();
+        host.refresh_views(|_| Some(Some("Question?".into())));
         let current = host.ticket(&code).unwrap().id;
+        assert!(
+            !frame(&key, &ticket.public_id)
+                .headers()
+                .contains_key("x-rmux-reply")
+        );
         assert_eq!(post(&key, &id, "replay"), 403);
         assert_eq!(post(&key, &current, "Check totals ✓"), 204);
         let ticket = host.ticket(&code).unwrap();

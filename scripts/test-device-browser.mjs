@@ -109,7 +109,23 @@ try {
     await openScreen();
     await until("!el('reply').hidden && !el('compose').hidden");
     assert(await evaluate("el('read').getBoundingClientRect().bottom <= el('output').getBoundingClientRect().top"));
+    assert(await evaluate(`draftTicket && draftTicket !== draftId &&
+        el("replyTarget").textContent.includes(session.host) &&
+        el("replyTarget").textContent.includes(el("screenTarget").textContent)`));
     await capture("mobile-terminal-reply");
+    // A status poll or a frame from another question cannot arm the editor.
+    await evaluate(`clearTimeout(timer);
+        const frameFetch = window.fetch.bind(window);
+        window.fetch = (path, options) => {
+            if (path === "/screen") options.headers["X-Rmux-Ticket"] = "stale";
+            return frameFetch(path, options);
+        };
+        el("answer").value = "old question";
+        readScreen()`);
+    await until(`el("compose").hidden && !el("answer").value &&
+        !draftTicket && !el("replyTarget").textContent && !el("output").hidden`);
+    await evaluate("window.fetch = frameFetch; readScreen()");
+    await until("!!draftTicket && !el('compose').hidden");
     // UTF-8 bytes, not character count. Preserve the entire pasted line
     // for editing instead of silently submitting a truncated answer.
     await evaluate("el('answer').focus()");
@@ -215,7 +231,7 @@ try {
     // An offline event must scrub text synchronously, even between polls.
     assert(await evaluate(`el("answer").value = "private draft";
         window.dispatchEvent(new Event("offline"));
-        !el("answer").value && el("reply").hidden && ` + empty));
+        !el("answer").value && !draftTicket && !el("replyTarget").textContent && el("reply").hidden && ` + empty));
     await network(true);
     await until("el('connection').textContent === 'Reconnecting' && " + empty);
     await network(false);

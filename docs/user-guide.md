@@ -514,7 +514,9 @@ about whether a request is still valid.
    session reports a question, select the device and press **R** for
    **Request reply**. The terminal must have bracketed paste enabled.
    Permission and sign-in prompts are ineligible.
-2. In **View terminal**, enter one line of plain text (up to 512 UTF-8
+2. Tap **View terminal**. The editor appears after the phone receives
+   a fresh view for this question. Check the host, workspace, tab and
+   pane beside the editor. Enter one line of plain text (up to 512 UTF-8
    bytes) and tap **Send for review**. The counter measures bytes, so
    some characters count more than once. Long lines wrap. Remove pasted
    line breaks and any extra spaces at either end before sending.
@@ -531,9 +533,11 @@ about whether a request is still valid.
 Sending clears the editor. If the connection drops, check the desktop
 before retrying. Once the desktop reports a pending draft, use **C** on
 the desktop to cancel or **Withdraw draft** on the device before approval.
-Hiding the screen alone does not withdraw a sent draft.
-Input or output after the request can invalidate it, even a terminal
-redraw. If the question is still current, request another reply.
+Hiding the screen on the phone does not withdraw a sent draft.
+If the desktop pauses the shared screen or its visible text changes,
+rmux cancels the reply, even if the same text comes back while the
+confirmation dialog is open. Input or output after the request can
+also invalidate it. If the question is still current, request another reply.
 
 ### Launch an agent
 

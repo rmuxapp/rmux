@@ -532,7 +532,7 @@ fn route_body<B>(req: Request<B>, port: u16, shared: &Shared, body: &[u8]) -> Re
             respond(204, "text/plain", "")
         }
         "/screen" => header("x-rmux-view")
-            .and_then(|id| state.screen(key, id, now))
+            .and_then(|id| state.screen(key, id, header("x-rmux-ticket"), now))
             .unwrap_or_else(deny),
         "/alerts" | "/mute" if state.tail.is_some() => {
             state.prune(now);

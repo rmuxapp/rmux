@@ -18,7 +18,7 @@ async function request(path, key, endpoint, view, ticket, body) {
 // Terminal text is fetched only after an explicit tap. A new grant or a
 // reconnect always needs a fresh tap, even for the same numbered pane.
 let screenGrant, reading = false, screenEpoch = 0, expiryTimer, fetchingScreen = false;
-let draftId, replyTimer, replyVersion = 0;
+let draftId, draftTicket, replyTimer, replyVersion = 0;
 // Never extend a grant by the time spent waiting for status or screen bytes.
 // The deadline can only move earlier until a different grant is issued.
 let grantUntil, frameUntil, grantTimer;
@@ -135,7 +135,7 @@ function validateDraft() {
     return !el("sendDraft").disabled;
 }
 
-function replyPanel(info) {
+function replyPanel(info, ticket = draftTicket) {
     clearTimeout(replyTimer);
     const visible = reading && info && !el("output").hidden;
     const remaining = timeLeft(info?.until);
@@ -143,13 +143,16 @@ function replyPanel(info) {
     const state = visible && info.id && !active ? "elapsed" : info?.state;
     if (!active || info.id !== draftId || state !== "open") el("answer").value = "";
     draftId = active ? info.id : undefined;
+    draftTicket = active ? ticket : undefined;
+    const target = visible ? screenGrant.label + "\nHost " + session.host : "";
+    if (el("replyTarget").textContent !== target) el("replyTarget").textContent = target;
     el("reply").hidden = !visible;
     el("compose").hidden = !active || state !== "open";
     el("withdraw").hidden = !active || state !== "pending";
     countdown("replyTime", active ? remaining : 0);
     validateDraft();
     const messages = {
-        open: "Someone at the desktop must approve your reply. Never send secrets.",
+        open: "Desktop approval required. Never send secrets.",
         pending: "Waiting for desktop review. You can withdraw before approval.",
         sending: "Contacting the desktop…",
         checking: "Checking reply status with the desktop…",
@@ -165,8 +168,8 @@ function replyPanel(info) {
     if (active) replyTimer = setTimeout(() => replyPanel(info), remaining);
 }
 async function propose(withdraw) {
-    const peer = session, id = draftId, info = screenGrant?.reply;
-    if (!checkStatus() || !peer || !id || id !== info?.id || document.hidden || !reading ||
+    const peer = session, id = draftId, ticket = draftTicket, info = screenGrant?.reply;
+    if (!checkStatus() || !peer || !id || !ticket || id !== info?.id || document.hidden || !reading ||
         info.state !== (withdraw ? "pending" : "open")) return;
     if (timeLeft(info.until) <= 0) return replyPanel(info);
     if (!withdraw && !validateDraft()) return;
@@ -177,7 +180,7 @@ async function propose(withdraw) {
     replyPanel(screenGrant.reply);
     let state = "uncertain";
     try {
-        const result = await request("/draft", peer.key, null, null, id, text);
+        const result = await request("/draft", peer.key, null, null, ticket, text);
         if (result.ok) state = withdraw ? "cancelled" : "checking";
     } catch {
         // Only a fresh desktop status can resolve an interrupted submission.
@@ -251,7 +254,7 @@ async function readScreen() {
     const reply = screenGrant.reply;
     const current = () => epoch === screenEpoch && session === peer && !document.hidden;
     try {
-        const result = await request("/screen", peer.key, null, id);
+        const result = await request("/screen", peer.key, null, id, reply?.id);
         if (!current()) return;
         if (!result.ok) return clearScreen();
         const text = await result.text();
@@ -264,8 +267,13 @@ async function readScreen() {
         const output = el("output");
         output.hidden = result.status === 204;
         if (output.textContent !== text) output.textContent = text;
-        if (output.hidden || (reply?.id === screenGrant.reply?.id && reply?.state === screenGrant.reply?.state)) {
-            replyPanel(screenGrant.reply);
+        // The status ID alone cannot submit a draft. A stale screen request
+        // must never arm the editor for a replacement question.
+        const ticket = result.headers.get("X-Rmux-Reply");
+        if (output.hidden || (reply?.id && !ticket)) {
+            replyPanel(null);
+        } else if (reply?.id === screenGrant.reply?.id && reply?.state === screenGrant.reply?.state) {
+            replyPanel(screenGrant.reply, ticket);
         }
         el("screenHint").textContent = output.hidden
             ? "Paused · Waiting for the live screen"
