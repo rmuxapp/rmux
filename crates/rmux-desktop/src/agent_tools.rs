@@ -714,6 +714,13 @@ impl Root {
             return;
         }
         let key = k.key.as_str();
+        if t.handing_off(){
+            if self.handoff_key(key,w,cx){
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         if t.page == Page::Launch
             && !t.tasks.drafting
             && t.memory.editor.is_none()
@@ -1450,7 +1457,7 @@ impl Root {
                 Page::History => history::view(self, w, t, cx),
                 Page::Trees => match (&t.github, &t.patch) {
                     (Some(p), _) => github::view(p, cx),
-                    (_, Some(patch)) => review::view(patch, &t.trees[t.index], b, width, cx),
+                    (_, Some(patch)) => review::view(patch, &t.trees[t.index], b, width, w, cx),
                     _ => tree_view(t, width, cx),
                 },
                 _ => launch_view(t, cx),
@@ -1539,7 +1546,7 @@ impl Root {
                             .child(title(heading)),
                     )
                     .when(!t.busy, |d| d.child(feed::toggle(b, cx).ml_3()))
-                    .when(t.patch.is_some() && !t.busy, |d| {
+                    .when(t.patch.is_some() && !t.handing_off() && !t.busy, |d| {
                         d.child(
                             button("review-refresh", "Refresh", false, cx, |r, w, cx| {
                                 r.review_key("r", w, cx);
@@ -1620,6 +1627,8 @@ impl Root {
                             ("Enter", "Open"),
                             ("Esc", "Back"),
                         ]
+                    } else if t.handing_off() {
+                        &[("Tab","Switch focus"),("Enter","Save task"),("Esc","Review")]
                     } else if t.patch.is_some() {
                         &[
                             ("↑↓", "File"),

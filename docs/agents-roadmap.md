@@ -17,13 +17,13 @@ This tracks work after v0.1.35. An item is ready once its user flow, failure and
 - [ ] Dependency scheduling with cycle checks, failure handling and duplicate launch prevention.
 - [ ] Reusable workflow templates with review before execution.
 
-### Proposed follow-up for Review
+### Review handoff
 
-**Hand off to agent** would let the reviewer choose the next provider, verify the
-worktree and edit the exact context before queuing a dependent task. Keep the
-original session running and require explicit launch. A new worktree needs a
-reviewed commit or a separate transfer step to include uncommitted edits.
-The Summary briefing currently has no recipient or send action.
+- [ ] **Hand off to agent**. Choose the next provider, verify the worktree
+  and edit the exact prompt before saving a follow-up task. Preserve the
+  original session and require explicit launch. Isolated worktrees require
+  a reviewed commit or a separate transfer to include uncommitted edits.
+  Summary keeps its separate optional AI briefing.
 
 ## Visibility and context
 
@@ -263,3 +263,13 @@ after changing directories and launching directly in interactive zsh and bash.
   privacy and partial team launch. Offscreen 1280 × 880 dark and 720 × 740
   light renders showed a live CLI wait with synthetic tasks. An idle agent
   still needs another turn. Live provider tool use remains unverified.
+
+- Review handoff uses **H**, provider selection, an editable prompt and
+  confirmed local task creation. Ten focused tests plus one offscreen render
+  passed. A virtual GPUI test used a temporary Git repository and local PTYs
+  to check cancellation, edits during confirmation, refresh, saved prompt
+  content, provider choice, preservation of the original terminal and privacy
+  cleanup. Dark 1280 × 880 and light 720 × 740 captures used a fixture
+  checkout. Native keyboard routing, accessibility and live provider execution
+  remain unverified. The task targets the current checkout at launch. Review
+  does not freeze files or copy uncommitted changes into new worktrees.

@@ -104,6 +104,8 @@ impl Root {
                             if adding || workflow {
                                 t.memory = Default::default();
                                 t.page = Page::Tasks;
+                                t.patch = None;
+                                t.trees.clear();
                                 t.fields.clear();
                                 t._scan = None;
                                 b.focus.focus(w);

@@ -664,6 +664,7 @@ impl WorkspaceWindow {
         let completed = prefs.agents_completed;
         self.dashboard.as_mut().unwrap().clear_private_summary(cx);
         self.dashboard.as_mut().unwrap().tools.forget_memory(cx);
+        self.dashboard.as_mut().unwrap().tools.clear_private_handoff(cx);
         self.dashboard.as_mut().unwrap().tools.clear_private_github(cx);
         let width =
             f32::from(window.viewport_size().width) - if self.sidebar && !self.agent_detail_open() { sidebar_width } else { 0. };

@@ -579,6 +579,26 @@ and preserves your working copy. Refresh if the file or branch changed.
 For locked or detached worktrees, binary files, clipped lines and
 untracked files, use Git directly.
 
+### Hand off a review to another agent
+
+Press **H** in Review with a tracked change visible. Choose **1** for
+Codex or **2** for Claude Code. Edit the suggested prompt, using
+**Shift+Enter** for a new line. **Tab** switches between the prompt and
+the provider shortcuts. **Esc** discards the draft and returns to the
+same review. **Enter** asks for confirmation before saving to Tasks.
+
+The suggestion includes the scope, selected filename or file count and
+short commit ID. Check this text before saving. Only the edited prompt and
+task settings are saved locally in plain text. No patch or terminal transcript
+is attached. If the branch or selected diff changes before saving, refresh
+the review and draft again. Handoff requires the local board, privacy mode
+off and an unlocked worktree on a branch.
+
+The original session stays open. Launch the task separately when ready.
+The next agent works in the live checkout and can see edits made since
+your review. Coordinate concurrent work before launching. A new isolated
+worktree starts from committed files and excludes local uncommitted edits.
+
 ### Plan work on the task board
 
 Open **Agents → Tasks** with **B**. Press **N** to draft a task. Choose

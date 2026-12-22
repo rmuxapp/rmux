@@ -1,0 +1,410 @@
+//! A review handoff only creates a local task. The recipient sees the live
+//! checkout when launched, not a detached copy of the reviewed files.
+use super::*;
+use agent_tasks::{Change, Spec};
+
+pub(super) struct Draft {
+    profile: PathBuf,
+    field: Entity<TextField>,
+    provider: usize,
+}
+
+fn scope(data: &git::Review) -> &'static str {
+    match data.scope {
+        Branch => "Branch",
+        Staged => "Staged",
+        Unstaged => "Unstaged",
+    }
+}
+fn short_head(data: &git::Review) -> &str {
+    data.head.trim().get(..8).unwrap_or(data.head.trim())
+}
+fn prompt(data: &git::Review) -> String {
+    let target = data.file().map_or_else(
+        || {
+            if data.paths.len() == 1 {
+                "1 tracked file".into()
+            } else {
+                format!("{} tracked files", data.paths.len())
+            }
+        },
+        |name| format!("file {name:?}"),
+    );
+    format!(
+        "Review the {} changes for {target} at HEAD {}. Verify the checkout first, check for regressions and report findings before editing.",
+        scope(data).to_lowercase(),
+        short_head(data)
+    )
+}
+impl Tools {
+    pub(super) fn draft(&self) -> Option<&Draft> {
+        self.patch.as_ref()?.draft.as_ref()
+    }
+    pub(in crate::window_view::agent_dashboard) fn handing_off(&self) -> bool {
+        self.draft().is_some()
+    }
+    pub(in crate::window_view::agent_dashboard) fn clear_private_handoff(&mut self, cx: &App) {
+        if self
+            .draft()
+            .is_some_and(|d| agent_tasks::path(cx).as_ref() != Some(&d.profile))
+        {
+            self.patch.as_mut().unwrap().draft = None;
+            self.message = "Handoff cleared after a privacy or profile change.".into();
+        }
+    }
+    fn handoff_spec(&self, cx: &App) -> Option<Spec> {
+        let draft = self.draft()?;
+        if agent_tasks::path(cx).as_ref() != Some(&draft.profile) {
+            return None;
+        }
+        let data = &self.patch.as_ref()?.data;
+        Some(Spec {
+            workspace: format!("Review {}", short_head(data)),
+            directory: self.trees.get(self.index)?.path.clone(),
+            provider: draft.provider,
+            task: draft.field.read(cx).value().to_owned(),
+            isolated: false,
+            base: "HEAD".into(),
+            branch: String::new(),
+            split: false,
+        })
+    }
+}
+impl Root {
+    pub(super) fn begin_handoff(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(profile) = agent_tasks::path(cx) else {
+            return;
+        };
+        let t = self.tool();
+        if t.busy || !t.message.is_empty() || t.trees.get(t.index).is_none_or(|tree| tree.locked) {
+            return;
+        }
+        let Some(review) = &mut t.patch else { return };
+        if review.draft.is_some() || !review.data.diff.as_ref().is_ok_and(|s| !s.is_empty()) {
+            return;
+        }
+        let field = cx.new(TextField::task);
+        field.update(cx, |f, cx| f.replace_draft(&prompt(&review.data), cx));
+        cx.subscribe_in(&field, w, |r, f, event: &EditEvent, w, cx| {
+            if !r
+                .dashboard
+                .as_ref()
+                .is_some_and(|b| !b.tools.busy && b.tools.draft().is_some_and(|d| &d.field == f))
+            {
+                return;
+            }
+            match event {
+                EditEvent::Cancelled => r.cancel_handoff(w, cx),
+                EditEvent::Submitted { .. } => r.save_handoff(w, cx),
+                EditEvent::Changed(_) => {
+                    r.tool().message.clear();
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        review.draft = Some(Draft {
+            profile,
+            field,
+            provider: t.provider.min(1),
+        });
+        self.dashboard.as_ref().unwrap().focus.focus(w);
+        cx.notify();
+    }
+    fn cancel_handoff(&mut self, w: &mut Window, cx: &mut Cx) {
+        let b = self.dashboard.as_mut().unwrap();
+        if b.tools.busy {
+            return;
+        }
+        if let Some(review) = &mut b.tools.patch {
+            review.draft = None;
+        }
+        b.tools.message.clear();
+        b.focus.focus(w);
+        cx.notify();
+    }
+    fn choose_recipient(&mut self, provider: usize, w: &mut Window, cx: &mut Cx) {
+        if let Some(draft) = self.tool().patch.as_mut().and_then(|r| r.draft.as_mut()) {
+            draft.provider = provider;
+            draft.field.read(cx).focus.focus(w);
+        }
+    }
+    pub(in crate::window_view::agent_dashboard::tools) fn handoff_key(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        let board = self.dashboard.as_ref().unwrap();
+        let Some(draft) = board.tools.draft() else {
+            return false;
+        };
+        let editing = draft.field.read(cx).focus.is_focused(w);
+        match key {
+            "escape" => self.cancel_handoff(w, cx),
+            "tab" if editing => board.focus.focus(w),
+            "tab" => draft.field.read(cx).focus.focus(w),
+            "1" | "2" if !editing => self.choose_recipient(usize::from(key == "2"), w, cx),
+            "enter" if !editing => self.save_handoff(w, cx),
+            _ => return false,
+        }
+        true
+    }
+    fn save_handoff(&mut self, w: &mut Window, cx: &mut Cx) {
+        let board = self.dashboard.as_ref().unwrap();
+        let t = &board.tools;
+        if t.busy {
+            return;
+        }
+        let Some(spec) = t.handoff_spec(cx) else {
+            return;
+        };
+        if let Err(e) = spec.check() {
+            self.tool().message = e.to_string();
+            cx.notify();
+            return;
+        }
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let field = t.draft().unwrap().field.clone();
+        let tree = &t.trees[t.index];
+        let provider = ["Codex", "Claude Code"][spec.provider];
+        let detail = format!(
+            "Save the edited prompt and settings in plain text on this device for {provider}.\n\n{} · {}\n\nThe task uses this live checkout. Launch it separately from Tasks. The original session stays open.",
+            tree.branch,
+            tree.path.display()
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            "Save handoff to Tasks?",
+            Some(&detail),
+            &["Cancel", "Save task"],
+            cx,
+        );
+        let focus = board.focus.clone();
+        cx.spawn_in(w, async move |root, cx| {
+            let ok = matches!(answer.await, Ok(1));
+            drop(permit);
+            if !ok {
+                return;
+            }
+            let Ok(Some(job)) = root.update(cx, |r, cx| {
+                let b = r.dashboard.as_mut()?;
+                let t = &mut b.tools;
+                if b.focus != focus
+                    || t.busy
+                    || !t.draft().is_some_and(|d| d.field == field)
+                    || t.handoff_spec(cx).as_ref() != Some(&spec)
+                {
+                    return None;
+                }
+                let tree = &t.trees[t.index];
+                let path = tree.path.clone();
+                let main = t.trees[tree.base_index].path.clone();
+                let branch = tree.branch.clone();
+                let data = &t.patch.as_ref()?.data;
+                let scope = data.scope;
+                let file = data.file().map(str::to_owned);
+                t.busy = true;
+                cx.notify();
+                Some(cx.background_executor().spawn(async move {
+                    let current = git::review(&path, &main, scope, file.as_deref())?;
+                    ensure!(
+                        git::matches_branch(&path, &branch)?,
+                        "The branch changed. Reopen Worktrees and review the branch again."
+                    );
+                    Ok::<_, anyhow::Error>(current)
+                }))
+            }) else {
+                return;
+            };
+            let result = job.await;
+            let _ =
+                cx.update(|w, cx| {
+                    root.update(cx, |r, cx| {
+                        let Some(b) = &mut r.dashboard else { return };
+                        if b.focus != focus {
+                            return;
+                        }
+                        let t = &mut b.tools;
+                        t.busy = false;
+                        cx.notify();
+                        // Git can be slow. Recheck consent and the active profile
+                        // after it returns, immediately before scheduling storage.
+                        if !t.draft().is_some_and(|d| d.field == field)
+                            || t.handoff_spec(cx).as_ref() != Some(&spec)
+                        {
+                            return;
+                        }
+                        let data = &t.patch.as_ref().unwrap().data;
+                        match result {
+                            Ok(current)
+                                if current.head == data.head
+                                    && current.paths == data.paths
+                                    && current.diff.as_ref().is_ok_and(|diff| {
+                                        Some(diff) == data.diff.as_ref().ok()
+                                    }) =>
+                            {
+                                t.tasks.source = agent_tasks::path(cx);
+                                r.task_request(Some(Change::Add(spec)), w, cx);
+                            }
+                            Ok(_) => t.message =
+                                "The checkout changed. Return to Review and refresh before saving."
+                                    .into(),
+                            Err(e) => t.message = e.to_string(),
+                        }
+                    })
+                });
+        })
+        .detach();
+    }
+}
+
+pub(super) fn view(review: &Review, draft: &Draft, tree: &git::Tree, w: &Window, cx: &Cx) -> Div {
+    let editing = draft.field.read(cx).focus.is_focused(w);
+    let mut recipients = row();
+    for (i, name) in ["Codex", "Claude Code"].into_iter().enumerate() {
+        recipients = recipients.child(
+            button(
+                ("recipient", i),
+                name,
+                draft.provider == i,
+                cx,
+                move |r, w, cx| r.choose_recipient(i, w, cx),
+            )
+            .child(crate::keycap::cap((i + 1).to_string()).when(editing, |d| d.opacity(0.45))),
+        );
+    }
+    let data = &review.data;
+    let target = data
+        .file()
+        .map(display_path)
+        .unwrap_or_else(|| format!("{} tracked files", data.paths.len()));
+    div().w_full().max_w(px(720.)).mx_auto().flex().flex_col().gap_3()
+        .child(row().child(button("handoff-back","‹ Review",false,cx,Root::cancel_handoff).child(crate::keycap::cap("Esc")).mr_2()).child(title("Hand off to agent")))
+        .child(panel().p_4().gap_3()
+            .child(row().child(badge(tree.branch.clone(),color::accent()).mr_2()).child(muted(format!("{} · {}",scope(data),short_head(data)))))
+            .child(div().text_sm().child(target))
+            .child(muted(tree.path.display().to_string()).font_family(FONT_FAMILY))
+            .child(muted("The task uses this checkout at launch, including any uncommitted changes.")))
+        .child(panel().p_4().gap_3()
+            .child(row().child(title("Next agent").text_base().mr_2()).child(recipients))
+            .child(row().justify_between().child(title("Task prompt").text_base()).child(crate::keycap::pair("Shift+Enter","New line")))
+            .child(div().bg(color::background()).rounded_md().p_2().border_1().border_color(if editing {color::selected_border()}else{color::border()}).child(draft.field.clone()))
+            .child(muted("Saves the prompt and launch settings locally. No diff or transcript is attached."))
+            .child(row().child(muted("Manual launch from Tasks")).child(primary(button("handoff-save","Save task",false,cx,Root::save_handoff)).py_1().child(crate::keycap::cap("Enter")).ml_auto())))
+}
+
+#[cfg(all(test, unix, feature = "ui-tests"))]
+mod tests {
+    use super::{Page, Preferences, agent_tasks, git};
+    use crate::{
+        preferences::AppearanceBaseline,
+        window_view::agent_ui_tests::{pane, setup, workspace},
+    };
+    #[gpui::test]
+    fn agent_review_handoff_edited_consent_stale_and_privacy(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (dir, path) = git::fixture().unwrap();
+        let file = path.join("shared file");
+        std::fs::write(&file, "PRIVATE DIFF BYTES\n").unwrap();
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let board = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs.clone()));
+            agent_tasks::path(cx).unwrap()
+        });
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a");
+        let original = h
+            .update(cx, |r, w, cx| {
+                r.show_agent_tools("g", Some(path.clone()), w, cx);
+                pane(r, 0, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        for k in ["enter", "3", "down", "h"] {
+            keys(cx, k);
+        }
+        h.update(cx, |r, _, cx| {
+            let spec = r.tool().handoff_spec(cx).unwrap();
+            assert!(spec.task.contains("shared file") && !spec.task.contains("PRIVATE"));
+            assert_eq!(spec.directory, path);
+        })
+        .unwrap();
+        keys(cx, "2");
+        h.update(cx, |r, w, cx| {
+            let f = r.tool().draft().unwrap().field.clone();
+            assert!(f.read(cx).focus.is_focused(w));
+            f.update(cx, |f, cx| f.replace_draft("Check the retry path", cx));
+        })
+        .unwrap();
+        keys(cx, "enter");
+        assert!(cx.pending_prompt().unwrap().1.contains("Claude Code"));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!board.exists());
+        keys(cx, "enter");
+        std::fs::write(&file, "changed during confirmation\n").unwrap();
+        cx.simulate_prompt_answer("Save task");
+        cx.run_until_parked();
+        assert!(!board.exists());
+        h.update(cx, |r, _, _| {
+            assert!(
+                r.tool().message.contains("checkout changed"),
+                "{}",
+                r.tool().message
+            )
+        })
+        .unwrap();
+        for k in ["escape", "r", "h", "2", "tab"] {
+            keys(cx, k);
+        }
+        h.update(cx, |r, w, cx| {
+            assert!(r.dashboard.as_ref().unwrap().focus.is_focused(w));
+            r.tool()
+                .draft()
+                .unwrap()
+                .field
+                .update(cx, |f, cx| f.replace_draft("Check the retry path", cx));
+        })
+        .unwrap();
+        keys(cx, "enter");
+        cx.simulate_prompt_answer("Save task");
+        cx.run_until_parked();
+        let saved = agent_tasks::load(&board).unwrap();
+        assert_eq!(saved.items.len(), 1);
+        let spec = &saved.items[0].spec;
+        assert_eq!(spec.task, "Check the retry path");
+        assert_eq!(spec.provider, 1);
+        assert_eq!(spec.directory, path);
+        assert!(!spec.isolated);
+        h.update(cx, |r, w, cx| {
+            assert!(r.tool().page == Page::Tasks && !r.tool().handing_off());
+            assert_eq!(r.workspace_state.entries.len(), 2);
+            assert!(!original.read(cx).session.process_exited());
+            r.show_agent_tools("g", Some(path.clone()), w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for k in ["enter", "3", "h"] {
+            keys(cx, k);
+        }
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().handing_off());
+            prefs.agents_privacy = true;
+            cx.set_global(prefs);
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| assert!(!r.tool().handing_off()))
+            .unwrap();
+    }
+}

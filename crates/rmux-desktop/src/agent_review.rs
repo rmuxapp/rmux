@@ -1,4 +1,6 @@
 //! Review renders a bounded page of a local Git snapshot at a time.
+#[path = "agent_handoff.rs"]
+mod handoff;
 use super::*;
 use git::ReviewScope::{Branch, Staged, Unstaged};
 const FILES: usize = 16;
@@ -10,6 +12,7 @@ const SCOPES: [(git::ReviewScope, &str); 3] = [
 ];
 
 pub(super) struct Review {
+    draft: Option<handoff::Draft>,
     data: git::Review,
     files: usize,
     scroll: ScrollHandle,
@@ -45,6 +48,7 @@ impl Review {
         }
         let lines = data.diff.as_ref().map_or(0, |text| text.lines().count());
         Self {
+            draft: None,
             action: data.action(),
             data,
             files,
@@ -159,6 +163,7 @@ impl Root {
             }
             "left" | "right" => review.move_page(key == "right"),
             "s" => self.confirm_index(w, cx),
+            "h" => self.begin_handoff(w, cx),
             "r" => {
                 let file = review.data.file().map(str::to_owned);
                 self.inspect_patch(scope, file, cx);
@@ -174,8 +179,12 @@ pub(super) fn view(
     tree: &git::Tree,
     board: &Dashboard,
     width: f32,
+    w: &Window,
     cx: &Cx,
 ) -> Div {
+    if let Some(draft) = &review.draft {
+        return handoff::view(review, draft, tree, w, cx);
+    }
     let data = &review.data;
     let scope = data.scope;
     let stacked = width < 520.;
@@ -189,7 +198,7 @@ pub(super) fn view(
             })
             .child(crate::keycap::cap("Esc")),
         )
-        .child(title(tree.branch.clone()));
+        .child(title(tree.branch.clone()).mx_2().min_w_0().truncate());
     for (i, (kind, label)) in SCOPES.into_iter().enumerate() {
         controls = controls.child(tab(
             button(
@@ -202,6 +211,17 @@ pub(super) fn view(
             .child(crate::keycap::cap((i + 1).to_string())),
             scope == kind,
         ));
+    }
+    if !tree.locked
+        && board.tools.message.is_empty()
+        && agent_tasks::path(cx).is_some()
+        && data.diff.as_ref().is_ok_and(|s| !s.is_empty())
+    {
+        controls = controls.child(
+            button("review-handoff", "Hand off", false, cx, Root::begin_handoff)
+                .child(crate::keycap::cap("H"))
+                .ml_auto(),
+        );
     }
     let mut files = panel()
         .when(!stacked, |d| {

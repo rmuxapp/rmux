@@ -452,13 +452,18 @@ impl Review {
     }
 }
 
+pub(super) fn matches_branch(dir: &Path, branch: &str) -> Result<bool> {
+    Ok(
+        git(dir, &["symbolic-ref", "--quiet", "HEAD"])?.trim_end()
+            == format!("refs/heads/{branch}"),
+    )
+}
+
 impl IndexChange {
     pub fn apply(&self, dir: &Path, branch: &str) -> Result<()> {
         let current = review(dir, dir, self.scope, Some(&self.name))?;
         ensure!(
-            current.index_change().as_ref() == Some(self)
-                && git(dir, &["symbolic-ref", "--quiet", "HEAD"])?.trim_end()
-                    == format!("refs/heads/{branch}"),
+            current.index_change().as_ref() == Some(self) && matches_branch(dir, branch)?,
             "The branch or changes moved. Refresh and review the file again."
         );
         // Apply only the confirmed bytes to the index. Never add the live
