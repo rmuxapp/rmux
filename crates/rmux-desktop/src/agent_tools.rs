@@ -1930,6 +1930,7 @@ impl Root {
                     .flex_1()
                     .min_h_0()
                     .when(!split_trees, |d| d.overflow_y_scroll())
+                    .when_some(t.test_scroll(), |d, page| d.track_scroll(page))
                     .when(t.page == Page::Tasks, |d| {
                         d.when_some(t.tasks.review_scroll(), |d, handle| d.track_scroll(handle))
                     })
@@ -1991,7 +1992,7 @@ impl Root {
                             ("Esc", "Back"),
                         ]
                     } else if t.testing() {
-                        &[]
+                        t.test_guide()
                     } else if t.handing_off() {
                         &[
                             ("Tab", "Switch focus"),

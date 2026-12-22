@@ -782,10 +782,17 @@ that start a separate session or process group can continue running.
 Use a regular terminal for long-lived services.
 
 **Last run** shows the command, local start time, short commit ID, elapsed
-time and process exit status. Open Tests to see the last 8 KiB of combined
-output. Exit 0 only means the command succeeded. Check the output for
-skipped tests and suite counts. Press **Esc** to return and **R** to
-compare again. Closing Review or disabling previews clears the result.
+time and process exit status. Exit 0 only means the command succeeded.
+Check the output for skipped tests and suite counts.
+
+The Tests panel shows the final six lines of combined output. Use **Page Up**
+and **Page Down** to scroll while editing. When output is available,
+press **Tab** or choose **Expand** to read the captured output. **Home**
+and **End** jump to the top and bottom. **Esc** or **Tab** restores your
+draft command. rmux keeps at most the last 8 KiB and flags truncated output.
+
+From Tests, press **Esc** to return to Review and **R** to compare again.
+Closing Review or disabling previews clears the result.
 
 rmux compares HEAD, staged and unstaged diffs, and the list of untracked
 paths. **Changed during run** compares the start and exit snapshots.

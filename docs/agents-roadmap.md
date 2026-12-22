@@ -1610,3 +1610,20 @@ an exact byte limit, one byte over and a failed Git command with output.
 Offscreen GPUI renders at 1160 × 900 dark and 760 × 850 light used a
 temporary repository and local shell check. Native accessibility remains
 unverified.
+
+### Phase 1 · Review output by keyboard
+
+The Tests panel shows the final six lines. Tab expands the retained output and
+Esc restores the command draft. Page Up and Page Down scroll the Tests
+page or the expanded reader. Home and End navigate the reader without
+changing command editing shortcuts. The result card flags truncation
+separately so the warning is visible even in a short preview.
+
+26 focused Git, Review and handoff checks and the macOS development build
+passed. A 760 × 540 virtual window checked field focus, paging, both ends
+of 160 lines, Enter without a run prompt and draft restoration. Offscreen
+GPUI captures used 51 lines from a local fixture at 1180 × 900 dark and
+760 × 820 light. The first narrow render exposed a missing gap before
+the line count. Rechecked the corrected spacing and the last output line
+above the shortcut guide. Native keyboard and accessibility checks remain
+open.

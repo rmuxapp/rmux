@@ -73,6 +73,7 @@ struct Last {
     started: String,
     head: String,
     output: String,
+    clipped: bool,
     before: Stamp,
     finished: Option<Stamp>,
     current: Option<Stamp>,
@@ -132,7 +133,20 @@ pub(super) struct Check {
     profile: Option<PathBuf>,
     pub(super) field: Option<Entity<TextField>>,
     last: Option<Last>,
+    page: ScrollHandle,
+    reader: Option<ScrollHandle>,
     cancel: Option<Arc<AtomicBool>>,
+}
+impl Check {
+    fn output(&self) -> Option<&str> {
+        self.last
+            .as_ref()
+            .map(|last| last.output.as_str())
+            .filter(|s| !s.is_empty())
+    }
+    fn scroll(&self) -> &ScrollHandle {
+        self.reader.as_ref().unwrap_or(&self.page)
+    }
 }
 impl Drop for Check {
     fn drop(&mut self) {
@@ -273,11 +287,7 @@ impl Plan {
         let finished = stamp(dir)
             .ok()
             .filter(|_| git::task_checkout(dir).ok().as_ref() == Some(&self.checkout));
-        let mut output = if clipped {
-            "… Last 8 KiB\n".to_owned()
-        } else {
-            String::new()
-        };
+        let mut output = String::new();
         output.extend(String::from_utf8_lossy(&tail).chars().filter(|&c| {
             c == '\n'
                 || c == '\t'
@@ -291,6 +301,7 @@ impl Plan {
             started,
             head: self.head.trim()[..8].into(),
             output,
+            clipped,
             before,
             finished,
             current: finished,
@@ -313,6 +324,36 @@ fn profile(cx: &App) -> Option<PathBuf> {
 impl Tools {
     pub(in crate::window_view::agent_dashboard::tools) fn testing(&self) -> bool {
         self.patch.as_ref().is_some_and(|r| r.check.field.is_some())
+    }
+    pub(in crate::window_view::agent_dashboard::tools) fn test_scroll(
+        &self,
+    ) -> Option<&ScrollHandle> {
+        let check = &self.patch.as_ref()?.check;
+        check.field.as_ref().map(|_| check.scroll())
+    }
+    pub(in crate::window_view::agent_dashboard::tools) fn test_guide(
+        &self,
+    ) -> &'static [(&'static str, &'static str)] {
+        let Some(check) = self.patch.as_ref().map(|r| &r.check) else {
+            return &[];
+        };
+        if check.reader.is_some() {
+            &[
+                ("PgUp/PgDn", "Scroll"),
+                ("Home/End", "First / last"),
+                ("Esc", "Tests"),
+            ]
+        } else if check.output().is_some() {
+            &[
+                ("Tab", "Read output"),
+                ("PgUp/PgDn", "Scroll"),
+                ("Esc", "Review"),
+            ]
+        } else if check.cancel.is_some() {
+            &[("Esc", "Stop")]
+        } else {
+            &[("PgUp/PgDn", "Scroll"), ("Esc", "Review")]
+        }
     }
     pub(in crate::window_view::agent_dashboard) fn clear_private_test(&mut self, cx: &App) {
         if let Some(r) = &mut self.patch
@@ -354,6 +395,23 @@ pub(in crate::window_view::agent_dashboard::tools) fn refresh(dir: &Path) -> Opt
 }
 
 impl Root {
+    fn toggle_check_output(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(b) = &mut self.dashboard else { return };
+        let Some(r) = &mut b.tools.patch else { return };
+        let check = &mut r.check;
+        let Some(field) = &check.field else { return };
+        if check.output().is_none() || field.read(cx).is_composing() {
+            return;
+        }
+        if check.reader.take().is_some() {
+            scroll_page(&check.page, "home");
+            field.read(cx).focus.focus(w);
+        } else {
+            check.reader = Some(ScrollHandle::new());
+            b.focus.focus(w);
+        }
+        cx.notify();
+    }
     fn close_check(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(b) = &mut self.dashboard else { return };
         let Some(r) = &mut b.tools.patch else { return };
@@ -372,7 +430,17 @@ impl Root {
         w: &mut Window,
         cx: &mut Cx,
     ) -> bool {
+        let Some(r) = &self.tool().patch else {
+            return false;
+        };
+        let reading = r.check.reader.is_some();
+        if (reading || matches!(key, "pageup" | "pagedown")) && scroll_page(r.check.scroll(), key) {
+            return true;
+        }
         match key {
+            "tab" if r.check.output().is_some() => self.toggle_check_output(w, cx),
+            "escape" if reading => self.toggle_check_output(w, cx),
+            _ if reading => return key == "enter",
             "escape" => self.close_check(w, cx),
             "enter" => self.confirm_check(w, cx),
             _ => return false,
@@ -416,13 +484,18 @@ impl Root {
                 EditEvent::Cancelled => r.close_check(w, cx),
                 EditEvent::Submitted { .. } => r.confirm_check(w, cx),
                 EditEvent::Changed(_) => {
-                    r.tool().message.clear();
+                    let tools = r.tool();
+                    tools.message.clear();
+                    if let Some(page) = tools.test_scroll() {
+                        scroll_page(page, "home");
+                    }
                     cx.notify();
                 }
             }
         })
         .detach();
         field.read(cx).focus.focus(w);
+        review.check.page = ScrollHandle::new();
         review.check.field = Some(field);
         review.check.profile = Some(path);
         cx.notify();
@@ -438,7 +511,8 @@ impl Root {
         let Some(field) = review.check.field.clone() else {
             return;
         };
-        if review.check.cancel.is_some()
+        if review.check.reader.is_some()
+            || review.check.cancel.is_some()
             || review.check.profile.as_ref() != Some(&path)
             || field.read(cx).is_composing()
         {
@@ -493,6 +567,7 @@ impl Root {
                     let check = &mut b.tools.patch.as_mut()?.check;
                     if check.field.as_ref() != Some(&field)
                         || field.read(cx).value() != text
+                        || check.reader.is_some()
                         || check.cancel.is_some()
                         || profile(cx).as_ref() != Some(&path)
                     {
@@ -500,6 +575,7 @@ impl Root {
                     }
                     let stop = Arc::new(AtomicBool::new(false));
                     check.cancel = Some(stop.clone());
+                    check.page = ScrollHandle::new();
                     check.last = None;
                     b.tools.message.clear();
                     b.focus.focus(w);
@@ -580,6 +656,12 @@ pub(super) fn summary(r: &Review) -> Option<Div> {
                 .text_sm()
                 .child(last.command.clone()),
         );
+    if last.clipped {
+        card = card.child(
+            muted("Output truncated · Only the last 8 KiB are available")
+                .text_color(color::warning()),
+        );
+    }
     if changes.is_empty() {
         card = card.child(muted(
             "HEAD, tracked diffs and untracked paths matched at last check",
@@ -607,6 +689,45 @@ pub(super) fn summary(r: &Review) -> Option<Div> {
     Some(card)
 }
 pub(super) fn view(r: &Review, field: &Entity<TextField>, w: &Window, cx: &Cx) -> Div {
+    if r.check.reader.is_some()
+        && let Some(output) = r.check.output()
+    {
+        return div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(
+                row()
+                    .child(
+                        button(
+                            "check-output-back",
+                            "‹ Tests",
+                            false,
+                            cx,
+                            Root::toggle_check_output,
+                        )
+                        .child(crate::keycap::cap("Esc")),
+                    )
+                    .child(title("Command output").ml_2())
+                    .child(
+                        muted(match output.lines().count() {
+                            1 => "1 line".to_owned(),
+                            n => format!("{n} lines"),
+                        })
+                        .ml_auto(),
+                    ),
+            )
+            .children(summary(r))
+            .child(
+                panel().child(
+                    div()
+                        .font_family(FONT_FAMILY)
+                        .text_sm()
+                        .child(output.to_owned()),
+                ),
+            );
+    }
     let running = r.check.cancel.is_some();
     let mut body = div()
         .flex()
@@ -692,19 +813,31 @@ pub(super) fn view(r: &Review, field: &Entity<TextField>, w: &Window, cx: &Cx) -
     body = body.child(form);
     if let Some(summary) = summary(r) {
         body = body.child(summary);
-        if let Some(last) = &r.check.last
-            && !last.output.is_empty()
-        {
+        if let Some(output) = r.check.output() {
+            let lines = output.lines().count();
+            let skip = lines.saturating_sub(6);
+            let preview = output.lines().skip(skip).collect::<Vec<_>>().join("\n");
             body = body.child(
-                panel().child(title("Command output").text_base()).child(
-                    div()
-                        .id("test-output")
-                        .overflow_y_scroll()
-                        .max_h(px(240.))
-                        .font_family(FONT_FAMILY)
-                        .text_xs()
-                        .child(last.output.clone()),
-                ),
+                panel()
+                    .child(
+                        row()
+                            .child(title("Command output").text_base())
+                            .when(skip > 0, |d| {
+                                d.child(muted(format!("Last 6 of {lines} lines")).text_xs().ml_3())
+                            })
+                            .child(
+                                button(
+                                    "check-output",
+                                    "Expand",
+                                    false,
+                                    cx,
+                                    Root::toggle_check_output,
+                                )
+                                .child(crate::keycap::cap("Tab"))
+                                .ml_auto(),
+                            ),
+                    )
+                    .child(div().font_family(FONT_FAMILY).text_xs().child(preview)),
             );
         }
     }
@@ -741,11 +874,7 @@ mod tests {
         assert!(!failed.success && failed.output.contains("error"));
         assert_eq!(failed.status, "Exit 7");
         let noisy = run("/usr/bin/printf '%12000s' done")?;
-        assert!(
-            noisy.output.starts_with("… Last")
-                && noisy.output.ends_with("done")
-                && noisy.output.len() < 8300
-        );
+        assert!(noisy.clipped && noisy.output.ends_with("done") && noisy.output.len() == 8192);
         let changed = run("/bin/sh -c 'echo new > \"shared file\"'")?;
         assert!(changed.success && changed.changes() == ["Changed during run · unstaged diff"]);
         let after = stamp(&dir)?;
@@ -938,7 +1067,9 @@ mod tests {
                 .clone()
                 .unwrap();
             assert!(field.read(cx).focus.is_focused(w));
-            field.update(cx, |f, cx| f.replace_draft("/usr/bin/touch marker", cx));
+            field.update(cx, |f, cx| {
+                f.replace_draft("/bin/sh -c 'touch marker && seq 1 160'", cx)
+            });
         })
         .unwrap();
         key(cx, "enter");
@@ -961,6 +1092,47 @@ mod tests {
                 .as_ref()
                 .unwrap();
             assert!(field.read(cx).focus.is_focused(w));
+        })
+        .unwrap();
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(760.), gpui::px(540.)));
+        cx.run_until_parked();
+        let offset = |cx: &mut gpui::TestAppContext| {
+            h.update(cx, |r, _, _| {
+                let scroll = r.tool().test_scroll().unwrap();
+                (scroll.offset().y, scroll.max_offset().height)
+            })
+            .unwrap()
+        };
+        key(cx, "pagedown");
+        assert!(offset(cx).0 < gpui::px(0.));
+        h.update(cx, |r, w, cx| {
+            let check = &r.tool().patch.as_ref().unwrap().check;
+            let field = check.field.as_ref().unwrap();
+            assert!(field.read(cx).focus.is_focused(w));
+            field.update(cx, |f, cx| f.replace_draft("draft command", cx));
+        })
+        .unwrap();
+        key(cx, "tab");
+        assert_eq!(offset(cx).0, gpui::px(0.));
+        key(cx, "pagedown");
+        assert!(offset(cx).0 < gpui::px(0.));
+        key(cx, "end");
+        let (y, max) = offset(cx);
+        assert!(max > gpui::px(1000.));
+        assert_eq!(y, -max);
+        key(cx, "pageup");
+        assert!(offset(cx).0 > y);
+        key(cx, "home");
+        assert_eq!(offset(cx).0, gpui::px(0.));
+        key(cx, "enter");
+        assert!(cx.pending_prompt().is_none());
+        key(cx, "escape");
+        h.update(cx, |r, w, cx| {
+            let check = &r.tool().patch.as_ref().unwrap().check;
+            assert!(check.reader.is_none());
+            let field = check.field.as_ref().unwrap().read(cx);
+            assert!(field.focus.is_focused(w));
+            assert_eq!(field.value(), "draft command");
         })
         .unwrap();
         key(cx, "escape");
