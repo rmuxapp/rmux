@@ -674,8 +674,11 @@ even when you are reviewing Staged changes or a single file.
 Use quotes around arguments that include spaces. rmux starts the program
 directly with no interactive input, shell expansion, pipes or redirects.
 **Esc** stops the running process group. Closing Review also requests a
-stop. The time limit is 15 minutes. Programs that detach from the group
-can outlive it.
+stop. The time limit is 15 minutes. A helper watches the app connection
+and stops the group if rmux exits unexpectedly. Workers still in the
+group also stop when the command finishes, even on success. Programs
+that start a separate session or process group can continue running.
+Use a regular terminal for long-lived services.
 
 **Last run** shows the command, local start time, short commit ID, elapsed
 time and process exit status. Open Tests to see the last 8 KiB of combined

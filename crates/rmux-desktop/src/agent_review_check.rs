@@ -105,7 +105,7 @@ impl Plan {
         use std::{
             io::{ErrorKind, Read},
             os::fd::OwnedFd,
-            os::unix::{net::UnixStream, process::CommandExt},
+            os::unix::net::UnixStream,
             process::{Command, Stdio},
         };
         let dir = &self.checkout.root;
@@ -136,8 +136,7 @@ impl Plan {
             .args(&self.args[1..])
             .stdin(Stdio::null())
             .stdout(OwnedFd::from(writer.try_clone()?))
-            .stderr(OwnedFd::from(writer))
-            .process_group(0);
+            .stderr(OwnedFd::from(writer));
         for name in [
             "GIT_DIR",
             "GIT_INDEX_FILE",
@@ -152,8 +151,7 @@ impl Plan {
             .strftime("%H:%M:%S")
             .to_string();
         let start = Instant::now();
-        let mut child = cmd
-            .spawn()
+        let mut child = crate::agent_check_guard::Run::spawn(&mut cmd)
             .context("Cannot start the command. Check the executable and permissions.")?;
         drop(cmd);
         let mut tail = Vec::new();
@@ -182,12 +180,6 @@ impl Plan {
             let batch = drain();
             let cancelled = stop.load(Ordering::Acquire);
             if cancelled || start.elapsed() >= limit || batch.is_err() {
-                // The direct child has not been reaped. Its PID still owns this group.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-                let _ = child.kill();
-                child.wait()?;
                 batch?;
                 break (
                     if cancelled { "Stopped" } else { "Timed out" }.into(),
@@ -206,6 +198,7 @@ impl Plan {
                 std::thread::sleep(Duration::from_millis(35));
             }
         };
+        drop(child);
         let elapsed = start.elapsed();
         let finished = stamp(dir)
             .ok()

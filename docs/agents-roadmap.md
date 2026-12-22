@@ -510,5 +510,22 @@ a local test script against a temporary linked checkout, then changed
 the tracked source and refreshed at 1280 × 880 dark and 720 × 740 light.
 The comparison excludes untracked and ignored files, transient changes
 between samples and external dependencies. Exit status cannot prove
-individual test coverage. Detached descendants and abrupt app exit still
-need lifecycle validation.
+individual test coverage.
+
+### Review command cleanup
+
+On Unix a dedicated helper owns a process group for each Review test.
+It watches a private socket and stops its group if the app disappears.
+Normal completion, cancellation and timeout also clean up workers in
+the group. The helper accepts no program name, target PID or output.
+
+Six focused tests passed on macOS. Killing a fixture parent closed the
+shell and worker output channel while an unrelated process survived.
+Other cases covered a background worker after normal command exit, loss
+of the helper, timeout, Stop, command results and keyboard confirmation.
+The combined desktop and CLI debug build passed. The built desktop
+helper rejected a bad handshake and stopped its shell and worker on
+socket closure. A separate process calling setsid survived as expected
+and was explicitly cleaned up by the fixture. This is process-group
+cleanup only. Linux runtime and simultaneous loss of the helper and app
+remain unverified.
