@@ -45,6 +45,18 @@ impl LaunchSettings {
         split: bool,
         only: bool,
     ) -> Result<(PreparedTerminal, Option<PreparedTerminal>)> {
+        self.prepare_checked(path, cmd, environment, split, only, || Ok(()))
+    }
+
+    fn prepare_checked<G>(
+        self,
+        path: &Path,
+        cmd: &[std::ffi::OsString],
+        environment: &[(std::ffi::OsString, std::ffi::OsString)],
+        split: bool,
+        only: bool,
+        authorize: impl FnOnce() -> Result<G>,
+    ) -> Result<(PreparedTerminal, Option<PreparedTerminal>)> {
         let Self {
             scroll,
             colors,
@@ -62,6 +74,7 @@ impl LaunchSettings {
             let first = if only {
                 shell()?
             } else {
+                let _authorization = authorize()?;
                 TerminalView::prepare(
                     Session::command_in_with_environment(
                         cmd,
@@ -1290,7 +1303,10 @@ impl Root {
             .then(|| cx.background_executor().clone());
         let focus = b.focus.clone();
         self.command_launching = true;
-        self.tool().memory = Default::default();
+        let attachment = attachment.map(|note| {
+            let permission = self.tool().memory.begin_share(&note);
+            (note, permission)
+        });
         self.tool().busy = true;
         focus.focus(w);
         self.tool().message = "Preparing workspace…".into();
@@ -1328,7 +1344,10 @@ impl Root {
                 vec![]
             } else {
                 let prompt = match &attachment {
-                    Some(note) => note.prompt(&dir, provider, &task)?,
+                    Some((note, permission)) => {
+                        note.check_permission(permission)?;
+                        note.prompt(&dir, provider, &task)?
+                    }
                     None => task,
                 };
                 command(provider, &prompt)?
@@ -1337,10 +1356,10 @@ impl Root {
                 .map(|(file, item, spec)| agent_tasks::Run::start(&file, item, spec))
                 .transpose()?;
             let attempt = (|| -> Result<_> {
-                let path = if isolate {
-                    git::create(&dir, &base, &branch)?
-                } else {
-                    dir.clone()
+                let tree = isolate.then(|| git::plan(&dir, &base, &branch)).transpose()?;
+                let path = match &tree {
+                    Some(plan) => plan.create()?,
+                    None => dir.clone(),
                 };
                 if let Some(run) = &mut run {
                     match git::task_checkout(&path) {
@@ -1349,15 +1368,25 @@ impl Root {
                         Err(_) => {} // Plain folders can still host a terminal.
                     }
                 }
-                if let Some(note) = &attachment {
-                    note.recheck(&dir, provider)?;
-                }
                 let (first, second) = LaunchSettings {
                     scroll,
                     colors,
                     palette,
                 }
-                .prepare(&path, &cmd, &environment, split, only)?;
+                .prepare_checked(&path, &cmd, &environment, split, only, || {
+                    #[cfg(unix)]
+                    if let Some(plan) = &tree {
+                        plan.verify_checkout()?;
+                    }
+                    if let Some(run) = &run {
+                        let board = agent_tasks::load(&run.path)?;
+                        ensure!(board.get(run.item.id) == Some(&run.item) && board.host_allows(&run.item),
+                            "Task changed or was cancelled before launch.");
+                    }
+                    attachment.as_ref().map(|(note, permission)| {
+                        note.authorize(&dir, provider, permission)
+                    }).transpose()
+                })?;
                 if let Some(capture) = &capture {
                     capture.protect_shutdown(&first.session, &executor);
                 }
@@ -1380,6 +1409,7 @@ impl Root {
                     let current = r.dashboard.as_ref().is_some_and(|b| b.focus == focus);
                     if current {
                         r.tool().busy = false;
+                        r.tool().memory.finish();
                     }
                     let result = (|| -> Result<()> {
                         let (path, first, second, capture, run, usage) = result?;

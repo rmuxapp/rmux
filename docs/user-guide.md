@@ -534,10 +534,20 @@ Notes are plain text beside the settings file in
 `config.json.agent-memory.json` for the default profile. Each exact
 resolved folder has its own note, up to 4096 bytes across 128 projects
 with a 2 MiB file limit. On Unix rmux also checks the folder’s device
-and inode. A new isolated worktree can receive the source folder’s
-explicitly attached note on launch. Existing worktrees and subfolders
+and inode. On macOS and Linux, the editor shows the source branch or
+detached commit when the folder belongs to a Git repository. The note
+belongs to the folder across branches. If the repository, branch or
+detached commit changes after review, reopen memory and attach again.
+A new isolated worktree can receive the source folder’s explicitly
+attached note on launch. Existing worktrees and subfolders
 have separate notes. Privacy mode hides memory and clears pending
 attachments and drafts.
+
+rmux checks permission again just before starting the provider. Closing
+the launcher, changing profiles or enabling privacy mode before that
+check cancels sharing. Saving a replacement note or deleting and recreating
+the same text also requires a new review. If a worktree was already
+created during preparation, rmux leaves it available for inspection.
 
 Saving a note alone sends nothing. Launching with an attachment sends
 the combined prompt as a command argument, which may appear in process

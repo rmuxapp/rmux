@@ -182,6 +182,7 @@ impl WorktreePlan {
     }
 }
 
+#[cfg(test)]
 pub(super) fn create(dir: &Path, base: &str, branch: &str) -> Result<PathBuf> {
     plan(dir, base, branch)?.create()
 }

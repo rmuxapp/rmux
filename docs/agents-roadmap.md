@@ -626,3 +626,23 @@ hook sent numeric usage through the local rmuxctl executable. Offscreen
 GPUI rendered sample Codex and Claude data and the snoozed Inbox at
 1280 × 880 dark and Claude at 660 × 780 light. Live provider delivery,
 OS notification banners and physical sleep behavior remain unverified.
+
+### Phase 3 follow-up — project memory at launch
+
+The memory editor shows the source branch or detached revision on Unix
+and separates local storage from the single-launch sharing decision.
+A save gives each note a fresh revision. Recreating identical text
+cannot reuse an earlier attachment. The launcher keeps permission
+revocable during background work, rechecks the repository and note
+before spawning the provider and coordinates that handoff with rmux
+saves and deletes. Isolated launches also verify the created checkout
+on Unix. Task launches recheck the saved assignment and host eligibility.
+
+17 focused macOS tests and the desktop development build passed. Virtual
+windows exercised privacy revocation after queuing a launch and a successful
+local PTY fixture delivery. Storage fixtures checked legacy note upgrades,
+branch changes, deletion conflicts and identical replacement notes.
+Offscreen GPUI rendered sample notes at 1280 × 880 dark and 690 × 740
+light. The final check cannot retract an already dispatched prompt or
+prevent external filesystem changes after verification. Live provider
+handling and native keyboard accessibility remain unverified.

@@ -1,6 +1,9 @@
 //! User-written project notes. Attachments are one-shot and are never part of a task spec.
 use super::*;
+#[cfg(unix)]
+use crate::git_context::Repository;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Weak};
 use std::{fs, io::Read};
 
 const MAX_FILE: u64 = 2 * 1024 * 1024;
@@ -69,6 +72,9 @@ fn validate(text: &str) -> Result<()> {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Note {
+    // A deleted and recreated note needs a new review, even for identical text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
     folder: Folder,
     text: String,
 }
@@ -127,14 +133,15 @@ enum Change {
     Save(Folder, Option<Note>, String),
     Delete(Note),
 }
+fn note_lock(path: &Path) -> Result<Arc<crate::recovery::Lease>> {
+    crate::recovery::Lease::acquire_with_wait(path.into(), Duration::from_millis(200))
+        .context("Project memory is busy. Try again.")
+}
 fn change(path: &Path, dir: &Path, op: Change) -> Result<(Option<Folder>, Vec<Note>)> {
     let _lock = if matches!(op, Change::Read) {
         None
     } else {
-        Some(
-            crate::recovery::Lease::acquire(path.into())
-                .context("Project memory is busy. Try again.")?,
-        )
+        Some(note_lock(path)?)
     };
     let mut notes = load(path)?;
     // A missing folder must not prevent deleting an orphaned note.
@@ -153,6 +160,10 @@ fn change(path: &Path, dir: &Path, op: Change) -> Result<(Option<Folder>, Vec<No
                 "Project memory changed elsewhere. Reopen before saving."
             );
             let note = Note {
+                revision: Some(
+                    getrandom::u64()
+                        .map_err(|_| anyhow::anyhow!("Cannot identify this note revision"))?,
+                ),
                 folder: expected,
                 text,
             };
@@ -186,20 +197,46 @@ pub(super) struct Attachment {
     directory: PathBuf,
     provider: usize,
     note: Note,
+    #[cfg(unix)]
+    repository: Repository,
 }
 impl Attachment {
-    pub(super) fn recheck(&self, dir: &Path, provider: usize) -> Result<()> {
+    fn recheck(&self, dir: &Path, provider: usize) -> Result<()> {
         ensure!(
             provider == self.provider
                 && dir == self.directory
                 && Folder::resolve(dir)? == self.note.folder,
             "Project or provider changed. Review memory again."
         );
+        #[cfg(unix)]
+        ensure!(
+            Repository::inspect(dir)? == self.repository,
+            "Repository or branch changed. Review memory again."
+        );
         ensure!(
             load(&self.file)?.contains(&self.note),
             "Project memory changed or was deleted. Review it again."
         );
         Ok(())
+    }
+    pub(super) fn check_permission(&self, permission: &Weak<PathBuf>) -> Result<()> {
+        ensure!(
+            permission.upgrade().as_deref() == Some(&self.file),
+            "Project memory sharing was cancelled. Review the note again."
+        );
+        Ok(())
+    }
+    pub(super) fn authorize(
+        &self,
+        dir: &Path,
+        provider: usize,
+        permission: &Weak<PathBuf>,
+    ) -> Result<Arc<crate::recovery::Lease>> {
+        // Coordinate with saves and deletes through the handoff to the PTY.
+        let guard = note_lock(&self.file)?;
+        self.recheck(dir, provider)?;
+        self.check_permission(permission)?;
+        Ok(guard)
     }
     pub(super) fn prompt(&self, dir: &Path, provider: usize, task: &str) -> Result<String> {
         self.recheck(dir, provider)?;
@@ -219,11 +256,28 @@ impl Attachment {
 pub(super) struct Memory {
     pub(super) editor: Option<Editor>,
     pub(super) attached: Option<Attachment>,
+    // The launcher is the sole owner. Closing it or entering privacy mode
+    // invalidates work already queued on the background executor.
+    pending: Option<Arc<PathBuf>>,
+}
+impl Memory {
+    pub(super) fn begin(&mut self, file: PathBuf) -> Weak<PathBuf> {
+        self.attached = None;
+        Arc::downgrade(self.pending.insert(Arc::new(file)))
+    }
+    pub(super) fn begin_share(&mut self, note: &Attachment) -> Weak<PathBuf> {
+        self.begin(note.file.clone())
+    }
+    pub(super) fn finish(&mut self) {
+        self.pending = None;
+    }
 }
 pub(super) struct Editor {
     file: PathBuf,
     dir: PathBuf,
     folder: Option<Folder>,
+    #[cfg(unix)]
+    repository: Option<Repository>,
     notes: Vec<Note>,
     field: Entity<TextField>,
     other: Option<usize>,
@@ -243,14 +297,26 @@ impl Editor {
     }
 }
 
+impl Root {
+    pub(in crate::window_view) fn enforce_memory_settings(&mut self, cx: &App) {
+        if let Some(b) = &mut self.dashboard {
+            b.tools.forget_memory(cx);
+        }
+    }
+}
 impl Tools {
     pub(in crate::window_view::agent_dashboard) fn forget_memory(&mut self, cx: &App) {
         let file = profile(cx);
         if self
             .memory
-            .editor
-            .as_ref()
-            .is_some_and(|e| Some(&e.file) != file.as_ref())
+            .pending
+            .as_deref()
+            .is_some_and(|p| Some(p) != file.as_ref())
+            || self
+                .memory
+                .editor
+                .as_ref()
+                .is_some_and(|e| Some(&e.file) != file.as_ref())
             || self
                 .memory
                 .attached
@@ -306,11 +372,18 @@ impl Root {
         let focus = board.focus.clone();
         t.busy = true;
         t.message.clear();
-        t.memory.attached = None;
+        let permission = t.memory.begin(file.clone());
         let job = cx.background_executor().spawn({
             let file = file.clone();
             let dir = dir.clone();
-            async move { change(&file, &dir, op) }
+            async move {
+                let (folder, notes) = change(&file, &dir, op)?;
+                #[cfg(unix)]
+                let repository = Repository::inspect(&dir).ok();
+                #[cfg(not(unix))]
+                let repository = ();
+                Ok::<_, anyhow::Error>((folder, notes, repository))
+            }
         });
         cx.spawn_in(w, async move |root, cx| {
             let result = job.await;
@@ -325,12 +398,14 @@ impl Root {
                     let t = &mut board.tools;
                     t.busy = false;
                     cx.notify();
-                    if profile(cx).as_ref() != Some(&file) || t.repo(cx) != dir {
+                    let valid = permission.strong_count() != 0;
+                    t.memory.finish();
+                    if !valid || profile(cx).as_ref() != Some(&file) || t.repo(cx) != dir {
                         t.memory = Memory::default();
                         t.message = "Project or profile changed. Reopen memory.".into();
                         return;
                     }
-                    let (folder, notes) = match result {
+                    let (folder, notes, _repository) = match result {
                         Ok(data) => data,
                         Err(e) => {
                             t.message = e.to_string();
@@ -364,6 +439,8 @@ impl Root {
                         file,
                         dir,
                         folder,
+                        #[cfg(unix)]
+                        repository: _repository,
                         notes,
                         field,
                         other: None,
@@ -413,7 +490,15 @@ impl Root {
                 self.memory_request(Change::Save(folder.unwrap(), current, text), w, cx);
             }
             "a" if !dirty && e.other.is_none() && current.is_some() => {
+                #[cfg(unix)]
+                let Some(repository) = e.repository.clone() else {
+                    t.message =
+                        "Cannot verify the repository. Check the folder and reopen memory.".into();
+                    return true;
+                };
                 t.memory.attached = Some(Attachment {
+                    #[cfg(unix)]
+                    repository,
                     file: e.file.clone(),
                     directory: e.dir.clone(),
                     provider: t.provider,
@@ -553,24 +638,41 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
         .map(|n| &n.folder.path)
         .or_else(|| e.folder.as_ref().map(|f| &f.path))
         .unwrap_or(&e.dir);
+    let mut context = row().child(badge(
+        if other {
+            "Saved folder · Delete only"
+        } else {
+            "Launch folder"
+        },
+        color::accent(),
+    ));
+    #[cfg(unix)]
+    if !other && let Some(Repository::Git { head, .. }) = &e.repository {
+        let reference = if let Some(commit) = head.strip_prefix("detached ") {
+            format!("Detached · {}", &commit[..8])
+        } else {
+            format!("Branch · {head}")
+        };
+        context = context.child(muted(reference).truncate().min_w_0().ml_auto());
+    }
     let mut body = panel()
-        .p_5()
+        .p_4()
         .gap_3()
         .child(
             row()
+                .gap_3()
                 .child(action("escape", "‹ Launch", cx))
                 .child(title("Project memory")),
         )
-        .child(badge(
-            if other {
-                "Other folder · Read only"
-            } else {
-                "Launch folder"
-            },
-            color::accent(),
-        ))
-        .child(div().text_sm().child(dir.display().to_string()))
-        .child(muted("Notes are saved in plain text on this device. Keep secrets out.").text_xs());
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(context)
+                .child(div().text_sm().child(dir.display().to_string())),
+        )
+        .child(muted("Saved as plain text on this device. Keep secrets out.").text_xs());
     if other {
         body=body.child(muted("Open this folder in the launcher to edit its note. You can delete it here even if the folder has moved."));
     } else if e.folder.is_none() {
@@ -611,7 +713,7 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
     }
     let mut actions = row();
     if dirty {
-        actions = actions.child(primary(action("s", "Save locally", cx)));
+        actions = actions.child(primary(action("s", "Save locally", cx)).py_1().ml_auto());
     } else {
         if current.is_some() {
             actions = actions.child(action("d", "Delete", cx).text_color(color::danger()));
@@ -622,8 +724,23 @@ pub(super) fn view(t: &Tools, cx: &Cx) -> Div {
             } else {
                 "Claude Code"
             };
-            body=body.child(muted(format!("Attach appends this note to the task sent to {provider} as a command argument for this launch only. The provider may keep a copy.")).text_sm());
-            actions = actions.child(primary(action("a", "Attach once", cx)));
+            #[cfg(unix)]
+            let verified = e.repository.is_some();
+            #[cfg(not(unix))]
+            let verified = true;
+            if verified {
+                body = body.child(div().flex().flex_col().gap_1().p_3().rounded_md().bg(color::background())
+                    .child(title(format!("Share once with {provider}")).text_sm())
+                    .child(muted("Launch appends this note to the prompt. It can appear in process listings and provider history.").text_sm()));
+                actions = actions.child(primary(action("a", "Attach once", cx)).py_1().ml_auto());
+            } else {
+                body = body.child(
+                    muted(
+                        "Cannot verify the repository. Check the launch folder and reopen memory.",
+                    )
+                    .text_color(color::warning()),
+                );
+            }
         }
         if e.notes.iter().any(|n| Some(&n.folder) != e.folder.as_ref()) {
             body = body.child(row().child(action("left", "Previous", cx)).child(action(
@@ -641,6 +758,46 @@ mod tests {
     use super::{Attachment, Change, Folder, change, load, validate};
     use std::fs;
 
+    #[cfg(unix)]
+    #[test]
+    fn agent_memory_rechecks_repository_and_revision_at_launch() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path();
+        let file = path.join("notes.json");
+        let git = path.join(".git");
+        fs::create_dir(&git)?;
+        let head = git.join("HEAD");
+        fs::write(&head, "ref: refs/heads/main")?;
+        let folder = Folder::resolve(path)?;
+        let save = || Change::Save(folder.clone(), None, "reviewed".into());
+        let note = change(&file, path, save())?.1.remove(0);
+        let attachment = Attachment {
+            file: file.clone(),
+            directory: path.into(),
+            provider: 1,
+            note: note.clone(),
+            repository: super::Repository::inspect(path)?,
+        };
+        let mut memory = super::Memory::default();
+        let permission = memory.begin_share(&attachment);
+        let lock = attachment.authorize(path, 1, &permission)?;
+        assert!(change(&file, path, Change::Delete(note.clone())).is_err());
+        drop(lock);
+        fs::write(&head, "ref: refs/heads/other")?;
+        assert!(attachment.authorize(path, 1, &permission).is_err());
+        fs::write(&head, "ref: refs/heads/main")?;
+        attachment.authorize(path, 1, &permission)?;
+        memory.finish();
+        assert!(attachment.authorize(path, 1, &permission).is_err());
+        let permission = memory.begin_share(&attachment);
+        change(&file, path, Change::Delete(note.clone()))?;
+        let recreated = change(&file, path, save())?.1.remove(0);
+        assert_ne!(note.revision, recreated.revision);
+        assert!(attachment.authorize(path, 1, &permission).is_err());
+        assert!(change(&file, path, Change::Delete(note)).is_err());
+        Ok(())
+    }
+
     #[test]
     fn agent_memory_is_scoped_and_rejects_conflicting_edits() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -654,7 +811,23 @@ mod tests {
         assert!(!file.exists());
         let save = || Change::Save(folder.clone(), None, "first".into());
         let first = change(&file, &a, save())?.1.remove(0);
+        // Old notes have no revision. An explicit save upgrades the record.
+        let mut legacy = first.clone();
+        legacy.revision = None;
+        let bytes = serde_json::to_vec(&[legacy.clone()])?;
+        fs::write(&file, &bytes)?;
+        assert_eq!(load(&file)?, vec![legacy.clone()]);
+        let first = change(
+            &file,
+            &a,
+            Change::Save(folder.clone(), Some(legacy), "first".into()),
+        )?
+        .1
+        .remove(0);
+        assert!(first.revision.is_some());
         let attach = Attachment {
+            #[cfg(unix)]
+            repository: crate::git_context::Repository::inspect(&a)?,
             file: file.clone(),
             directory: a.clone(),
             provider: 0,
@@ -761,11 +934,34 @@ mod tests {
         cx.simulate_keystrokes(h.into(), "m");
         cx.run_until_parked();
         cx.simulate_keystrokes(h.into(), "a");
-        cx.update(|cx| {
+        // Queue the launch and revoke permission before its background
+        // preparation runs. No provider process should see the attachment.
+        let marker = tmp.path().join("started");
+        let dest = marker.clone();
+        h.update(cx, |r, w, cx| {
+            for (i, value) in [(3, "Check the tests"), (4, "Fixture")] {
+                r.tool().fields[i].update(cx, |f, cx| f.replace_draft(value, cx));
+            }
+            r.launch_with(w, cx, None, move |_, prompt| {
+                assert!(prompt.ends_with("a\ns"));
+                Ok(vec!["/usr/bin/touch".into(), dest.into_os_string()])
+            });
+            assert!(r.tool().busy);
             prefs.agents_privacy = true;
             cx.set_global(prefs.clone());
-        });
+        })
+        .unwrap();
         cx.run_until_parked();
+        h.update(cx, |r, _, _| {
+            assert_eq!(r.workspace_state.entries.len(), 2);
+            assert!(
+                r.tool().message.contains("sharing was cancelled"),
+                "{}",
+                r.tool().message
+            );
+        })
+        .unwrap();
+        assert!(!marker.exists());
         h.update(cx, |r, _, cx| {
             assert!(r.tool().attachment(cx).ok().flatten().is_none())
         })

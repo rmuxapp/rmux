@@ -232,11 +232,13 @@ impl WorkspaceWindow {
             agent_dashboard::feed::clear_if_disabled(cx);
             crate::agent_channel::enforce_preferences(cx);
             this.enforce_device_settings(cx);
+            this.enforce_memory_settings(cx);
             cx.notify();
         }).detach();
         cx.observe_global::<preferences::AppearanceBaseline>(|this, cx| {
             crate::agent_channel::enforce_preferences(cx);
             this.enforce_device_settings(cx);
+            this.enforce_memory_settings(cx);
             if this.settings_state.is_some() { cx.notify(); }
         }).detach();
         cx.observe_global::<preferences::LastSettingsSave>(|this, cx| {

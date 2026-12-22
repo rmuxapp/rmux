@@ -1,5 +1,6 @@
 //! Exact provider session references for explicitly opted-in local launches.
 //! No transcript contents or terminal text are read by this module.
+use crate::git_context::Repository;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,44 +19,6 @@ pub struct Target {
     identity: Option<[u64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repository: Option<Repository>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-enum Repository {
-    Plain,
-    Git {
-        worktree: [u64; 2],
-        common: [u64; 2],
-        head: String,
-    },
-}
-
-impl Repository {
-    fn inspect(project: &Path) -> Result<Self> {
-        #[cfg(unix)]
-        {
-            use crate::git_context::{common_directory, discover, full_branch_at};
-            use std::os::unix::fs::MetadataExt;
-            let Some(git) = discover(&project.canonicalize()?)? else {
-                return Ok(Self::Plain);
-            };
-            let identity = |path: &Path| -> Result<_> {
-                let meta = path.metadata()?;
-                Ok([meta.dev(), meta.ino()])
-            };
-            Ok(Self::Git {
-                worktree: identity(&git)?,
-                common: identity(&common_directory(&git)?)?,
-                head: full_branch_at(&git).context("Cannot verify Git HEAD")?,
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = project;
-            anyhow::bail!("Recovery is unavailable on this platform")
-        }
-    }
 }
 
 pub fn enabled(cx: &gpui::App) -> bool {

@@ -1,7 +1,45 @@
 //! Small, bounded Git HEAD discovery, called only on a background executor.
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::{fs::File, io::Read, path::Path};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Repository {
+    Plain,
+    Git {
+        worktree: [u64; 2],
+        common: [u64; 2],
+        head: String,
+    },
+}
+
+impl Repository {
+    pub(crate) fn inspect(project: &Path) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Some(git) = discover(&project.canonicalize()?)? else {
+                return Ok(Self::Plain);
+            };
+            let identity = |path: &Path| -> Result<_> {
+                let meta = path.metadata()?;
+                Ok([meta.dev(), meta.ino()])
+            };
+            Ok(Self::Git {
+                worktree: identity(&git)?,
+                common: identity(&common_directory(&git)?)?,
+                head: full_branch_at(&git).context("Cannot verify Git HEAD")?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = project;
+            anyhow::bail!("Recovery is unavailable on this platform")
+        }
+    }
+}
 
 fn small_text(path: &Path) -> Result<String> {
     ensure!(path.is_file(), "Missing Git metadata");
