@@ -42,6 +42,35 @@ The Summary briefing currently has no recipient or send action.
 - [ ] Secure terminal access with reconnect and input ownership checks.
 - [ ] Remote launch and resume with target confirmation and duplicate request protection.
 
+## Phase 5 · Scheduled tasks and workflows
+
+Planned after the first four phases. Dependency gates determine which tasks
+are ready. A schedule determines when to create a new run. Start locally
+while rmux is running, then support a designated always-on remote host.
+
+- [ ] **Agents → Schedules**. Schedule a saved task or an entire workflow.
+  Review the prompt, provider, model, target repository, starting revision,
+  isolated worktrees and dependencies before enabling a schedule. Support
+  keyboard access to create, test, pause, resume and delete.
+- [ ] **Timing**. Offer one-time runs, recurring presets and five-field cron
+  expressions with an explicit time zone. Preview the next three runs.
+  Test invalid dates, daylight saving transitions and time zone changes.
+- [ ] **Permissions**. Queue for review by default. Allow unattended launch
+  only with explicit approval for the reviewed configuration. Require new
+  approval when prompts, tools, permissions or targets change. Respect
+  privacy mode and disabled Agents. Never bypass provider approval prompts.
+- [ ] **Recovery**. Persist each scheduled occurrence once across windows,
+  restarts and sleep. Skip overlapping runs by default. Record missed runs
+  and offer one catch-up run without replaying the backlog. Check partial
+  team failures and preserve completed work on retry.
+- [ ] **Limits and history**. Support runtime and concurrency caps. Show cost
+  limits where enforceable and explain missing provider data. Record run
+  status, skip reasons and links to the terminal, review and worktree.
+  Surface failures and approval requests in Inbox with optional alerts.
+- [ ] **Remote follow-up**. Bind a schedule to one authorized host. Verify
+  that reconnecting, revoking a host or changing ownership cannot duplicate
+  a launch or silently move execution to a different computer.
+
 ## Validation
 
 Use the mise tasks for focused coverage. Check real desktop layouts at narrow and wide widths and exercise keyboard-only operation. Test local functionality offline. Validate remote boundaries, disconnects and revocation before enabling remote features. Native Windows runtime validation remains deferred. Publication is a separate decision.
