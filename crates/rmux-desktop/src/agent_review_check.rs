@@ -1,17 +1,35 @@
 //! Explicit, review-local test evidence. Never infer a process exit from a PTY.
 use super::*;
 use anyhow::{Context as _, Result};
-use ring::digest::{Context as Hash, SHA256};
+use ring::digest::SHA256;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-type Stamp = [u8; 32];
+type Digest = [u8; 32];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::window_view::agent_dashboard::tools) struct Stamp {
+    head: Digest,
+    staged: Digest,
+    unstaged: Digest,
+    // Never open untracked files. Preserve tracked evidence if enumeration
+    // fails or exceeds the Git output limit.
+    paths: Option<(Digest, usize)>,
+}
+fn digest(data: &[u8]) -> Digest {
+    ring::digest::digest(&SHA256, data)
+        .as_ref()
+        .try_into()
+        .unwrap()
+}
+fn path_summary(bytes: &[u8]) -> (Digest, usize) {
+    (digest(bytes), bytes.iter().filter(|&&b| b == 0).count())
+}
 fn stamp(dir: &Path) -> Result<Stamp> {
-    let mut hash = Hash::new(&SHA256);
-    for cached in [false, true] {
+    let head = git::git(dir, &["rev-parse", "--verify", "HEAD"])?;
+    let patch = |cached: bool| -> Result<Digest> {
         let mut args = vec![
             "diff",
             "--no-ext-diff",
@@ -22,15 +40,26 @@ fn stamp(dir: &Path) -> Result<Stamp> {
             "--ignore-submodules=none",
         ];
         if cached {
-            args.push("--cached");
+            args.extend(["--cached", "HEAD"]);
         }
-        args.extend(["HEAD", "--"]);
-        let patch = git::git(dir, &args)?;
-        hash.update(&(patch.len() as u64).to_be_bytes());
-        hash.update(patch.as_bytes());
-    }
-    hash.update(git::git(dir, &["rev-parse", "--verify", "HEAD"])?.as_bytes());
-    Ok(hash.finish().as_ref().try_into().unwrap())
+        args.push("--");
+        Ok(digest(&git::git_bytes(dir, &args)?))
+    };
+    let staged = patch(true)?;
+    let unstaged = patch(false)?;
+    let paths = git::git_bytes(dir, &["ls-files", "--others", "--exclude-standard", "-z"])
+        .ok()
+        .map(|bytes| path_summary(&bytes));
+    ensure!(
+        head == git::git(dir, &["rev-parse", "--verify", "HEAD"])?,
+        "HEAD moved while checking files."
+    );
+    Ok(Stamp {
+        head: digest(head.as_bytes()),
+        staged,
+        unstaged,
+        paths,
+    })
 }
 
 struct Last {
@@ -46,13 +75,51 @@ struct Last {
     current: Option<Stamp>,
 }
 impl Last {
-    fn comparison(&self) -> (&'static str, bool) {
-        match self.finished {
-            None => ("Checkout unverified at exit", false),
-            Some(end) if end != self.before => ("Tracked changes during run", false),
-            _ if self.current.is_none() => ("Refresh to check tracked files", false),
-            _ if self.current != Some(self.before) => ("Tracked changes since run", false),
-            _ => ("Tracked files matched at last check", true),
+    fn changes(&self) -> Vec<String> {
+        let mut notices = Vec::new();
+        let Some(exit) = self.finished else {
+            return vec!["Checkout unverified at exit".into()];
+        };
+        let mut compare = |from: Stamp, to: Stamp, when: &str| {
+            let mut changed = vec![];
+            if from.head != to.head {
+                changed.push("HEAD");
+            }
+            if from.staged != to.staged {
+                changed.push("staged diff");
+            }
+            if from.unstaged != to.unstaged {
+                changed.push("unstaged diff");
+            }
+            if let (Some(a), Some(b)) = (from.paths, to.paths)
+                && a != b
+            {
+                changed.push("untracked paths");
+            }
+            if !changed.is_empty() {
+                notices.push(format!("{when} · {}", changed.join(", ")));
+            }
+        };
+        compare(self.before, exit, "Changed during run");
+        if let Some(current) = self.current {
+            compare(exit, current, "Changed since run");
+        } else {
+            notices.push("Refresh to check files".into());
+        }
+        if self.before.paths.is_none()
+            || exit.paths.is_none()
+            || self.current.is_some_and(|s| s.paths.is_none())
+        {
+            notices.push("Untracked paths unverified".into());
+        }
+        notices
+    }
+    fn coverage(&self) -> String {
+        match self.current.and_then(|s| s.paths) {
+            Some((_, 0)) => "No untracked paths at last check".into(),
+            Some((_, 1)) => "1 untracked path · Contents unchecked".into(),
+            Some((_, n)) => format!("{n} untracked paths · Contents unchecked"),
+            None => "Untracked path count unavailable".into(),
         }
     }
 }
@@ -479,39 +546,52 @@ pub(super) fn available(cx: &App) -> bool {
 }
 pub(super) fn summary(r: &Review) -> Option<Div> {
     let last = r.check.last.as_ref()?;
-    let (label, matched) = last.comparison();
-    Some(
-        panel()
-            .child(
-                row()
-                    .child(title("Last run").text_sm().mr_1())
-                    .child(badge(
+    let changes = last.changes();
+    let mut card = panel()
+        .gap_2()
+        .child(
+            row()
+                .child(title("Last run").text_sm().mr_2())
+                .child(
+                    badge(
                         last.status.clone(),
                         if last.success {
                             color::success()
                         } else {
                             color::danger()
                         },
-                    ))
-                    .child(muted(format!(
-                        "{} · HEAD {} · {:.1}s",
-                        last.started,
-                        last.head,
-                        last.elapsed.as_secs_f32()
-                    )))
-                    .child(muted(label).text_color(if matched {
-                        color::muted()
-                    } else {
-                        color::warning()
-                    })),
-            )
-            .child(
-                div()
-                    .font_family(FONT_FAMILY)
-                    .text_sm()
-                    .child(last.command.clone()),
-            ),
-    )
+                    )
+                    .mr_2(),
+                )
+                .child(muted(format!(
+                    "{} · HEAD {} · {:.1}s",
+                    last.started,
+                    last.head,
+                    last.elapsed.as_secs_f32()
+                ))),
+        )
+        .child(
+            div()
+                .font_family(FONT_FAMILY)
+                .text_sm()
+                .child(last.command.clone()),
+        );
+    if changes.is_empty() {
+        card = card.child(muted(
+            "HEAD, tracked diffs and untracked paths matched at last check",
+        ));
+    }
+    for change in changes {
+        card = card.child(muted(change).text_color(color::warning()));
+    }
+    if r.check.field.is_some()
+        || last
+            .current
+            .is_some_and(|s| s.paths.is_some_and(|(_, n)| n > 0))
+    {
+        card = card.child(muted(last.coverage()).text_xs());
+    }
+    Some(card)
 }
 pub(super) fn view(r: &Review, field: &Entity<TextField>, w: &Window, cx: &Cx) -> Div {
     let running = r.check.cancel.is_some();
@@ -615,7 +695,7 @@ pub(super) fn view(r: &Review, field: &Entity<TextField>, w: &Window, cx: &Cx) -
             );
         }
     }
-    body.child(muted("Compares HEAD, the index and tracked edits before and after the run. Untracked and ignored files are excluded. Results stay in this review."))
+    body.child(muted("Compares HEAD, staged and unstaged diffs, and untracked paths. Untracked contents and ignored files are excluded. Results stay in this review."))
 }
 
 #[cfg(all(test, unix))]
@@ -642,7 +722,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         let run = |text: &str| plan(&dir, text)?.run(&stop, Duration::from_secs(5));
         let ok = run("/usr/bin/printf '%s' 'literal $(false)'")?;
-        assert!(ok.success && ok.comparison().1);
+        assert!(ok.success && ok.changes().is_empty());
         assert_eq!(ok.output, "literal $(false)");
         let failed = run("/bin/sh -c 'echo error >&2; exit 7'")?;
         assert!(!failed.success && failed.output.contains("error"));
@@ -654,12 +734,83 @@ mod tests {
                 && noisy.output.len() < 8300
         );
         let changed = run("/bin/sh -c 'echo new > \"shared file\"'")?;
-        assert!(changed.success && !changed.comparison().1);
+        assert!(changed.success && changed.changes() == ["Changed during run · unstaged diff"]);
         let after = stamp(&dir)?;
         git::git(&dir, &["add", "shared file"])?;
         assert_ne!(stamp(&dir)?, after);
         assert!(parse("test 'missing").is_err());
         assert!(parse("test\nagain").is_err());
+        Ok(())
+    }
+    #[test]
+    fn agent_review_check_separates_paths_index_and_worktree() -> Result<()> {
+        let (_d, dir) = git::fixture()?;
+        let file = dir.join("new file");
+        std::fs::write(&file, "before")?;
+        let mut result =
+            plan(&dir, "/usr/bin/true")?.run(&AtomicBool::new(false), Duration::from_secs(5))?;
+        assert_eq!(result.coverage(), "1 untracked path · Contents unchecked");
+        std::fs::write(&file, "different content")?;
+        result.current = Some(stamp(&dir)?);
+        assert!(result.changes().is_empty());
+        std::fs::rename(&file, dir.join("new name"))?;
+        result.current = Some(stamp(&dir)?);
+        assert_eq!(result.changes(), ["Changed since run · untracked paths"]);
+        git::git(&dir, &["add", "new name"])?;
+        result.current = Some(stamp(&dir)?);
+        assert_eq!(
+            result.changes(),
+            ["Changed since run · staged diff, untracked paths"]
+        );
+        std::fs::write(dir.join("new name"), "unstaged")?;
+        result.current = Some(stamp(&dir)?);
+        assert_eq!(
+            result.changes(),
+            ["Changed since run · staged diff, unstaged diff, untracked paths"]
+        );
+        // APFS rejects non-UTF-8 names. Exercise raw Git records directly.
+        let raw = super::path_summary(b"file-\xff\0line\nbreak\0");
+        assert_eq!(raw.1, 2);
+        assert_ne!(raw, super::path_summary(b"file-\xfe\0line\nbreak\0"));
+        // Simulate a failed path listing without losing the tracked edits.
+        result.current.as_mut().unwrap().paths = None;
+        assert_eq!(
+            result.changes(),
+            [
+                "Changed since run · staged diff, unstaged diff",
+                "Untracked paths unverified"
+            ]
+        );
+        result.current = None;
+        assert_eq!(result.changes(), ["Refresh to check files"]);
+        result.finished = None;
+        assert_eq!(result.changes(), ["Checkout unverified at exit"]);
+        Ok(())
+    }
+    #[test]
+    fn agent_review_check_head_and_ignored_output() -> Result<()> {
+        let (_d, dir) = git::fixture()?;
+        std::fs::write(dir.join(".git/info/exclude"), "generated.log\n")?;
+        let mut result = plan(&dir, "/usr/bin/touch generated.log")?
+            .run(&AtomicBool::new(false), Duration::from_secs(5))?;
+        assert!(result.changes().is_empty());
+        assert_eq!(result.coverage(), "No untracked paths at last check");
+        git::git(
+            &dir,
+            &[
+                "-c",
+                "user.email=review@example.org",
+                "-c",
+                "user.name=Review",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "New HEAD",
+            ],
+        )?;
+        result.current = Some(stamp(&dir)?);
+        assert_eq!(result.changes(), ["Changed since run · HEAD"]);
         Ok(())
     }
     #[test]
@@ -759,8 +910,11 @@ mod tests {
             let check = &r.tool().patch.as_ref().unwrap().check;
             assert!(check.field.is_none());
             assert_eq!(
-                check.last.as_ref().unwrap().comparison().0,
-                "Tracked changes since run"
+                check.last.as_ref().unwrap().changes(),
+                [
+                    "Changed during run · untracked paths",
+                    "Changed since run · unstaged diff"
+                ]
             );
             prefs.agents_privacy = true;
             cx.set_global(prefs);

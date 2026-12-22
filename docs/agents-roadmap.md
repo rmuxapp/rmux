@@ -1087,3 +1087,20 @@ Refreshing usage left the status age intact. Offscreen GPUI renders used
 synthetic Claude Code metrics at 1190 × 820 dark and 720 × 700 light.
 The narrow header now wraps its controls only when they need the space.
 Physical sleep, Linux runtime and live provider timing remain unverified.
+
+### Phase 1 follow-up — test evidence across edits
+
+Review compares the commit, staged diff, unstaged diff and non-ignored
+untracked paths independently. It reports changes between the start and
+exit snapshots separately from changes found on refresh. Untracked file
+contents are never inspected by this comparison. Missing path evidence
+leaves tracked evidence visible. The snapshots do not detect transient
+changes between samples.
+
+19 focused macOS tests passed. Temporary Git repositories covered an
+empty commit, ignored output, untracked renames, edits, staging, process
+exit, cancellation and privacy cleanup. A virtual keyboard run used
+touch to create an untracked file, then refreshed after a tracked edit.
+Offscreen 1250 × 850 dark and 780 × 850 light captures show both warnings
+beside Exit 0. Non-UTF-8 path records and unavailable enumeration used
+synthetic inputs. This filesystem rejected an actual non-UTF-8 filename.

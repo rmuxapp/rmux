@@ -729,11 +729,17 @@ output. Exit 0 only means the command succeeded. Check the output for
 skipped tests and suite counts. Press **Esc** to return and **R** to
 compare again. Closing Review or disabling previews clears the result.
 
-rmux compares HEAD and Git's staged and working-tree diffs before and
-after execution. A change during the run or on refresh is flagged.
-This excludes untracked and ignored files, external dependencies and
-transient edits between samples. A diff over the 4 MiB limit can prevent
-verification. Test summaries from other terminals remain unverified.
+rmux compares HEAD, staged and unstaged diffs, and the list of untracked
+paths. **Changed during run** compares the start and exit snapshots.
+**Changed since run** compares the exit snapshot with the latest refresh.
+Both warnings can appear even when the command exited successfully.
+
+The comparison only checks the names of untracked files. Editing one
+without changing its path goes undetected. Ignored files, external
+dependencies and transient edits between samples are outside the check.
+A diff over 4 MiB can prevent verification. If Git cannot list untracked
+paths within its limits, rmux flags that part as unverified and keeps the
+tracked results. Test summaries from other terminals remain unverified.
 
 ### Hand off a review to another agent
 

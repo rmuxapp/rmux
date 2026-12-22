@@ -27,6 +27,14 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn git_with_input(dir: &Path, args: &[&str], input: Stdio) -> Result<String> {
+    Ok(String::from_utf8(git_output(dir, args, input)?)?)
+}
+
+pub(super) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    git_output(dir, args, Stdio::null())
+}
+
+fn git_output(dir: &Path, args: &[&str], input: Stdio) -> Result<Vec<u8>> {
     let mut file = tempfile::tempfile()?;
     let mut command = Command::new("git");
     command
@@ -78,8 +86,8 @@ fn git_with_input(dir: &Path, args: &[&str], input: Stdio) -> Result<String> {
         std::thread::sleep(Duration::from_millis(12));
     }
     file.rewind()?;
-    let mut data = String::new();
-    file.take(4_194_305).read_to_string(&mut data)?;
+    let mut data = Vec::new();
+    file.take(4_194_305).read_to_end(&mut data)?;
     ensure!(data.len() <= 4_194_304, "Git output too large");
     Ok(data)
 }
