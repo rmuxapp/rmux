@@ -5612,6 +5612,7 @@ dependencies = [
  "rmux-terminal",
  "serde",
  "serde_json",
+ "shell-words",
  "subtle",
  "sysinfo",
  "tempfile",

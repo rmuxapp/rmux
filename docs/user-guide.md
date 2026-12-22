@@ -661,6 +661,34 @@ detect a replacement clone at the same path.
 For locked or detached worktrees, binary files, clipped lines and
 untracked files, use Git directly.
 
+#### Run a test from Review
+
+On macOS and Linux, press **T** for **Tests** in an unlocked checkout
+on a branch. Enable Agents and terminal previews and keep privacy mode
+off. Enter a command such as `mise run test` if your project defines
+that task. Press **Enter** to inspect the command and directory, then
+choose **Run**. Only run code you trust. The command has your account's
+permissions, including file and network access. It uses the live worktree
+even when you are reviewing Staged changes or a single file.
+
+Use quotes around arguments that include spaces. rmux starts the program
+directly with no interactive input, shell expansion, pipes or redirects.
+**Esc** stops the running process group. Closing Review also requests a
+stop. The time limit is 15 minutes. Programs that detach from the group
+can outlive it.
+
+**Last run** shows the command, local start time, short commit ID, elapsed
+time and process exit status. Open Tests to see the last 8 KiB of combined
+output. Exit 0 only means the command succeeded. Check the output for
+skipped tests and suite counts. Press **Esc** to return and **R** to
+compare again. Closing Review or disabling previews clears the result.
+
+rmux compares HEAD and Git's staged and working-tree diffs before and
+after execution. A change during the run or on refresh is flagged.
+This excludes untracked and ignored files, external dependencies and
+transient edits between samples. A diff over the 4 MiB limit can prevent
+verification. Test summaries from other terminals remain unverified.
+
 ### Hand off a review to another agent
 
 Press **H** in Review with a tracked change visible. Choose **1** for

@@ -31,6 +31,7 @@ hyper = { version = "=1.12.0", features = ["client", "server", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio", "client-legacy", "http1", "http2"] }
 hyper-rustls = { version = "=0.27.10", default-features = false, features = ["native-tokio", "http1", "http2", "ring", "tls12"] }
 ring = "=0.17.14"
+shell-words = "=1.1.1"
 base64 = "=0.22.1"
 tokio = { version = "=1.54.1", features = ["rt", "net", "time"] }
 futures-lite = "2"

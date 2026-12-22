@@ -491,3 +491,24 @@ Offscreen GPUI rendered a temporary linked worktree at 1280 × 880 dark and
 These checks cannot exclude a filesystem change after final validation.
 A saved handoff uses the live directory at launch. Terminal test summaries
 still lack revision provenance.
+
+### Review test evidence
+
+On Unix, **T** in Review opens Tests for an unlocked checkout with agent
+previews enabled. A typed command requires separate confirmation. The
+last run stays in memory with its arguments, local start time, HEAD,
+duration, process status and up to 8 KiB of combined output. Git diffs
+against HEAD for the index and working tree are compared before and
+after execution and on refresh. Terminal excerpts remain unverified.
+
+Eleven Git and Review tests passed on macOS. Local processes covered
+quoted arguments, output clipping, exit 7, timeout, cancellation,
+changed tracked contents, staging and rejection of stale launch input.
+Virtual keyboard tests covered cancel, confirmation, focus restoration,
+a stale result after refresh and privacy clearing. Offscreen GPUI ran
+a local test script against a temporary linked checkout, then changed
+the tracked source and refreshed at 1280 × 880 dark and 720 × 740 light.
+The comparison excludes untracked and ignored files, transient changes
+between samples and external dependencies. Exit status cannot prove
+individual test coverage. Detached descendants and abrupt app exit still
+need lifecycle validation.

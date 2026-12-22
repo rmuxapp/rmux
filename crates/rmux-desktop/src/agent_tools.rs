@@ -732,6 +732,13 @@ impl Root {
             return;
         }
         let key = k.key.as_str();
+        if t.testing() {
+            if self.check_key(key, w, cx) {
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         if t.handing_off() {
             if self.handoff_key(key, w, cx) {
                 cx.stop_propagation();
@@ -1053,6 +1060,7 @@ impl Root {
         let main = t.trees[tree.base_index].path.clone();
         let branch = tree.branch.clone();
         let previous = t.patch.as_ref().map(|review| review.data.checkout.clone());
+        let compare = t.patch.as_mut().is_some_and(review::Review::begin_refresh);
         t.message = "Comparing tracked files…".into();
         let dir = path.clone();
         let job = cx
@@ -1068,7 +1076,8 @@ impl Root {
                         }),
                     "Checkout changed. Return to Worktrees and refresh."
                 );
-                Ok::<_, anyhow::Error>(patch)
+                let stamp = if compare { review::check::refresh(&dir) } else { None };
+                Ok::<_, anyhow::Error>((patch, stamp))
             });
         t._scan = Some(cx.spawn(async move |r, cx| {
             let result = job.await;
@@ -1079,9 +1088,13 @@ impl Root {
                     return;
                 }
                 match result {
-                    Ok(patch) => {
+                    Ok((patch, stamp)) => {
                         t.message.clear();
-                        t.patch = Some(review::Review::new(patch));
+                        let mut next = review::Review::new(patch);
+                        if let Some(old) = &mut t.patch {
+                            next.restore_check(old, stamp);
+                        }
+                        t.patch = Some(next);
                     }
                     Err(e) => t.message = e.to_string(),
                 }
@@ -1646,7 +1659,7 @@ impl Root {
                             .child(title(heading)),
                     )
                     .when(!t.busy, |d| d.child(feed::toggle(b, cx).ml_3()))
-                    .when(t.patch.is_some() && !t.handing_off() && !t.busy, |d| {
+                    .when(t.patch.is_some() && !t.handing_off() && !t.testing() && !t.busy, |d| {
                         d.child(
                             button("review-refresh", "Refresh", false, cx, |r, w, cx| {
                                 r.review_key("r", w, cx);
@@ -1738,6 +1751,8 @@ impl Root {
                             ("Enter", "Open"),
                             ("Esc", "Back"),
                         ]
+                    } else if t.testing() {
+                        &[]
                     } else if t.handing_off() {
                         &[
                             ("Tab", "Switch focus"),

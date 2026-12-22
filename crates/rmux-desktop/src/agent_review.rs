@@ -1,4 +1,6 @@
 //! Review renders a bounded page of a local Git snapshot at a time.
+#[path = "agent_review_check.rs"]
+pub(super) mod check;
 #[path = "agent_handoff.rs"]
 mod handoff;
 use super::*;
@@ -13,6 +15,7 @@ const SCOPES: [(git::ReviewScope, &str); 3] = [
 
 pub(super) struct Review {
     draft: Option<handoff::Draft>,
+    check: check::Check,
     pub(super) data: git::Review,
     files: usize,
     scroll: ScrollHandle,
@@ -49,6 +52,7 @@ impl Review {
         let lines = data.diff.as_ref().map_or(0, |text| text.lines().count());
         Self {
             draft: None,
+            check: Default::default(),
             action: data.action(),
             data,
             files,
@@ -163,6 +167,7 @@ impl Root {
             }
             "left" | "right" => review.move_page(key == "right"),
             "s" => self.confirm_index(w, cx),
+            "t" => self.open_check(w, cx),
             "h" => self.begin_handoff(w, cx),
             "r" => {
                 let file = review.data.file().map(str::to_owned);
@@ -182,6 +187,9 @@ pub(super) fn view(
     w: &Window,
     cx: &Cx,
 ) -> Div {
+    if let Some(field) = &review.check.field {
+        return check::view(review, field, w, cx);
+    }
     if let Some(draft) = &review.draft {
         return handoff::view(review, draft, tree, w, cx);
     }
@@ -219,13 +227,25 @@ pub(super) fn view(
         && !data.locked
         && board.tools.message.is_empty()
         && agent_tasks::path(cx).is_some()
-        && data.diff.as_ref().is_ok_and(|s| !s.is_empty())
+        && let Ok(diff) = &data.diff
     {
-        controls = controls.child(
-            button("review-handoff", "Hand off", false, cx, Root::begin_handoff)
-                .child(crate::keycap::cap("H"))
-                .ml_auto(),
-        );
+        let tests = check::available(cx);
+        if tests || !diff.is_empty() {
+            let mut actions = row().ml_auto();
+            if tests {
+                actions = actions.child(
+                    button("review-tests", "Tests", false, cx, Root::open_check)
+                        .child(crate::keycap::cap("T")),
+                );
+            }
+            if !diff.is_empty() {
+                actions = actions.child(
+                    button("review-handoff", "Hand off", false, cx, Root::begin_handoff)
+                        .child(crate::keycap::cap("H")),
+                );
+            }
+            controls = controls.child(actions);
+        }
     }
     let mut files = panel()
         .when(!stacked, |d| {
@@ -393,6 +413,9 @@ pub(super) fn view(
         };
         content = content.child(muted(reason));
     }
+    if let Some(result) = check::summary(review) {
+        content = content.child(result);
+    }
     let prefs = cx.global::<Preferences>();
     if prefs.agents_previews && !prefs.agents_privacy {
         for card in board.cards.iter().filter(|c| {
@@ -409,7 +432,7 @@ pub(super) fn view(
                 .find(|s| super::super::test_summary(s))
             {
                 content = content.child(muted(format!(
-                    "{} · {} · {} · {} · Revision unverified",
+                    "Terminal · {} · {} · {} · {} · Revision unverified",
                     card.app, card.name, card.location, line
                 )));
             }
