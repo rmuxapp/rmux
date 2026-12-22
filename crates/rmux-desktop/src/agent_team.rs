@@ -619,14 +619,14 @@ pub(super) fn review(team: &Team, cx: &Cx) -> Div {
             .justify_end()
             .child(button("team-back", "Back", false, cx, |r, _, _| {
                 r.tool().tasks.team.review.clear()
-            }))
+            }).debug_selector(|| "team-back".into()))
             .child(primary(button(
                 "team-start",
                 "Launch team",
                 true,
                 cx,
                 |r, w, cx| r.confirm_team(w, cx, agent_command),
-            ))),
+            )).debug_selector(|| "team-start".into())),
     )
 }
 
@@ -813,8 +813,17 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(h.into(), "ctrl-alt-a b");
         cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        let aligned = |visual: &mut gpui::VisualTestContext, first, second| {
+            let a = visual.debug_bounds(first).unwrap();
+            let b = visual.debug_bounds(second).unwrap();
+            assert_eq!(a.top(), b.top());
+            assert_eq!(a.bottom(), b.bottom());
+        };
+        aligned(&mut visual, "task-new", "task-workflows");
         cx.simulate_keystrokes(h.into(), "t down t down t p");
         cx.run_until_parked();
+        aligned(&mut visual, "team-back", "team-start");
         let plans = h
             .update(cx, |r, _, _| r.tool().tasks.team.review.clone())
             .unwrap();

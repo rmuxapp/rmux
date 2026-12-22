@@ -794,9 +794,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
     }
     body = body.child(
         row()
-            .child(primary(action("task-new", "+ New task", "n")).py_1())
+            .child(primary(action("task-new", "+ New task", "n")).debug_selector(|| "task-new".into()))
             .when(s.source.as_ref() == Some(&path), |d| {
-                d.child(action("task-workflows", "Workflows", "w"))
+                d.child(action("task-workflows", "Workflows", "w").debug_selector(|| "task-workflows".into()))
                     .child(action("task-schedules", "Schedules", "l"))
             })
             .when(!crate::agent_channel::active(cx).is_empty(), |d| {

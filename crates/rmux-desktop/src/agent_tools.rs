@@ -334,7 +334,6 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
                 r.show_agent_tools(id, None, w, cx)
             })
             .when(id == "n", primary)
-            .when(id != "n", |d| d.py_2())
             .debug_selector(move || format!("agents-action-{id}"))
             .when(width > 830. || (440.0..710.).contains(&width), |d| {
                 d.child(crate::keycap::cap(key))
@@ -344,9 +343,8 @@ pub(super) fn actions(b: &Dashboard, width: f32, cx: &Cx) -> Div {
     row
 }
 fn primary(d: Stateful<Div>) -> Stateful<Div> {
-    d.px_3()
-        .py_2()
-        .font_weight(FontWeight::SEMIBOLD)
+    // Emphasis must not change button geometry. Keep padding in button().
+    d.font_weight(FontWeight::MEDIUM)
         .bg(color::accent())
         .text_color(color::on_accent())
         .border_color(color::accent())
@@ -2308,16 +2306,14 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
             .child(
                 button("cancel-launch", "Cancel", false, cx, |r, w, cx| {
                     r.back_to_cards(w, cx)
-                })
-                .py_2()
-                .px_3(),
+                }),
             )
             .when(
                 agent
                     && !t.tasks.drafting
                     && t.tasks.launch.is_none()
                     && agent_tasks::path(cx).is_some(),
-                |d| d.child(button("save-task", "Save task", false, cx, Root::save_task).py_2()),
+                |d| d.child(button("save-task", "Save task", false, cx, Root::save_task)),
             )
             .when(t.tasks.drafting, |d| {
                 d.child(primary(button(

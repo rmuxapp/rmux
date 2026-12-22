@@ -802,16 +802,21 @@ fn action(key: &'static str, label: impl Into<SharedString>, cx: &Cx) -> Statefu
             r.task_key(key, w, cx);
         },
     )
-    .child(crate::keycap::cap(match key {
-        "escape" => "Esc".into(),
-        "enter" => "Enter".into(),
-        "delete" => "Del".into(),
-        "up" => "↑".into(),
-        "left" => "←".into(),
-        "right" => "→".into(),
-        "down" => "↓".into(),
-        _ => key.to_uppercase(),
-    }))
+    .child(
+        crate::keycap::cap(match key {
+            "escape" => "Esc".into(),
+            "enter" => "Enter".into(),
+            "delete" => "Del".into(),
+            "up" => "↑".into(),
+            "left" => "←".into(),
+            "right" => "→".into(),
+            "down" => "↓".into(),
+            _ => key.to_uppercase(),
+        })
+        .when(matches!(key, "n" | "r"), |cap| {
+            cap.debug_selector(move || format!("schedule-cap-{key}"))
+        }),
+    )
 }
 fn calendar_note(panel: Div, labels: &Option<time::PreviewLabels>) -> Div {
     panel.when(labels.as_ref().is_some_and(|l| l.either_day), |d| {
@@ -1159,19 +1164,20 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
             ));
     }
     body = body.child(
-        bar.child(title("Schedules"))
-            .when(
-                !board.items.is_empty() || !board.workflows.is_empty(),
-                |r| {
-                    r.child(
-                        primary(action("n", "+ New schedule", cx))
-                            .py_1()
-                            .ml_auto()
-                            .mr_2(),
-                    )
-                },
-            )
-            .child(action("r", "Refresh", cx)),
+        bar.child(title("Schedules")).child(
+            row()
+                .ml_auto()
+                .when(
+                    !board.items.is_empty() || !board.workflows.is_empty(),
+                    |r| {
+                        r.child(
+                            primary(action("n", "+ New schedule", cx))
+                                .debug_selector(|| "schedule-new".into()),
+                        )
+                    },
+                )
+                .child(action("r", "Refresh", cx).debug_selector(|| "schedule-refresh".into())),
+        ),
     );
     #[cfg(unix)]
     let invalidated = launch::stale_notice(t.tasks.schedule_generation, cx);
@@ -1493,7 +1499,22 @@ mod tests {
             cx.run_until_parked();
         };
         keys(cx, "ctrl-alt-a b");
-        keys(cx, "l n 2 tab");
+        keys(cx, "l");
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        for width in [1150., 740.] {
+            cx.simulate_window_resize(h.into(), gpui::size(gpui::px(width), gpui::px(820.)));
+            cx.run_until_parked();
+            let new = visual.debug_bounds("schedule-new").unwrap();
+            let refresh = visual.debug_bounds("schedule-refresh").unwrap();
+            let n = visual.debug_bounds("schedule-cap-n").unwrap();
+            let r = visual.debug_bounds("schedule-cap-r").unwrap();
+            assert_eq!(new.top(), refresh.top());
+            assert_eq!(new.bottom(), refresh.bottom());
+            assert_eq!(n.top(), r.top());
+            assert_eq!(new.right() - n.right(), refresh.right() - r.right());
+            assert_eq!(refresh.left() - new.right(), gpui::px(8.));
+        }
+        keys(cx, "n 2 tab");
         h.update(cx, |r, w, cx| {
             assert!(r.tool().fields[0].read(cx).focus.is_focused(w));
             r.tool().fields[0].update(cx, |f, cx| f.replace_draft("0 9 * * 1-5", cx));
