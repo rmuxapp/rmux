@@ -1,5 +1,7 @@
 //! Bounded authority lives only in the approving window's async job.
 //! No saved schedule, timestamp or task file can authorize a process by itself.
+#[path = "agent_schedule_chain.rs"]
+mod chain;
 use super::*;
 use std::{
     ffi::OsString,
@@ -131,6 +133,9 @@ pub(super) struct Review {
     upcoming: Vec<(i64, git::WorktreePlan)>,
     repeat: bool,
     previous: Option<tasks::Item>,
+    targets: std::collections::VecDeque<chain::Target>,
+    prior: Vec<(usize, tasks::Item)>,
+    deadline: Option<i64>,
 }
 type Resolve = fn(&Spec, &git::WorktreePlan) -> Result<Runtime>;
 impl Review {
@@ -182,6 +187,9 @@ impl Review {
             upcoming,
             repeat: false,
             previous: None,
+            targets: Default::default(),
+            prior: vec![],
+            deadline: None,
             schedule,
             step,
             tree,
@@ -190,9 +198,12 @@ impl Review {
         })
     }
     fn remaining(&self) -> usize {
-        1 + if self.repeat { self.upcoming.len() } else { 0 }
+        1 + self.targets.len() + if self.repeat { self.upcoming.len() } else { 0 }
     }
     fn following(&self, claimed: Schedule, item: &tasks::Item) -> Option<Self> {
+        if self.deadline.is_some() {
+            return self.advance_chain(item);
+        }
         if !self.repeat {
             return None;
         }
@@ -219,7 +230,7 @@ impl Review {
         );
         Ok(())
     }
-    fn command(&self, model: &str) -> Result<Vec<OsString>> {
+    fn check_model(model: &str) -> Result<()> {
         ensure!(
             model.len() <= 128
                 && !model.starts_with('-')
@@ -228,6 +239,10 @@ impl Review {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b)),
             "Use a model ID or leave it blank."
         );
+        Ok(())
+    }
+    fn command(&self, model: &str) -> Result<Vec<OsString>> {
+        Self::check_model(model)?;
         let mut args = client_command(
             self.runtime.client.clone(),
             self.spec().provider,
@@ -243,9 +258,11 @@ impl Review {
 struct Approval {
     path: PathBuf,
     id: u64,
-    step: usize,
+    steps: Vec<usize>,
+    workflow: bool,
     at: i64,
     remaining: usize,
+    waiting: bool,
     valid: Arc<AtomicBool>,
     note: String,
 }
@@ -254,14 +271,15 @@ fn active(cx: &App) -> Option<&Approval> {
     cx.try_global::<Approval>()
         .filter(|a| a.valid.load(Ordering::Acquire))
 }
-pub(super) fn approved_step(current: &Schedule, cx: &App) -> Option<usize> {
+pub(super) fn approved_steps<'a>(current: &Schedule, cx: &'a App) -> &'a [usize] {
     active(cx)
         .filter(|a| {
             a.id == current.id
-                && Some(a.at) == current.next
+                && (Some(a.at) == current.next
+                    || a.waiting && current.history.first().is_some_and(|e| e.at == a.at))
                 && Some(&a.path) == tasks::path(cx).as_ref()
         })
-        .map(|a| a.step)
+        .map_or(&[], |a| a.steps.as_slice())
 }
 pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
     let status = cx
@@ -273,7 +291,13 @@ pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
                 .child(
                     row()
                         .child(badge(
-                            if a.remaining == 1 {
+                            if a.workflow {
+                                format!(
+                                    "Workflow · {} {} remaining",
+                                    a.remaining,
+                                    if a.remaining == 1 { "step" } else { "steps" }
+                                )
+                            } else if a.remaining == 1 {
                                 "One launch approved".to_string()
                             } else {
                                 format!("{} launches approved", a.remaining)
@@ -290,11 +314,15 @@ pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
         detail = detail.child(muted(a.note.clone()));
     }
     if !current.paused && !current.needs_review && current.next.is_some_and(|at| at > time::now()) {
-        detail = detail.child(
+        detail = detail.child(if current.flow.steps.len() > 1 {
+            row()
+                .child(action("a", "First step", cx))
+                .child(action("w", "Review workflow", cx))
+        } else {
             row()
                 .child(action("a", "Review auto-start", cx))
-                .child(muted("Manual launch by default").ml_2()),
-        );
+                .child(muted("Manual launch by default").ml_2())
+        });
     }
     detail
 }
@@ -314,6 +342,9 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
             )
             .child(crate::keycap::cap((i + 1).to_string())),
         );
+    }
+    if r.deadline.is_some() {
+        return r.chain_editor(t, limits, cx);
     }
     let provider = if spec.provider == 0 {
         "Codex"
@@ -476,6 +507,8 @@ impl Root {
             match key {
                 "escape" => {
                     s.launch = None;
+                    s.review_scroll = None;
+                    s.anchors.clear();
                     t.fields.clear();
                     b.focus.focus(w);
                 }
@@ -484,18 +517,43 @@ impl Root {
                     review.minutes = [15, 30, 60][(key.as_bytes()[0] - b'1') as usize]
                 }
                 "tab" => {
-                    let f = &t.fields[0].read(cx).focus;
-                    if f.is_focused(w) {
-                        b.focus.focus(w)
+                    let next = t
+                        .fields
+                        .iter()
+                        .position(|f| f.read(cx).focus.is_focused(w))
+                        .map_or(0, |n| n + 1);
+                    if let Some(f) = t.fields.get(next) {
+                        if let (Some(scroll), Some(y)) = (&s.review_scroll, s.anchors.get(next)) {
+                            let bounds = scroll.bounds();
+                            let mut offset = scroll.offset();
+                            let top = y.get() - bounds.origin.y;
+                            if top < px(0.) || top + px(72.) > bounds.size.height {
+                                offset.y = (offset.y + bounds.size.height * 0.4 - top)
+                                    .clamp(-scroll.max_offset().height, px(0.));
+                                scroll.set_offset(offset);
+                            }
+                        }
+                        f.read(cx).focus.focus(w)
                     } else {
-                        f.focus(w)
+                        if let Some(scroll) = &s.review_scroll {
+                            scroll.set_offset(Default::default());
+                        }
+                        b.focus.focus(w)
                     }
                 }
                 "enter" => {
                     let review = review.clone();
-                    let model = t.value(0, cx);
-                    if let Err(e) = review.command(&model) {
+                    let models: Vec<_> = t
+                        .fields
+                        .iter()
+                        .map(|f| f.read(cx).value().trim().to_string())
+                        .collect();
+                    let model = &models[0];
+                    if let Err(e) = models.iter().try_for_each(|v| Review::check_model(v)) {
                         t.message = e.to_string();
+                        if let Some(scroll) = &s.review_scroll {
+                            scroll.set_offset(Default::default());
+                        }
                         return true;
                     }
                     let Some(permit) = cx.global::<PromptGate>().acquire() else {
@@ -523,6 +581,20 @@ impl Root {
                         },
                         review.minutes
                     );
+                    let (question, label, note) = if let Some(end) = review.deadline {
+                        (
+                            "Approve this workflow once?",
+                            "Approve workflow",
+                            format!(
+                                "Start {} reviewed steps in order. Approve each result and close the terminal before continuing. Launches expire {}. Each terminal stops after {} minutes. CLI permissions and charges apply.",
+                                review.remaining(),
+                                time::display(&review.schedule.zone, end),
+                                review.minutes
+                            ),
+                        )
+                    } else {
+                        (question, label, note)
+                    };
                     let answer = w.prompt(
                         PromptLevel::Warning,
                         question,
@@ -546,7 +618,8 @@ impl Root {
                                 if t.page != Page::Tasks
                                     || t.tasks.schedules.as_ref().and_then(|s| s.launch.as_ref())
                                         != Some(&review)
-                                    || t.value(0, cx) != model
+                                    || t.fields.len() != models.len()
+                                    || models.iter().enumerate().any(|(i, v)| t.value(i, cx) != *v)
                                 {
                                     return;
                                 }
@@ -559,10 +632,14 @@ impl Root {
                                     cx.notify();
                                     return;
                                 }
-                                t.tasks.schedules.as_mut().unwrap().launch = None;
+                                let panel = t.tasks.schedules.as_mut().unwrap();
+                                panel.launch = None;
+                                panel.review_scroll = None;
+                                panel.anchors.clear();
+                                t.message.clear();
                                 t.fields.clear();
                                 b.focus.focus(w);
-                                r.arm_next(review, model, path, w, cx, runtime, time::now);
+                                r.arm_next(review, models, path, w, cx, runtime, time::now);
                             })
                         });
                     })
@@ -575,6 +652,9 @@ impl Root {
         let Some(schedule) = t.tasks.board.schedules.get(s.index).cloned() else {
             return false;
         };
+        if key == "w" && (schedule.flow.steps.len() < 2 || active(cx).is_some()) {
+            return false;
+        }
         if let Some(a) = active(cx) {
             if a.id == schedule.id && a.path == path {
                 revoke(cx, schedule.id);
@@ -584,7 +664,7 @@ impl Root {
             }
             return true;
         }
-        self.preview_next(schedule, path, w, cx, runtime);
+        self.preview_next(schedule, path, w, cx, runtime, key == "w");
         true
     }
     fn preview_next(
@@ -594,13 +674,19 @@ impl Root {
         w: &mut Window,
         cx: &mut Cx,
         resolve: Resolve,
+        whole: bool,
     ) {
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
         self.tool().busy = true;
         self.tool().message = "Checking provider and Git revision…".into();
-        let job = cx
-            .background_executor()
-            .spawn(async move { Review::build(schedule, resolve) });
+        let job = cx.background_executor().spawn(async move {
+            let review = Review::build(schedule, resolve)?;
+            if whole {
+                review.plan_chain(resolve)
+            } else {
+                Ok(review)
+            }
+        });
         cx.spawn_in(w, async move |root, cx| {
             let result = job.await;
             let _ = cx.update(|w, cx| {
@@ -629,18 +715,29 @@ impl Root {
                     if t.tasks.board.schedules.get(s.index) != Some(&review.schedule) {
                         return;
                     }
-                    let f = cx.new(|cx| TextField::new("", cx));
-                    cx.subscribe_in(&f, w, |r, f, event: &EditEvent, w, cx| {
-                        if let Some(b) = &r.dashboard
-                            && b.tools.fields.contains(f)
-                            && matches!(event, EditEvent::Submitted { .. } | EditEvent::Cancelled)
-                        {
-                            b.focus.focus(w);
-                            cx.notify();
-                        }
-                    })
-                    .detach();
-                    t.fields = vec![f];
+                    t.fields.clear();
+                    for _ in 0..=review.targets.len() {
+                        let f = cx.new(|cx| TextField::new("", cx));
+                        cx.subscribe_in(&f, w, |r, f, event: &EditEvent, w, cx| {
+                            if let Some(b) = &r.dashboard
+                                && b.tools.fields.contains(f)
+                                && matches!(
+                                    event,
+                                    EditEvent::Submitted { .. } | EditEvent::Cancelled
+                                )
+                            {
+                                b.focus.focus(w);
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        t.fields.push(f);
+                    }
+                    if whole {
+                        let handle = ScrollHandle::new();
+                        s.anchors = t.fields.iter().map(|_| Default::default()).collect();
+                        s.review_scroll = Some(handle);
+                    }
                     s.launch = Some(review);
                     b.focus.focus(w);
                 })
@@ -652,7 +749,7 @@ impl Root {
     fn arm_next(
         &mut self,
         review: Review,
-        model: String,
+        models: Vec<String>,
         path: PathBuf,
         w: &mut Window,
         cx: &mut Cx,
@@ -664,16 +761,20 @@ impl Root {
         cx.set_global(Approval {
             path: path.clone(),
             id: review.schedule.id,
-            step: review.step,
+            steps: std::iter::once(review.step)
+                .chain(review.targets.iter().map(|t| t.step))
+                .collect(),
+            workflow: review.deadline.is_some(),
             at,
             remaining: review.remaining(),
+            waiting: false,
             valid: valid.clone(),
             note: format!(
                 "{} · {} min limit · New worktree · {}",
-                if model.is_empty() {
+                if models[0].is_empty() {
                     "Provider default"
                 } else {
-                    &model
+                    &models[0]
                 },
                 review.minutes,
                 review.spec().workspace
@@ -705,6 +806,27 @@ impl Root {
                 }
                 if !valid.load(Ordering::Acquire) {
                     return;
+                }
+                if !review.prior.is_empty() {
+                    let check = {
+                        let path = path.clone();
+                        let review = review.clone();
+                        let current = now();
+                        async move {
+                            scheduler::workflow_ready(&path, &review.schedule, &review.prior, current)
+                        }
+                    };
+                    match cx.background_executor().spawn(check).await {
+                        Ok(true) => {},
+                        Ok(false) => {
+                            cx.background_executor().timer(Duration::from_secs(5)).await;
+                            continue;
+                        }
+                        Err(e) => {
+                            let _ = cx.update(|_, cx| finish(cx, &valid, format!("Workflow stopped. {e}")));
+                            return;
+                        }
+                    }
                 }
                 let settings = cx
                     .update(|_, cx| {
@@ -741,7 +863,7 @@ impl Root {
                 let executor = cx.background_executor().clone();
                 let job = {
                     let path = path.clone();
-                    let model = model.clone();
+                    let model = models[review.prior.len()].clone();
                     let now = now.clone();
                     async move { review.launch(&path, &model, settings, resolve, &flag, executor, || now()) }
                 };
@@ -760,6 +882,11 @@ impl Root {
                                         let a = cx.global_mut::<Approval>();
                                         a.at = next.schedule.next.unwrap();
                                         a.remaining = next.remaining();
+                                        if a.workflow { a.steps.remove(0); }
+                                        a.waiting = !next.prior.is_empty();
+                                        if a.waiting {
+                                            a.note = format!("Approve task #{id} and close its terminal to start {}.", next.spec().workspace);
+                                        }
                                         cx.refresh_windows();
                                         return Some(next);
                                     }
@@ -795,19 +922,27 @@ impl Review {
         now: impl Fn() -> i64,
     ) -> Result<(PreparedLaunch, Option<Self>)> {
         let at = self.schedule.next.unwrap();
-        let allowed = || valid.load(Ordering::Acquire) && (at..at + 60).contains(&now());
+        let end = if self.prior.is_empty() {
+            at + 60
+        } else {
+            self.deadline.context("Missing workflow deadline")?
+        };
+        let allowed = || valid.load(Ordering::Acquire) && (at..end).contains(&now());
         ensure!(allowed(), "Approval expired.");
-        scheduler::ensure_queued(path, now(), allowed)?;
+        if self.prior.is_empty() {
+            scheduler::ensure_queued(path, now(), allowed)?;
+        }
         let slot = crate::recovery::Lease::acquire(path.with_extension("scheduled-slot"))
             .context("Scheduled terminal already active. Launch manually.")?;
         self.verify(resolve)?;
         let args = self.command(model)?;
-        let (mut run, claimed_schedule) = scheduler::claim_next(
+        let (mut run, claimed_schedule, siblings) = scheduler::claim_next(
             path,
             &self.schedule,
             self.step,
             &self.tree.branch,
             self.previous.as_ref(),
+            &self.prior,
             now(),
             allowed,
         )?;
@@ -824,6 +959,7 @@ impl Review {
             let board = tasks::load(path)?;
             ensure!(
                 board.get(run.item.id) == Some(&run.item)
+                    && siblings.iter().all(|i| board.get(i.id) == Some(i))
                     && board.schedules.contains(&claimed_schedule)
                     && allowed(),
                 "Approval or task changed."
@@ -957,6 +1093,240 @@ mod tests {
         Ok((dir, path, b.schedules[0].clone()))
     }
 
+    fn workflow_fixture(
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<(tempfile::TempDir, PathBuf, Schedule)> {
+        let (dir, path, old) = fixture(cx)?;
+        let b = tasks::change(&path, Change::Schedule(Box::new(Op::Remove(old.clone()))))?;
+        let mut setup = b.get(1).unwrap().spec.clone();
+        setup.workspace = "Prepare".into();
+        setup.task = "Check the build".into();
+        let b = tasks::change(&path, Change::Add(setup))?;
+        let b = tasks::change(
+            &path,
+            Change::Edit(b.get(1).unwrap().clone(), Action::Toggle(2)),
+        )?;
+        let source = Source::Task(1);
+        let b = tasks::change(
+            &path,
+            Change::Schedule(Box::new(Op::Create {
+                flow: source.snapshot(&b)?,
+                source,
+                expression: old.expression,
+                zone: old.zone,
+                first: old.next.unwrap(),
+            })),
+        )?;
+        Ok((dir, path, b.schedules[0].clone()))
+    }
+    #[gpui::test]
+    fn agent_schedule_workflow_scope_and_revocation(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l");
+        h.update(cx, |r, w, cx| {
+            r.preview_next(schedule, path.clone(), w, cx, fake, true)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.simulate_window_resize(h.into(), gpui::size(px(720.), px(640.)));
+        keys(cx, "tab");
+        keys(cx, "tab");
+        h.update(cx, |r, w, cx| {
+            let t = r.tool();
+            assert!(t.fields[1].read(cx).focus.is_focused(w));
+            assert!(t.tasks.review_scroll().unwrap().offset().y < px(0.));
+        })
+        .unwrap();
+        keys(cx, "tab");
+        h.update(cx, |r, _, cx| {
+            let t = r.tool();
+            assert_eq!(t.fields.len(), 2);
+            t.fields[1].update(cx, |f, cx| f.replace_draft("--bad", cx));
+        })
+        .unwrap();
+        keys(cx, "enter");
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().message.contains("model ID"));
+            r.tool().fields[1].update(cx, |f, cx| f.replace_draft("test-model", cx));
+        })
+        .unwrap();
+        keys(cx, "enter");
+        cx.simulate_prompt_answer("Approve workflow");
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(active(cx).unwrap().remaining, 2));
+        keys(cx, "a");
+        cx.update(|cx| assert!(active(cx).is_none()));
+        assert_eq!(tasks::load(&path).unwrap().items.len(), 2);
+    }
+
+    #[gpui::test]
+    fn agent_schedule_workflow_timer_waits_for_exit_and_uses_step_model(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::window_view::agent_ui_tests::pane;
+        use std::sync::atomic::AtomicI64;
+        let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        let clock = Arc::new(AtomicI64::new(at));
+        let now = clock.clone();
+        let review = Review::build(schedule, fake)
+            .unwrap()
+            .plan_chain(fake)
+            .unwrap();
+        let h = cx.add_window(workspace);
+        h.update(cx, |r, w, cx| {
+            r.arm_next(
+                review,
+                vec!["first".into(), "second".into()],
+                path.clone(),
+                w,
+                cx,
+                fake,
+                move || now.load(Ordering::Acquire),
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let terminal = |cx: &mut gpui::TestAppContext, name: &str| {
+            h.update(cx, |r, _, cx| {
+                let i = r
+                    .workspace_state
+                    .entries
+                    .iter()
+                    .position(|e| e.name == name)
+                    .unwrap();
+                pane(r, i, cx).read(cx).session.shutdown_handle()
+            })
+            .unwrap()
+        };
+        let first = terminal(cx, "Prepare");
+        let item = tasks::load(&path).unwrap().get(4).unwrap().clone();
+        let b = tasks::change(&path, Change::Edit(item, Action::Submit)).unwrap();
+        tasks::change(
+            &path,
+            Change::Edit(b.get(4).unwrap().clone(), Action::Approve),
+        )
+        .unwrap();
+        clock.store(at + 120, Ordering::Release);
+        cx.background_executor.advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(
+            tasks::load(&path).unwrap().get(3).unwrap().phase,
+            Phase::Queued
+        );
+        first.request().unwrap();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if first.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..10 {
+            cx.background_executor.advance_clock(Duration::from_secs(5));
+            cx.run_until_parked();
+            if cx.update(|cx| active(cx).is_none()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|cx| assert!(active(cx).is_none(), "{}", cx.global::<Approval>().note));
+        let second = terminal(cx, "Review");
+        let item = tasks::load(&path).unwrap().get(3).unwrap().clone();
+        let received = item.checkout.unwrap().root.join("received");
+        for _ in 0..100 {
+            if fs::read_to_string(&received).is_ok_and(|s| s.lines().count() == 4) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            fs::read_to_string(received).unwrap(),
+            "codex\n--model\nsecond\nInspect $(false)\n"
+        );
+        second.request().unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_schedule_workflow_reverse_order_and_gates(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = workflow_fixture(cx).unwrap();
+        let at = schedule.next.unwrap();
+        let review = Review::build(schedule.clone(), fake)
+            .unwrap()
+            .plan_chain(fake)
+            .unwrap();
+        assert_eq!(review.step, 1);
+        let settings = LaunchSettings {
+            scroll: 4096,
+            colors: [None; 3],
+            palette: None,
+        };
+        let executor = cx.background_executor.clone();
+        let start = |r: &Review, at: i64, allowed: bool| {
+            r.launch(
+                &path,
+                "demo",
+                settings,
+                fake,
+                &AtomicBool::new(allowed),
+                executor.clone(),
+                || at,
+            )
+        };
+        let (launch, next) = start(&review, at, true).unwrap();
+        let next = next.unwrap();
+        assert_eq!(next.step, 0);
+        let ready = || scheduler::workflow_ready(&path, &schedule, &next.prior, at + 120).unwrap();
+        assert!(!ready());
+        let run = launch.run.as_ref().unwrap();
+        assert_eq!(run.item.id, 4);
+        run.report(Action::Submit).unwrap();
+        assert!(!ready());
+        let shutdown = launch.first.session.shutdown_handle();
+        shutdown.request().unwrap();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if shutdown.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(shutdown.is_finished());
+        drop(launch);
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        assert!(!ready());
+        assert!(start(&next, at + 120, true).is_err());
+        let item = tasks::load(&path).unwrap().get(4).unwrap().clone();
+        tasks::change(&path, Change::Edit(item, Action::Approve)).unwrap();
+        assert!(ready());
+        assert!(start(&next, at + 120, false).is_err());
+        assert!(start(&next, next.deadline.unwrap(), true).is_err());
+        let mut stale = next.clone();
+        stale.prior[0].0 = 0;
+        assert!(start(&stale, at + 120, true).is_err());
+        let mut stale = next.clone();
+        stale.prior[0].1.attempt_id = Some(0);
+        assert!(start(&stale, at + 120, true).is_err());
+        assert!(!next.tree.path.exists());
+        let (second, remaining) = start(&next, at + 120, true).unwrap();
+        assert!(remaining.is_none());
+        assert_ne!(review.tree.path, next.tree.path);
+        assert_eq!(second.run.as_ref().unwrap().item.id, 3);
+        assert!(start(&next, at + 121, true).is_err());
+        let b = tasks::load(&path).unwrap();
+        assert_eq!(b.schedules[0].history.len(), 1);
+        assert_eq!(b.get(4).unwrap().phase, Phase::Done);
+        assert_eq!(b.get(3).unwrap().phase, Phase::Running);
+        second.first.session.shutdown_handle().request().unwrap();
+    }
     #[gpui::test]
     fn agent_schedule_approval_cancel_revoke_and_privacy(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = fixture(cx).unwrap();
@@ -969,7 +1339,7 @@ mod tests {
         keys(cx, "l");
         for privacy in [false, true] {
             h.update(cx, |r, w, cx| {
-                r.preview_next(schedule.clone(), path.clone(), w, cx, fake)
+                r.preview_next(schedule.clone(), path.clone(), w, cx, fake, false)
             })
             .unwrap();
             cx.run_until_parked();
@@ -1092,7 +1462,7 @@ mod tests {
                 let count = r.workspace_state.entries.len();
                 r.arm_next(
                     review,
-                    String::new(),
+                    vec![String::new()],
                     path.clone(),
                     w,
                     cx,

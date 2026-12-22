@@ -49,8 +49,8 @@ Dependency gates determine which tasks are ready. A schedule determines
 when to create a new run. Launch defaults to manual. On Unix a window can
 approve the first ready step of one upcoming run. For recurring single tasks,
 the user can approve three specific runs with a review gate between them.
-Ongoing workflow execution,
-full provider policy validation and designated-host operation remain open.
+A separate workflow approval covers one occurrence in dependency order.
+Full provider policy validation and designated-host operation remain open.
 
 - [ ] **Agents → Schedules**. Schedule a saved task or an entire workflow.
   Review the prompt, provider, model, target repository, starting revision,
@@ -340,3 +340,16 @@ date, recorded the overlap and dropped the remaining approval. Virtual UI
 tests covered cancelling, switching scope, confirming and revoking.
 Offscreen renders covered dark and narrow light layouts. These tests do
 not cover live providers, real calendar waits or unattended workflow chains.
+
+### Scheduled workflow evidence
+
+53 focused tests passed. A two-step fixture with a prerequisite later in
+the saved list launched in dependency order in separate Git worktrees.
+An accelerated window timer with real PTYs and a stand-in CLI held the
+second step until approval and terminal exit, then passed the second
+step's model. Checks rejected a stale attempt, mismatched occurrence
+position, expired or revoked approval and duplicate launch. Virtual UI
+tests covered invalid model input, confirmation, revocation and scrolling
+to the second field with Tab. Offscreen dark and narrow light renders
+used sample tasks. Live mixed providers, sleep during a chain and external
+policy changes still need validation.

@@ -17,6 +17,9 @@ pub(super) struct Panel {
     runs: Option<runs::Cursor>,
     #[cfg(unix)]
     launch: Option<launch::Review>,
+    pub(super) review_scroll: Option<ScrollHandle>,
+    #[cfg(unix)]
+    anchors: Vec<std::rc::Rc<std::cell::Cell<gpui::Pixels>>>,
 }
 struct Draft {
     source: usize,
@@ -189,7 +192,7 @@ impl Root {
             return true;
         }
         #[cfg(unix)]
-        if s.launch.is_some() || (s.runs.is_none() && key == "a") {
+        if s.launch.is_some() || (s.runs.is_none() && matches!(key, "a" | "w")) {
             return self.scheduled_launch_key(key, w, cx);
         }
         if s.runs.is_some() || key == "h" {
@@ -357,11 +360,11 @@ fn times(zone: &str, runs: &[i64]) -> Div {
     }
     d
 }
-fn steps(flow: &Workflow, approved: Option<usize>) -> Div {
+fn steps(flow: &Workflow, approved: &[usize]) -> Div {
     let mut d = div().flex().flex_col().gap_2();
     for (index, step) in flow.steps.iter().enumerate() {
         let spec = &step.spec;
-        let checkout = if approved == Some(index) {
+        let checkout = if approved.contains(&index) {
             "Auto-start in a new worktree".into()
         } else if spec.isolated {
             format!("New worktree from {}", spec.base)
@@ -385,7 +388,7 @@ fn steps(flow: &Workflow, approved: Option<usize>) -> Div {
                 .child(muted(format!(
                     "Step #{} · {checkout}{}",
                     step.id,
-                    if spec.split && approved != Some(index) {
+                    if spec.split && !approved.contains(&index) {
                         " · Shell split"
                     } else {
                         ""
@@ -462,7 +465,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                     t.value(0, cx)
                 )))
                 .child(times(&t.value(1, cx), &d.preview))
-                .child(steps(&flow, None));
+                .child(steps(&flow, &[]));
         }
         let expr = t.value(0, cx);
         let mut presets = row();
@@ -677,9 +680,9 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
         detail = detail.child(history);
     }
     #[cfg(unix)]
-    let approved = launch::approved_step(current, cx);
+    let approved = launch::approved_steps(current, cx);
     #[cfg(not(unix))]
-    let approved = None;
+    let approved = &[];
     detail = detail.child(steps(&current.flow, approved));
     body.child(
         div()

@@ -407,7 +407,7 @@ fn field(t: &Tools, i: usize, label: &str) -> Div {
             row()
                 .justify_between()
                 .child(muted(label.to_owned()).text_size(px(13.)))
-                .when(i == 3, |d| {
+                .when(i == 3 && t.tasks.review_scroll().is_none(), |d| {
                     d.child(
                         crate::keycap::pair("Shift+Enter", "New line")
                             .text_xs()
@@ -1639,6 +1639,9 @@ impl Root {
                     .flex_1()
                     .min_h_0()
                     .when(!split_trees, |d| d.overflow_y_scroll())
+                    .when(t.page == Page::Tasks, |d| {
+                        d.when_some(t.tasks.review_scroll(), |d, handle| d.track_scroll(handle))
+                    })
                     .when(split_trees, |d| d.overflow_hidden())
                     .px_4()
                     .pb_4()

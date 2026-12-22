@@ -313,26 +313,21 @@ pub fn approved_result(running: &super::Item) -> Option<super::Item> {
     Some(done)
 }
 
-/// A window may authorize one imminent occurrence. No authority is stored
-/// on disk. Compare the *entire* reviewed copy, fresh task and revision while
-/// holding the board lock, including when another instance queued it first.
+/// Only the reviewed occurrence may advance. Once its next scheduled date
+/// arrives, the new occurrence has its own approval boundary.
 #[cfg(unix)]
-pub fn claim_next(
-    path: &Path,
-    expected: &Schedule,
-    step: usize,
-    branch: &str,
-    previous: Option<&super::Item>,
-    now: i64,
-    allowed: impl Fn() -> bool,
-) -> Result<(super::Run, Schedule)> {
+pub fn workflow_deadline(expected: &Schedule) -> Result<i64> {
     let at = expected.next.context("Schedule finished")?;
-    ensure!(
-        !expected.needs_review && !expected.paused && (at..at + 60).contains(&now) && allowed(),
-        "Approval expired."
-    );
-    let _guard = Lease::acquire(path.to_owned()).context("Board busy. Launch manually.")?;
-    let mut board = load(path)?;
+    let limit = at + 86400;
+    Ok(Timing::parse(&expected.expression, &expected.zone)?
+        .next(at)?
+        .unwrap_or(limit)
+        .min(limit))
+}
+
+#[cfg(unix)]
+fn checked_occurrence(board: &Board, expected: &Schedule) -> Result<(Schedule, Vec<super::Item>)> {
+    let at = expected.next.context("Schedule finished")?;
     let current = board
         .schedules
         .iter()
@@ -346,11 +341,107 @@ pub fn claim_next(
         anyhow::bail!("Run did not queue. Check schedule history.")
     };
     let mut reviewed = expected.clone();
-    reviewed.next = Timing::parse(&reviewed.expression, &reviewed.zone)?.next(now)?;
+    reviewed.next = Timing::parse(&reviewed.expression, &reviewed.zone)?.next(at)?;
     reviewed.record(at, Outcome::Queued(*first))?;
     ensure!(
         *actual == at && &reviewed == current,
         "Schedule changed. Launch manually."
+    );
+    let mut items = reviewed.flow.expand(*first, "")?;
+    for item in &mut items {
+        item.schedule = Some(expected.id);
+    }
+    Ok((reviewed, items))
+}
+
+// Retain the exact launched attempts in memory. A retry, removed task,
+// modified prompt or dependency edit invalidates the rest of the chain.
+#[cfg(unix)]
+fn check_steps(
+    path: &Path,
+    board: &Board,
+    items: &[super::Item],
+    prior: &[(usize, super::Item)],
+) -> Result<bool> {
+    for (index, running) in prior {
+        ensure!(
+            items
+                .get(*index)
+                .is_some_and(|item| item.id == running.id && item.schedule == running.schedule),
+            "Workflow occurrence changed. Review the remaining tasks."
+        );
+    }
+    let mut ready = true;
+    for queued in items {
+        let current = board.get(queued.id).context("Workflow task removed.")?;
+        if let Some((_, running)) = prior.iter().find(|(_, r)| r.id == queued.id) {
+            let done = approved_result(running).context("Unknown workflow attempt.")?;
+            if current == &done {
+                ready &= run_lock(path, current.id).is_ok();
+            } else {
+                let mut submitted = running.clone();
+                submitted.phase = Phase::Review;
+                submitted.revision += 1;
+                ensure!(
+                    current == running || current == &submitted,
+                    "A previous step failed, was cancelled or changed. Launch manually."
+                );
+                ready = false;
+            }
+        } else {
+            ensure!(current == queued, "A queued task changed. Launch manually.");
+        }
+    }
+    Ok(ready)
+}
+
+#[cfg(unix)]
+pub fn workflow_ready(
+    path: &Path,
+    expected: &Schedule,
+    prior: &[(usize, super::Item)],
+    now: i64,
+) -> Result<bool> {
+    ensure!(
+        now >= expected.next.context("Schedule finished")? && now < workflow_deadline(expected)?,
+        "Workflow approval expired. Launch remaining tasks manually."
+    );
+    let board = load(path)?;
+    let (_, items) = checked_occurrence(&board, expected)?;
+    Ok(check_steps(path, &board, &items, prior)?
+        && Lease::acquire(path.with_extension("scheduled-slot")).is_ok())
+}
+
+/// A window may authorize one imminent occurrence. No authority is stored
+/// on disk. Compare the *entire* reviewed copy, fresh task and revision while
+/// holding the board lock, including when another instance queued it first.
+#[cfg(unix)]
+pub fn claim_next(
+    path: &Path,
+    expected: &Schedule,
+    step: usize,
+    branch: &str,
+    previous: Option<&super::Item>,
+    prior: &[(usize, super::Item)],
+    now: i64,
+    allowed: impl Fn() -> bool,
+) -> Result<(super::Run, Schedule, Vec<super::Item>)> {
+    let at = expected.next.context("Schedule finished")?;
+    let end = if prior.is_empty() {
+        at + 60
+    } else {
+        workflow_deadline(expected)?
+    };
+    ensure!(
+        !expected.needs_review && !expected.paused && (at..end).contains(&now) && allowed(),
+        "Approval expired."
+    );
+    let _guard = Lease::acquire(path.to_owned()).context("Board busy. Launch manually.")?;
+    let mut board = load(path)?;
+    let (reviewed, items) = checked_occurrence(&board, expected)?;
+    ensure!(
+        check_steps(path, &board, &items, prior)?,
+        "Waiting for previous approval and terminal exit."
     );
     if let Some(done) = previous {
         ensure!(
@@ -361,16 +452,14 @@ pub fn claim_next(
             "Previous attempt must be approved and closed. Launch manually."
         );
     }
-    let mut items = reviewed.flow.expand(*first, "")?;
-    for item in &mut items {
-        item.schedule = Some(expected.id);
-        ensure!(
-            board.get(item.id) == Some(item),
-            "A queued task changed. Launch manually."
-        );
-    }
     let item = items.get(step).context("Missing step")?.clone();
-    ensure!(item.requires.is_empty(), "Waiting for prerequisites.");
+    ensure!(board.ready(&item), "Waiting for prerequisites.");
+    // Keep the rest of the occurrence pinned through worktree creation.
+    let siblings = items
+        .iter()
+        .filter(|i| i.id != item.id)
+        .map(|i| board.get(i.id).cloned().context("Missing workflow step"))
+        .collect::<Result<Vec<_>>>()?;
     let mut spec = item.spec.clone();
     if !spec.isolated {
         spec.base = "HEAD".into();
@@ -381,7 +470,11 @@ pub fn claim_next(
     let (run, _) = super::mutate(path, &mut board, super::Change::Start(item, spec))?;
     ensure!(allowed(), "Approval revoked.");
     persist(path, &board)?;
-    Ok((run.context("Could not claim scheduled task")?, reviewed))
+    Ok((
+        run.context("Could not claim scheduled task")?,
+        reviewed,
+        siblings,
+    ))
 }
 
 #[cfg(unix)]

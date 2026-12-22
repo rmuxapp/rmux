@@ -723,6 +723,28 @@ an automatic start has time to claim it. Privacy mode suppresses alerts.
 For alerts while rmux is in the background, also enable desktop
 notifications in **Settings → Notifications** and allow them in your OS.
 
+#### Review a whole scheduled workflow
+
+On macOS or Linux, select a multi-step schedule and press **W**. Review
+the steps in launch order, including each prompt, provider, Git commit
+and destination. **Tab** moves through the model fields. Leave a field
+blank for that provider’s default. Choose **1**, **2** or **3** for a
+15, 30 or 60 minute limit per terminal. Press **Enter** outside the fields
+and confirm **Approve workflow**. Use **A** on an unapproved schedule
+to review just the first ready step instead.
+
+Approval covers one occurrence. Steps run one at a time, even when two
+are ready. Review each result in Tasks, approve it and close the terminal
+to let rmux launch the next step. Each worktree starts from the commit
+shown during review. Dependencies control launch order. They do not
+transfer files, commits or conversation history.
+
+The remaining approval expires at the next scheduled time or 24 hours
+after the start, whichever comes first. Press **A** on an approved schedule
+to revoke it. A failed, cancelled, retried or edited step ends automatic
+progression. Open **H** to find the remaining work and continue manually.
+Completed steps and their worktrees stay available.
+
 #### Approve scheduled launches
 
 On macOS and Linux, select a future schedule and press **A**. Review the

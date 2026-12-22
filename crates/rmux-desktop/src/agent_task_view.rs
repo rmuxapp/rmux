@@ -74,6 +74,9 @@ impl Tasks {
     pub(super) fn reading_channel(&self) -> bool {
         self.channel.is_some()
     }
+    pub(super) fn review_scroll(&self) -> Option<&ScrollHandle> {
+        self.schedules.as_ref()?.review_scroll.as_ref()
+    }
     pub(super) fn workflow_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
         self.schedules
             .as_ref()
