@@ -10,6 +10,31 @@ pub(super) struct Cursor {
     pub(super) page: ScrollHandle,
 }
 impl Cursor {
+    fn open(board: &Board, schedule: &Schedule, event: usize) -> Self {
+        let run = &schedule.history[event];
+        let step = (0..schedule.flow.steps.len())
+            .filter_map(|i| step_item(board, schedule, run, i).map(|item| (i, item)))
+            .min_by_key(|(_, item)| match item.phase {
+                Phase::Failed => 0,
+                Phase::Running if board.needs_result_check(item) => 1,
+                Phase::Review => 2,
+                Phase::Queued if board.ready(item) => 3,
+                Phase::Running => 4,
+                Phase::Cancelled => 5,
+                Phase::Queued => 6,
+                Phase::Done => 7,
+            })
+            .map_or(0, |(i, _)| i);
+        Self::at(event, step)
+    }
+    pub(super) fn selected<'a>(&self, board: &'a Board, schedule: &Schedule) -> Option<&'a Item> {
+        step_item(
+            board,
+            schedule,
+            schedule.history.get(self.event)?,
+            self.step,
+        )
+    }
     fn at(event: usize, step: usize) -> Self {
         let cursor = Self {
             event,
@@ -89,7 +114,7 @@ impl Root {
             return false;
         }
         if key == "h" && s.runs.is_none() {
-            s.runs = Some(Cursor::default());
+            s.runs = Some(Cursor::open(&state.board, current, 0));
             return true;
         }
         let Some(c) = s.runs.as_mut() else {
@@ -105,7 +130,9 @@ impl Root {
                 } else {
                     (c.event + 1).min(current.history.len() - 1)
                 };
-                *c = Cursor::at(event, 0);
+                if event != c.event {
+                    *c = Cursor::open(&state.board, current, event);
+                }
             }
             "up" | "down" if first(event).is_some() => {
                 let old = c.step;
@@ -118,6 +145,14 @@ impl Root {
                     c.page.set_offset(Default::default());
                 }
                 c.scroll.scroll_to_item(c.step);
+            }
+            "q" => {
+                if let Some(item) = c.selected(&state.board, current)
+                    && can_requeue(&state.board, item)
+                {
+                    let item = item.clone();
+                    self.task_edit(item, Action::Retry, w, cx);
+                }
             }
             "enter" | "j" | "v" | "g" => {
                 let Some(item) = step_item(&state.board, current, event, c.step).cloned() else {
@@ -140,15 +175,25 @@ impl Root {
     }
 }
 
-pub(super) fn link(i: usize, cx: &Cx) -> Stateful<Div> {
+pub(super) fn can_requeue(board: &Board, item: &Item) -> bool {
+    matches!(item.phase, Phase::Failed | Phase::Cancelled) && board.host_allows(item)
+}
+pub(super) fn link(i: usize, schedule: &Schedule, cx: &Cx) -> Stateful<Div> {
+    let id = schedule.id;
+    let event = schedule.history[i].clone();
     button(
         ("run-details", i),
         "Details",
         false,
         cx,
         move |root, _, cx| {
-            if let Some(s) = &mut root.tool().tasks.schedules {
-                s.runs = Some(Cursor::at(i, 0));
+            let state = &mut root.tool().tasks;
+            if let Some(s) = &mut state.schedules
+                && let Some(schedule) = state.board.schedules.get(s.index)
+                && schedule.id == id
+                && let Some(index) = schedule.history.iter().position(|e| e == &event)
+            {
+                s.runs = Some(Cursor::open(&state.board, schedule, index));
                 cx.notify();
             }
         },
@@ -219,6 +264,32 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
         return body.child(panel().child(muted(note)));
     }
     let blocked = blockers(board);
+    if current.flow.steps.len() > 1 {
+        let total = current.flow.steps.len();
+        let mut done = 0;
+        let mut failed = 0;
+        let mut waiting = 0;
+        for i in 0..total {
+            if let Some(item) = step_item(board, current, event, i) {
+                match item.phase {
+                    Phase::Done => done += 1,
+                    Phase::Failed => failed += 1,
+                    Phase::Queued if blocked.contains_key(&item.id) => waiting += 1,
+                    _ => {}
+                }
+            }
+        }
+        body = body.child(
+            row()
+                .child(muted(format!("{done} of {total} complete")))
+                .when(failed > 0, |r| {
+                    r.child(badge(format!("{failed} failed"), color::warning()))
+                })
+                .when(waiting > 0, |r| {
+                    r.child(badge(format!("{waiting} blocked"), color::warning()))
+                }),
+        );
+    }
     let mut list = div()
         .id("schedule-run-steps")
         .track_scroll(&c.scroll)
@@ -249,20 +320,21 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
                     cx.notify();
                 }
             })
-            .p_3()
             .flex_none()
-            .flex_col()
-            .items_start()
             .gap_2()
+            .when(width >= 670., |d| d.flex_col().items_start().p_3())
+            .when(width < 670., |d| d.py_2().px_3())
             .child(
                 row()
                     .child(badge(phase, tint).mr_2())
-                    .child(muted(format!("Step {}", i + 1))),
+                    .when(width >= 670., |d| d.child(muted(format!("Step {}", i + 1))))
+                    .when(width < 670., |d| d.w(px(116.)).flex_none()),
             )
             .child(
                 title(item.map_or(&step.spec, |x| &x.spec).workspace.clone())
                     .text_base()
-                    .w_full()
+                    .when(width >= 670., |d| d.w_full())
+                    .when(width < 670., |d| d.flex_1().min_w_0())
                     .truncate(),
             ),
         );
@@ -286,8 +358,43 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
             .when(board.needs_result_check(item), |d| d.child(result_notice()))
             .when_some(item.stop_reason(), |d, reason| {
                 d.child(scheduled_stop_notice(reason, item.phase != Phase::Failed))
-            })
-            .child(div().text_sm().child(item.spec.task.clone()));
+            });
+        let retry = can_requeue(board, item);
+        if retry {
+            detail = detail.child(muted(
+                "Requeue keeps finished work. Launch this step separately from Tasks.",
+            ));
+        } else if matches!(item.phase, Phase::Failed | Phase::Cancelled) {
+            detail = detail.child(
+                muted("Requeue requires the original schedule host assignment.")
+                    .text_color(color::warning()),
+            );
+        }
+        detail = detail.child(
+            row()
+                .flex_wrap()
+                .gap_2()
+                .child(primary(action("enter", "View task", cx)).py_1())
+                .when(retry, |r| {
+                    let expected = item.clone();
+                    r.child(
+                        button("run-requeue", "Requeue", false, cx, move |root, w, cx| {
+                            let state = &root.tool().tasks;
+                            let selected = state.schedules.as_ref().and_then(|panel| {
+                                panel
+                                    .runs
+                                    .as_ref()?
+                                    .selected(&state.board, state.board.schedules.get(panel.index)?)
+                            });
+                            if selected == Some(&expected) {
+                                root.task_key("q", w, cx);
+                            }
+                        })
+                        .child(crate::keycap::cap("Q")),
+                    )
+                }),
+        );
+        detail = detail.child(div().text_sm().child(item.spec.task.clone()));
         if item.checkout.is_none() {
             detail = detail.child(muted(item.spec.directory.display().to_string()));
         }
@@ -301,8 +408,7 @@ pub(super) fn view(t: &Tools, s: &Panel, c: &Cursor, width: f32, cx: &Cx) -> Div
                 )));
             }
         }
-        detail = links::actions(detail, item, None, cx)
-            .child(row().child(primary(action("enter", "View task", cx)).py_1()));
+        detail = links::actions(detail, item, None, cx);
     } else {
         detail = detail.child(muted("This step was removed from Tasks."));
     }
@@ -324,6 +430,148 @@ mod tests {
         preferences::AppearanceBaseline,
         window_view::agent_ui_tests::{setup, workspace},
     };
+    #[gpui::test]
+    fn agent_schedule_history_retry_one_step(cx: &mut gpui::TestAppContext) {
+        use tasks::Run;
+        let (dir, repo) = git::fixture().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let path = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            tasks::path(cx).unwrap()
+        });
+        for (i, (name, task)) in [
+            ("Review checkout", "Find missing checkout coverage."),
+            (
+                "Add regression tests",
+                "Test duplicate submissions after a network timeout. Include the retry path.",
+            ),
+            (
+                "Verify checkout",
+                "Run the integration suite and summarize failures.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = tasks::change(
+                &path,
+                Change::Add(Spec {
+                    review_source: None,
+                    workspace: name.into(),
+                    directory: repo.clone(),
+                    provider: i % 2,
+                    task: task.into(),
+                    isolated: true,
+                    base: "HEAD".into(),
+                    branch: format!("checkout-{i}"),
+                    split: false,
+                }),
+            )
+            .unwrap();
+            if i > 0 {
+                tasks::change(
+                    &path,
+                    Change::Edit(b.items[i].clone(), Action::Toggle(i as u64)),
+                )
+                .unwrap();
+            }
+        }
+        let b = tasks::load(&path).unwrap();
+        let source = Source::Task(3);
+        let expression = "0 9 * * *";
+        let at = time::Timing::parse(expression, "UTC")
+            .unwrap()
+            .next(time::now())
+            .unwrap()
+            .unwrap();
+        tasks::change(
+            &path,
+            Change::Schedule(Box::new(Op::Create {
+                flow: source.snapshot(&b).unwrap(),
+                source,
+                expression: expression.into(),
+                zone: "UTC".into(),
+                first: at,
+            })),
+        )
+        .unwrap();
+        tasks::schedules::ensure_queued(&path, at, || true).unwrap();
+        let read = || tasks::load(&path).unwrap();
+        let start = |id| {
+            let item = read().get(id).unwrap().clone();
+            let tree = git::create(&repo, "HEAD", &item.spec.branch).unwrap();
+            let mut run = Run::start(&path, item.clone(), item.spec).unwrap();
+            run.bind_checkout(git::task_checkout(&tree).unwrap())
+                .unwrap();
+            drop(run.finish_setup().unwrap());
+            run
+        };
+        let approve = |id| {
+            tasks::change(
+                &path,
+                Change::Edit(read().get(id).unwrap().clone(), Action::Approve),
+            )
+            .unwrap()
+        };
+        start(4).report(Action::Submit).unwrap();
+        let done = approve(4).get(4).unwrap().clone();
+        let failed = start(5);
+        failed.report(Action::Fail).unwrap();
+        let before = read();
+        let old = before.get(5).unwrap();
+        let waiting = before.get(6).unwrap();
+        assert!(!before.ready(waiting));
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        keys(cx, "l h");
+        h.update(cx, |r, _, cx| {
+            let t = &r.tool().tasks;
+            let panel = t.schedules.as_ref().unwrap();
+            assert_eq!(panel.runs.as_ref().unwrap().step, 1);
+            assert!(panel.guide(&t.board, cx).contains(&("Q", "Requeue")));
+        })
+        .unwrap();
+        keys(cx, "q");
+        assert_eq!(read().get(5), Some(old));
+        h.update(cx, |r, _, _| {
+            assert!(r.tool().message.contains("running terminal"))
+        })
+        .unwrap();
+        drop(failed);
+        keys(cx, "q");
+        let queued = read();
+        let retry = queued.get(5).unwrap();
+        assert!(queued.ready(retry));
+        assert_eq!(retry.checkout, old.checkout);
+        assert_ne!(retry.spec.branch, old.spec.branch);
+        assert_eq!(queued.get(4), Some(&done));
+        assert_eq!(queued.get(6), Some(waiting));
+        assert!(Run::start(&path, waiting.clone(), waiting.spec.clone()).is_err());
+        h.update(cx, |r, _, cx| {
+            let t = &r.tool().tasks;
+            let panel = t.schedules.as_ref().unwrap();
+            assert_eq!(panel.runs.as_ref().unwrap().step, 1);
+            assert!(!panel.guide(&t.board, cx).iter().any(|(k, _)| *k == "Q"));
+        })
+        .unwrap();
+        start(5).report(Action::Submit).unwrap();
+        assert!(!read().ready(waiting));
+        let completed = approve(5);
+        assert!(completed.ready(waiting));
+        assert_eq!(completed.get(4), Some(&done));
+        assert_eq!(completed.get(5).unwrap().attempts, 2);
+        assert_ne!(completed.get(5).unwrap().checkout, old.checkout);
+        keys(cx, "q");
+        assert_eq!(read().items, completed.items);
+    }
+
     #[gpui::test]
     fn agent_schedule_history_reopen_refresh_and_reconcile(cx: &mut gpui::TestAppContext) {
         let (dir, repo) = git::fixture().unwrap();

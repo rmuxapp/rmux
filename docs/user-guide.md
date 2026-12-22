@@ -998,6 +998,14 @@ step. **R** reloads the board while keeping the selected occurrence and
 step if they are still available. **Enter** opens that step in Tasks.
 If a run was skipped, history explains why.
 
+When you open a workflow run, rmux selects the first failed step if one
+exists. The progress line counts completed, failed and blocked steps.
+After checking the failed or cancelled step and closing its old terminal,
+press **Q** to **Requeue** just that step. The original host assignment
+must still allow retries. This keeps completed steps intact and starts
+nothing. Press **Enter** to open the task, then review the new launch
+and branch in Tasks. Dependent steps wait for approval of the new result.
+
 For failed attempts, check the reason in run history, Tasks or the
 Scheduled Inbox. **Time limit** includes the configured runtime.
 **No result** means a scheduled terminal closed without a final result.

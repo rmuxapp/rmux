@@ -104,6 +104,23 @@ impl Panel {
                 {
                     return &[("←→", "Run"), ("R", "Refresh"), ("Esc", "Schedules")];
                 }
+                let Some(item) = cursor.selected(board, current) else {
+                    return &[
+                        ("←→", "Run"),
+                        ("↑↓", "Step"),
+                        ("R", "Refresh"),
+                        ("Esc", "Schedules"),
+                    ];
+                };
+                if runs::can_requeue(board, item) {
+                    return &[
+                        ("←→", "Run"),
+                        ("↑↓", "Step"),
+                        ("Q", "Requeue"),
+                        ("Enter", "Task"),
+                        ("Esc", "Schedules"),
+                    ];
+                }
             }
             return &[
                 ("←→", "Run"),
@@ -1075,7 +1092,7 @@ pub(super) fn view(t: &Tools, s: &Panel, width: f32, cx: &Cx) -> Div {
                 row()
                     .child(muted(time::display(&current.zone, event.at)).mr_2())
                     .child(div().text_sm().child(note))
-                    .child(runs::link(i, cx).ml_auto()),
+                    .child(runs::link(i, current, cx).ml_auto()),
             );
         }
         detail = detail.child(history);

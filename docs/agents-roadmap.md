@@ -1341,3 +1341,23 @@ Physical sleep and host clock changes remain unverified.
 All 47 focused schedule and summary tests and a macOS desktop development
 build passed. The keyboard test also checked the date and zone in the
 Resume prompt.
+
+### Phase 5 follow-up — retrying one workflow step
+
+Run history selects the first failure on entry, counts completed, failed
+and blocked steps, and offers **Q** to requeue just the selected failed or
+cancelled task. It uses the board's host, revision and terminal lock checks.
+Refresh and requeue preserve the selected occurrence and step when present.
+Compact rows leave room for recovery actions above the prompt on narrow
+windows.
+
+A keyboard fixture created three dependent tasks in a temporary Git
+repository and simulated provider results. An open run lock prevented
+requeue. After its release the middle step returned to Ready with a new
+branch proposal. The previous checkout stayed linked until launch, the
+approved first step remained unchanged and the last step could only start
+after approval of attempt two. Offscreen GPUI captures used a 1230 × 815
+dark window and a 740 × 850 light window. No live provider participated.
+
+All 58 focused schedule, task, team and workflow tests passed, along with
+the macOS desktop development build.
