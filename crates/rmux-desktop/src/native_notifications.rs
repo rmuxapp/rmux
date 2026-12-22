@@ -13,6 +13,7 @@ enum Request {
     Terminal {
         terminal: WeakEntity<TerminalView>,
         revision: u64,
+        quiet_since: Option<std::time::Instant>,
     },
     Schedule(u64),
 }
@@ -34,7 +35,7 @@ fn allowed(terminal_focused: bool, cx: &App) -> bool {
     settings.notification_focus.allows(terminal_focused, app_active)
 }
 
-pub(super) fn enqueue(revision: u64, cx: &mut Context<TerminalView>) {
+pub(super) fn enqueue(revision: u64, quiet_since: Option<std::time::Instant>, cx: &mut Context<TerminalView>) {
     if !allowed(false, cx) {
         return;
     }
@@ -42,6 +43,7 @@ pub(super) fn enqueue(revision: u64, cx: &mut Context<TerminalView>) {
         Request::Terminal {
             terminal: cx.weak_entity(),
             revision,
+            quiet_since,
         },
         cx,
     );
@@ -67,9 +69,11 @@ fn queue(request: Request, cx: &mut App) {
                 // Recheck settings/focus/read state after queueing. Requests hold no
                 // terminal or message allocation alive after its pane is closed.
                 let message = match &request {
-                    Request::Terminal { terminal, revision } => terminal
+                    Request::Terminal { terminal, revision, quiet_since } => terminal
                         .update(cx, |terminal, cx| {
-                            if !allowed(terminal.input_focused, cx) {
+                            if !allowed(terminal.input_focused, cx)
+                                || quiet_since.is_some_and(|at| !terminal.can_deliver_quiet(at, cx))
+                            {
                                 return None;
                             }
                             terminal
@@ -163,7 +167,12 @@ fn observe_response(delivery: Delivery, request: Request, cx: &mut App) {
     let task = cx.spawn(async move |cx| {
         if wait_for_click(delivery, executor).await {
             let _ = cx.update(|cx| match request {
-                Request::Terminal { terminal, revision } => {
+                Request::Terminal { terminal, revision, quiet_since } => {
+                    if let Some(at) = quiet_since
+                        && !terminal.read_with(cx, |v, cx| v.can_deliver_quiet(at, cx)).unwrap_or(false)
+                    {
+                        return;
+                    }
                     window_view::focus_native_notification(&terminal, revision, cx)
                 }
                 Request::Schedule(id) => window_view::focus_schedule_notification(id, cx),

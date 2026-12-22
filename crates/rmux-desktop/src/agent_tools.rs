@@ -1221,6 +1221,7 @@ impl Root {
                         if let Some(old) = &mut t.patch {
                             next.keep_file_scroll(old);
                             next.restore_check(old, stamp);
+                            next.restore_handoff(old);
                         }
                         t.patch = Some(next);
                     }

@@ -720,14 +720,17 @@ fn details(p: &Panel, s: &Snapshot, cx: &Context<WorkspaceWindow>) -> Div {
             changes = changes.child(note(file.clone()).font_family(FONT_FAMILY).truncate());
         }
         if total.files > s.names.len() {
-            changes = changes.child(note(format!("+{} more files", total.files - s.names.len())));
+            let more = total.files - s.names.len();
+            let noun = if more == 1 { "file" } else { "files" };
+            changes = changes.child(note(format!("+{more} more {noun}")));
         }
     }
     if s.unavailable > 0 {
         changes = changes.child(
             note(format!(
-                "{} locations skipped or unavailable",
-                s.unavailable
+                "{} {} skipped or unavailable",
+                s.unavailable,
+                if s.unavailable == 1 { "location" } else { "locations" }
             ))
             .text_color(color::warning()),
         );

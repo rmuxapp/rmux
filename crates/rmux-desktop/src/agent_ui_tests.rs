@@ -1558,3 +1558,46 @@ fn agent_quiet_alert_timer_snooze_recovery_and_privacy(cx: &mut gpui::TestAppCon
     })
     .unwrap();
 }
+
+#[gpui::test]
+fn agent_quiet_banner_requires_the_original_live_period(cx: &mut gpui::TestAppContext) {
+    setup(cx);
+    let h = cx.add_window(workspace);
+    cx.run_until_parked();
+    h.update(cx, |root, _, cx| {
+        let term = pane(root, 1, cx);
+        report(term.clone(), "Fixture", State::Working, cx);
+        let mut prefs = cx.global::<Preferences>().clone();
+        prefs.agents_stall_minutes = 1;
+        prefs.agents_notifications = true;
+        // Create the history record without invoking the real OS backend.
+        prefs.native_notifications = false;
+        cx.set_global(prefs.clone());
+        cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
+        term.update(cx, |v, cx| {
+            let report = crate::agent_usage::ReportTime::ago(65);
+            let at = report.awake;
+            v.agent_last_report = Some(report);
+            v.refresh_stall(cx);
+            assert!(v.agent_quiet());
+            prefs.native_notifications = true;
+            cx.set_global(prefs.clone());
+            assert!(!v.can_deliver_quiet(at, cx));
+            cx.set_global(preferences::AppearanceBaseline(prefs.clone()));
+            assert!(v.can_deliver_quiet(at, cx));
+            assert!(!v.can_deliver_quiet(at - std::time::Duration::from_secs(1), cx));
+            v.agent_snooze = Some(crate::agent_stall::Snooze::new(v.program_status_revision));
+            assert!(!v.can_deliver_quiet(at, cx));
+            v.agent_snooze = None;
+            cx.global_mut::<Preferences>().agents_privacy = true;
+            assert!(!v.can_deliver_quiet(at, cx));
+            cx.set_global(prefs.clone());
+            cx.global_mut::<preferences::AppearanceBaseline>().0.agents_notifications = false;
+            assert!(!v.can_deliver_quiet(at, cx));
+            cx.set_global(preferences::AppearanceBaseline(prefs));
+            v.agent_progress(cx);
+            assert!(!v.can_deliver_quiet(at, cx));
+            assert_eq!(v.notifications.iter().count(), 1);
+        });
+    }).unwrap();
+}

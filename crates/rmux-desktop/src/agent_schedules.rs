@@ -5,6 +5,8 @@ pub(crate) mod alerts;
 #[path = "agent_schedule_host.rs"]
 mod host;
 pub use host::Owner;
+#[cfg(target_os = "linux")]
+pub(super) use host::check_host_storage;
 #[path = "agent_schedule_time.rs"]
 pub mod time;
 use super::{Board, LIMIT, Lease, Phase, load, persist, run_lock, workflows::Workflow};
@@ -350,6 +352,11 @@ impl Board {
                 match op {
                     Operation::Host(_) => self.change_owner(path, index)?,
                     Operation::Remove(_) => {
+                        // Removing the last assignment would hide it from persist().
+                        #[cfg(target_os = "linux")]
+                        if !self.schedules[index].owner.local() {
+                            check_host_storage(path)?;
+                        }
                         self.schedules.remove(index);
                     }
                     Operation::Pause(_) | Operation::Resume(_, _) => {
@@ -961,6 +968,46 @@ mod tests {
         assert_eq!(load(&path)?.items.len(), 4);
         Ok(())
     }
+    #[test]
+    fn agent_schedule_wake_two_watchers_one_persisted_catchup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("board");
+        seed(&path)?;
+        let mut first = Watch::default();
+        let mut second = Watch::default();
+        for watcher in [&mut first, &mut second] {
+            assert!(!watcher.poll(&path, AT - 1, || true)?);
+        }
+
+        // Wake after a full day of minute intervals, with consent revoked
+        // during the first poll. The other watcher can still record the miss.
+        let wake = AT + 86_400;
+        let allowed = std::cell::Cell::new(true);
+        assert!(!first.poll(&path, wake, || allowed.replace(false))?);
+        assert_eq!(load(&path)?.schedules[0].next, Some(AT));
+        assert!(second.poll(&path, wake, || true)?);
+        assert!(!first.poll(&path, wake, || true)?);
+        let missed = load(&path)?.schedules.remove(0);
+        assert_eq!(missed.missed, Some(AT));
+        assert_eq!(missed.next, Some(wake + 60));
+        let catch = || change(&path, Change::Schedule(Box::new(Operation::CatchUp(missed.clone()))));
+        std::thread::scope(|scope| {
+            let peer = scope.spawn(catch);
+            let local = catch();
+            assert_ne!(peer.join().unwrap().is_ok(), local.is_ok());
+        });
+        let mut restarted = Watch::default();
+        assert!(!restarted.poll(&path, wake + 1, || true)?);
+        assert!(catch().is_err());
+        let board = load(&path)?;
+        assert_eq!(board.items.len(), 4);
+        assert_eq!(board.items[3].requires, [3]);
+        assert!(board.items[2..].iter().all(|i| i.attempts == 0));
+        assert_eq!(board.schedules[0].missed, None);
+        assert_eq!(board.schedules[0].history[0].outcome, Outcome::CaughtUp(3));
+        Ok(())
+    }
+
     #[test]
     fn agent_schedule_atomic_restart_overlap_and_catchup() -> Result<()> {
         let dir = tempfile::tempdir()?;

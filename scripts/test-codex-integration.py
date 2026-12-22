@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory(prefix="rmux-codex-") as directory:
     env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                TERM_PROGRAM="rmux", CODEX_HOME=directory, RMUX_CODEX_INTEGRATION="1")
     env.pop("RMUX_CODEX_EVENTS", None)
+    env.pop("RMUX_CODEX_NO_DAEMON", None)
     hooks = subprocess.check_output([client, "codex-hooks"], env=env)
     assert not list(root.iterdir()), "generation wrote files"
     config = root / "hooks.json"
@@ -61,6 +62,9 @@ from pathlib import Path
 if "RMUX_CODEX_EVENTS" not in os.environ:
     print(json.dumps(sys.argv[1:]))
     sys.exit(7)
+if os.environ.get("RMUX_CODEX_NO_DAEMON") == "1":
+    assert sys.argv[1:] == ["--no-daemon", "resume", "example session"]
+    sys.exit(0)
 assert sys.argv[1:] == ["resume", "example session"]
 root = Path(os.environ["CODEX_HOME"])
 assert Path(os.environ["RMUX_CODEX_EVENTS"]).stat().st_mode & 0o077 == 0
@@ -117,6 +121,16 @@ sys.exit(9)
                           b"done", b"working", b"idle", b"clear"], states
     assert not Path((root / "channel").read_text()).exists()
     assert (root / "hooks.json").read_bytes() == hooks
+    env["RMUX_CODEX_NO_DAEMON"] = "1"
+    for flags in ([], ["--no-daemon"]):
+        master, slave = pty.openpty()
+        try:
+            probe = subprocess.run([client, "codex", *flags, "resume", "example session"],
+                                   env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE, timeout=5)
+            assert probe.returncode == 0, probe.stderr
+        finally:
+            os.close(slave)
+            os.close(master)
     passthrough = subprocess.run([client, "codex", "exec", "--json", "two words"],
                                  capture_output=True, env=env, timeout=5)
     assert passthrough.returncode == 7 and json.loads(passthrough.stdout) == ["exec", "--json", "two words"]

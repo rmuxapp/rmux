@@ -207,6 +207,67 @@ impl Files {
     }
 }
 
+/// Claude stores policy alongside counters it rewrites on startup and exit.
+/// Keep every project (including the main checkout of a linked worktree)
+/// and all unknown fields. Leave nested policy values byte-exact.
+pub(super) fn claude_profile(file: fs::File) -> Result<Vec<u8>> {
+    use serde_json::value::RawValue;
+    use std::io::Read;
+    type Fields<'a> = BTreeMap<String, &'a RawValue>;
+
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "Claude profile exceeds review limit."
+    );
+    let mut fields: Fields = serde_json::from_slice(&bytes)?;
+    for name in [
+        "numStartups",
+        "tipsHistory",
+        "tipLifetimeShownCounts",
+        "cachedGrowthBookFeaturesAt",
+        "cachedFeatureFlagsAt",
+        "changelogLastFetched",
+    ] {
+        fields.remove(name);
+    }
+    let projects = fields
+        .remove("projects")
+        .map(|raw| -> Result<_> {
+            let mut projects: BTreeMap<String, Fields> = serde_json::from_str(raw.get())?;
+            for project in projects.values_mut() {
+                for name in [
+                    "lastStartTime",
+                    "lastSessionId",
+                    "lastVersionBase",
+                    "lastGracefulShutdown",
+                    "lastCost",
+                    "lastDuration",
+                    "lastAPIDuration",
+                    "lastAPIDurationWithoutRetries",
+                    "lastToolDuration",
+                    "lastLinesAdded",
+                    "lastLinesRemoved",
+                    "lastFpsAverage",
+                    "lastFpsLow1Pct",
+                    "lastTotalInputTokens",
+                    "lastTotalOutputTokens",
+                    "lastTotalWebSearchRequests",
+                    "lastTotalCacheReadInputTokens",
+                    "lastTotalCacheCreationInputTokens",
+                    "lastModelUsage",
+                    "lastSessionMetrics",
+                ] {
+                    project.remove(name);
+                }
+            }
+            Ok(projects)
+        })
+        .transpose()?;
+    Ok(serde_json::to_vec(&(fields, projects))?)
+}
+
 pub(super) fn local(
     provider: usize,
     config: &Path,
@@ -297,6 +358,53 @@ pub(super) fn local(
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn agent_schedule_policy_claude_session_updates_and_trust() -> Result<()> {
+        use super::super::{fingerprint, fingerprint_with_profiles};
+
+        let tmp = tempfile::tempdir()?;
+        let profile = tmp.path().join(".claude.json");
+        let files = std::slice::from_ref(&profile);
+        let snapshot = || fingerprint_with_profiles(files, files);
+        let initial = r#"{"numStartups":9,"projects":{"/main":{"hasTrustDialogAccepted":true,"allowedTools":[]}}}"#;
+        fs::write(&profile, initial)?;
+        let before = snapshot()?;
+        let raw = fingerprint(files)?;
+        let updated = r#"{
+            "numStartups":10,"tipsHistory":{"tip":3},"tipLifetimeShownCounts":{},
+            "projects":{"/main":{"lastSessionId":"new","lastCost":0.04,
+            "lastSessionMetrics":{"duration":42},"lastTotalInputTokens":1500,
+            "hasTrustDialogAccepted":true,"allowedTools":[]}}
+        }"#;
+        fs::write(&profile, updated)?;
+        assert_eq!(before, snapshot()?);
+        assert_ne!(raw, fingerprint(files)?);
+        for change in [
+            initial.replace("true", "false"),
+            initial.replace("[]", r#"["Write"]"#),
+            initial.replace("[]", r#"[],"mcpServers":{"new":{}}"#),
+            initial.replace("[]", r#"[],"lastUnknown":true"#),
+            initial.replace("9,", r#"9,"permissions":{"allow":["Edit"]},"#),
+            initial.replace("/main", "/other"),
+        ] {
+            fs::write(&profile, change)?;
+            assert_ne!(before, snapshot()?);
+        }
+        fs::write(&profile, initial)?;
+        let mode = profile.metadata()?.permissions().mode();
+        fs::set_permissions(&profile, fs::Permissions::from_mode(mode ^ 0o100))?;
+        assert_ne!(before, snapshot()?);
+        for bad in [
+            "{",
+            r#"{"projects":false}"#,
+            r#"{"projects":{"/main":null}}"#,
+        ] {
+            fs::write(&profile, bad)?;
+            assert!(snapshot().is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn agent_schedule_policy_local_changes() -> Result<()> {
         let tmp = tempfile::tempdir()?;

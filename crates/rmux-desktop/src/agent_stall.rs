@@ -76,6 +76,17 @@ impl TerminalView {
         Some(at)
     }
 
+    // A queued banner can outlive the quiet period that produced it.
+    // Only the original period may deliver the notice or activate its pane.
+    pub(super) fn can_deliver_quiet(&self, at: Instant, cx: &App) -> bool {
+        self.quiet_since() == Some(at)
+            && self.stall_limit(cx).is_some_and(|limit| at.elapsed().as_secs() >= limit * 60)
+            && self.agent_snooze_minutes().is_none()
+            && cx.global::<Preferences>().agents_notifications
+            && cx.global::<AppearanceBaseline>().0.agents_notifications
+            && cx.global::<AppearanceBaseline>().0.native_notifications
+    }
+
     pub(crate) fn agent_quiet(&self) -> bool {
         self.quiet_since().is_some()
     }
@@ -184,9 +195,10 @@ impl TerminalView {
                 && cx.global::<AppearanceBaseline>().0.agents_notifications
             {
                 let minutes = now.saturating_duration_since(at).as_secs() / 60;
-                self.store_notification(
+                self.store_notice(
                     "Agent quiet".into(),
                     format!("No progress update for {minutes} min. Check the terminal."),
+                    Some(at),
                     cx,
                 );
                 cx.emit(TabMetadataChanged);

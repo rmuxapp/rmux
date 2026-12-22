@@ -15,6 +15,7 @@ const SCOPES: [(git::ReviewScope, &str); 3] = [
 
 pub(super) struct Review {
     draft: Option<handoff::Draft>,
+    paused_handoff: Option<handoff::Draft>,
     check: check::Check,
     pub(super) data: git::Review,
     files: usize,
@@ -56,6 +57,7 @@ impl Review {
         let lines = data.preview.lines;
         Self {
             draft: None,
+            paused_handoff: None,
             check: Default::default(),
             action: data.action(),
             data,
@@ -307,7 +309,7 @@ pub(super) fn view(
                         .child(crate::keycap::cap("T")),
                 );
             }
-            if !diff.is_empty() {
+            if !diff.is_empty() && review.paused_handoff.is_none() {
                 actions = actions.child(
                     button("review-handoff", "Hand off", false, cx, Root::begin_handoff)
                         .child(crate::keycap::cap("H")),
@@ -541,6 +543,16 @@ pub(super) fn view(
         }
     }
     let mut content = div().flex().flex_col().gap_3().child(controls);
+    if review.paused_handoff.is_some() && board.tools.message.is_empty() {
+        content = content.child(
+            panel().gap_2().debug_selector(|| "handoff-recheck".into())
+                .child(row()
+                    .child(badge("Changes since review", color::warning()))
+                    .child(primary(button("handoff-continue", "Continue draft", false, cx, Root::begin_handoff))
+                        .child(crate::keycap::cap("H")).ml_auto()))
+                .child(muted("Nothing saved. Check the updated diff below. Changing the selection or leaving Review clears the draft.")),
+        );
+    }
     if tree.locked || data.locked {
         let reason = if data.checkout.branch.starts_with("Detached · ") {
             "Read only · Detached HEAD"

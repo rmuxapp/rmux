@@ -279,7 +279,7 @@ impl Root {
             }
         });
         let schedule_index = schedule_index.or_else(|| bookmark.as_ref().map(|_| 0));
-        let adding = matches!(change, Some(Change::Add(_)));
+        let adding = matches!(change, Some(Change::Add(_) | Change::AddAfter(..)));
         let refresh_library = change.is_none() && t.tasks.library.is_some();
         let workflow = matches!(change, Some(Change::Workflow(_)));
         let saved = matches!(change, Some(Change::Workflow(Operation::Save(_))));
@@ -736,7 +736,7 @@ fn result_notice() -> Div {
         "Check the agent and files before sending this task to review or marking it failed. rmux won’t retry automatically.",
     ).debug_selector(|| "task-result-unknown".into())
 }
-fn task_preview(text: &str) -> String {
+pub(super) fn task_preview(text: &str) -> String {
     use unicode_width::UnicodeWidthStr;
     let mut line = String::new();
     for word in text.split_whitespace() {

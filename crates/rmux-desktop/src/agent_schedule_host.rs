@@ -161,3 +161,46 @@ impl Board {
         Ok(())
     }
 }
+
+// On a Mac directory exported to Linux over virtiofs both kernels can
+// successfully lock the same board at once. Match the device number, so
+// bind mounts and paths containing spaces get the same treatment.
+#[cfg(any(target_os = "linux", test))]
+fn mac_share(mounts: &[u8], device: &str) -> bool {
+    mounts.split(|b| *b == b'\n').any(|line| {
+        let mut fields = line.split(|b| *b == b' ');
+        fields.nth(2) == Some(device.as_bytes())
+            && fields.find(|field| *field == b"-").is_some()
+            && fields.next() == Some(b"virtiofs")
+            && fields.next() == Some(b"mac")
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_host_storage(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dev = parent.metadata()?.dev();
+    let device = format!("{}:{}", libc::major(dev), libc::minor(dev));
+    let mounts = std::fs::read("/proc/self/mountinfo")
+        .context("Cannot verify the storage for host assignment.")?;
+    ensure!(
+        !mac_share(&mounts, &device),
+        "Mac shared folders cannot coordinate scheduled tasks across hosts. Use the original Mac or a board with shared file locks."
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn agent_schedule_mac_share_checks_the_board_mount_only() {
+    let mounts = b"1 0 0:3 / / rw - overlay overlay rw\n\
+        2 1 0:37 /private/tmp/My\\040Board /board rw shared:12 - virtiofs mac rw\n\
+        3 1 0:38 / /other rw - ext4 mac rw\n";
+    assert!(mac_share(mounts, "0:37"));
+    assert!(!mac_share(mounts, "0:3"));
+    assert!(!mac_share(mounts, "0:38"));
+}

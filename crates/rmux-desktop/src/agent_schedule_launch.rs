@@ -32,6 +32,10 @@ struct Runtime {
 }
 
 fn fingerprint(files: &[PathBuf]) -> Result<[u8; 32]> {
+    fingerprint_with_profiles(files, &[])
+}
+
+fn fingerprint_with_profiles(files: &[PathBuf], profiles: &[PathBuf]) -> Result<[u8; 32]> {
     use ring::digest::{Context, SHA256};
     let mut digest = Context::new(&SHA256);
     let mut buf = vec![0; 64 * 1024];
@@ -52,10 +56,17 @@ fn fingerprint(files: &[PathBuf]) -> Result<[u8; 32]> {
             meta.is_file() && meta.len() <= 1024 * 1024 * 1024,
             "Unsupported file for launch review."
         );
-        digest.update(&[1]);
-        digest.update(&meta.len().to_le_bytes());
         digest.update(&meta.permissions().mode().to_le_bytes());
         let mut file = std::fs::File::open(path)?;
+        if profiles.contains(path) {
+            let policy = policy::claude_profile(file)?;
+            digest.update(&[2]);
+            digest.update(&(policy.len() as u64).to_le_bytes());
+            digest.update(&policy);
+            continue;
+        }
+        digest.update(&[1]);
+        digest.update(&meta.len().to_le_bytes());
         loop {
             let n = file.read(&mut buf)?;
             if n == 0 {
@@ -114,7 +125,13 @@ fn runtime(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
     )?);
     let local = files.iter().filter(|p| p.is_file()).cloned().collect();
     let project = policy::Project::read(tree, spec.provider)?;
-    let fingerprint = fingerprint(&files).context("Cannot verify provider files.")?;
+    let profiles = if spec.provider == 1 {
+        vec![home.join(".claude.json"), config.join(".claude.json")]
+    } else {
+        vec![]
+    };
+    let fingerprint = fingerprint_with_profiles(&files, &profiles)
+        .context("Cannot verify provider files.")?;
     Ok(Runtime {
         client,
         program,
@@ -697,9 +714,11 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
         .child(muted(
             "Only this step starts. One scheduled terminal at a time.",
         ))
-        .child(muted(
-            "CLI permissions and hooks apply. No cost cap or extra shell.",
-        ))
+        .child(muted(if spec.provider == 1 {
+            "Claude may ask you to trust the folder in its terminal. No cost cap."
+        } else {
+            "CLI permissions and hooks apply. No cost cap or extra shell."
+        }))
         .child(muted(
             "Closing this window or changing settings revokes approval.",
         ));
@@ -1176,6 +1195,7 @@ impl Root {
                     let note = match result {
                         Ok((launch, following)) => {
                             let id = launch.run.as_ref().unwrap().item.id;
+                            let claude = launch.provider == 1;
                             match root
                                 .update(cx, |r, cx| r.attach_launch(launch, w, cx))
                                 .and_then(|x| x)
@@ -1195,7 +1215,11 @@ impl Root {
                                         cx.refresh_windows();
                                         return Some(next);
                                     }
-                                    format!("Started task #{id} in a background workspace. Refresh for history.")
+                                    if claude {
+                                        format!("Started task #{id}. Press J on the task to check Claude’s folder trust prompt.")
+                                    } else {
+                                        format!("Started task #{id} in a background workspace. Refresh for history.")
+                                    }
                                 },
                                 Err(_) => {
                                     format!("Could not attach task #{id}. Check its retained worktree.")

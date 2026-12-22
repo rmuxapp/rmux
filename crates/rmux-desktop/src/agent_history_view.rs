@@ -1377,6 +1377,59 @@ mod tests {
         assert_eq!(records[0].provider, "Claude");
     }
     #[gpui::test]
+    fn agent_history_codex_native_and_hook_turn(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        prefs.agents_history = true;
+        let path = prefs.agent_history_path().unwrap();
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let h = cx.add_window(workspace);
+        cx.run_until_parked();
+        let term = h.update(cx, |r, _, cx| pane(r, 1, cx)).unwrap();
+        use rmux_terminal::program_status::{Kind, Record, Records};
+        let mut records = Records::default();
+        for (state, hooked, expected, count) in [
+            (State::Idle, true, "Idle", 1),
+            (State::Working, false, "Working", 1),
+            (State::Working, true, "Working", 1),
+            (State::Done, false, "Done", 1),
+            (State::Done, true, "Done", 1),
+            // The previous Done outranks Working until both sources update.
+            (State::Working, false, "Done", 1),
+            (State::Working, true, "Working", 2),
+        ] {
+            records.put(Record {
+                state,
+                id: if hooked { "rmux-codex" } else { "" }.into(),
+                app: if hooked { "Codex" } else { "codex" }.into(),
+                kind: Kind::None,
+                progress: None,
+                title: String::new(),
+                message: String::new(),
+            });
+            cx.update(|cx| {
+                term.update(cx, |view, cx| {
+                    let (revision, status) = records.summary_since(view.program_status_revision).unwrap();
+                    view.set_agent_status(revision, status);
+                    view.record_agent_history(cx);
+                });
+            });
+            let entries = request(path.clone(), Op::List)
+                .unwrap()
+                .recv_blocking()
+                .unwrap()
+                .unwrap();
+            assert_eq!(entries.len(), count);
+            assert_eq!(entries[0].status, expected);
+        }
+    }
+
+    #[gpui::test]
     fn agent_history_persists_after_window_close_with_saved_consent(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         setup(cx);

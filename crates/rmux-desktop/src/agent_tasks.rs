@@ -409,6 +409,7 @@ pub enum Change {
     Schedule(Box<schedules::Operation>),
     Workflow(workflows::Operation),
     Add(Spec),
+    AddAfter(Spec, Item),
     Edit(Item, Action),
     Start(Item, Spec),
 }
@@ -455,6 +456,32 @@ fn apply(path: &Path, change: Change) -> Result<(Board, Option<Run>)> {
     persist(path, &board)?;
     Ok((board, run))
 }
+impl Board {
+    fn add_task(&mut self, spec: Spec, requires: Vec<u64>) -> Result<()> {
+        ensure!(
+            self.items.len() < LIMIT,
+            "Task board is full. Delete a finished task."
+        );
+        let id = self.next;
+        self.next = id.checked_add(1).context("No free task IDs")?;
+        self.items.push(Item {
+            id,
+            spec,
+            phase: Phase::Queued,
+            attempts: 0,
+            requires,
+            schedule: None,
+            host_epoch: None,
+            attempt_id: None,
+            checkout: None,
+            setup_pending: false,
+            scheduled_stop: None,
+            revision: 0,
+        });
+        Ok(())
+    }
+}
+
 fn mutate(
     path: &Path,
     board: &mut Board,
@@ -466,27 +493,13 @@ fn mutate(
     match change {
         Change::Schedule(op) => board.schedule_op(path, *op, schedules::time::now())?,
         Change::Workflow(op) => board.apply_workflow(op)?,
-        Change::Add(spec) => {
+        Change::Add(spec) => board.add_task(spec, vec![])?,
+        Change::AddAfter(spec, parent) => {
             ensure!(
-                board.items.len() < LIMIT,
-                "Task board is full. Delete a finished task."
+                board.get(parent.id) == Some(&parent),
+                "Prerequisite changed. Choose it again or clear it before saving."
             );
-            let id = board.next;
-            board.next = id.checked_add(1).context("No free task IDs")?;
-            board.items.push(Item {
-                id,
-                spec,
-                phase: Queued,
-                attempts: 0,
-                requires: vec![],
-                schedule: None,
-                host_epoch: None,
-                attempt_id: None,
-                checkout: None,
-                setup_pending: false,
-                scheduled_stop: None,
-                revision: 0,
-            });
+            board.add_task(spec, vec![parent.id])?;
         }
         Change::Edit(ref expected, _) | Change::Start(ref expected, _) => {
             let i = board
@@ -587,6 +600,12 @@ fn mutate(
 }
 fn persist(path: &Path, board: &Board) -> Result<()> {
     board.validate()?;
+    // Reads remain available for inspection. Every claim must persist
+    // before a terminal can start, including team and manual launches.
+    #[cfg(target_os = "linux")]
+    if board.schedules.iter().any(|s| !s.owner.local()) {
+        schedules::check_host_storage(path)?;
+    }
     let data = serde_json::to_vec(&board)?;
     ensure!(board.fits(data.len())?, "Task board exceeds size limit.");
     crate::snapshot::atomic_save(path, &data)?;
@@ -855,6 +874,26 @@ mod tests {
             split: false,
         }
     }
+    #[test]
+    fn agent_tasks_add_after_rejects_stale_or_deleted_prerequisite() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("tasks.json");
+        let launch = spec(dir.path());
+        let board = change(&file, Change::Add(launch.clone()))?;
+        let parent = board.items[0].clone();
+        let save = Change::AddAfter(launch, parent.clone());
+        let changed = change(&file, Change::Edit(parent, Action::Cancel))?;
+        assert!(change(&file, save.clone()).is_err());
+        assert_eq!(load(&file)?.items, changed.items);
+        change(
+            &file,
+            Change::Edit(changed.items[0].clone(), Action::Delete),
+        )?;
+        assert!(change(&file, save).is_err());
+        assert!(load(&file)?.items.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn agent_tasks_dependencies_require_approval_and_reject_cycles() -> Result<()> {
         let dir = tempfile::tempdir()?;

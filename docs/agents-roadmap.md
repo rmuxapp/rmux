@@ -2,37 +2,217 @@
 
 This tracks work after v0.1.35. An item is ready once its user flow, failure and recovery paths, keyboard navigation, privacy controls and documentation have been checked. Record evidence as work lands. Keep unfinished features out of releases.
 
+## Acceptance status · 22 December 2026
+
+Eighteen of 27 entries meet the desktop criteria below. The remaining
+9 have implementation coverage and need the checks listed here.
+Integrated release approval is open. Native Windows runtime is deferred.
+
+| Phase | Accepted locally | Remaining acceptance checks |
+| --- | --- | --- |
+| Lifecycle and review | Review Center, History, Activity, resume and hibernate | Passed with dedicated Codex and Claude Code. Shared Codex servers can omit recovery data. |
+| Parallel work | Board, dependencies, templates, Review handoff, teams and messaging | Passed in isolated worktrees with explicit channel grants. |
+| Visibility and context | Project memory, GitHub, Summary, usage, cost and context | Verify macOS banner delivery and click behavior after granting notification permission. |
+| Remote supervision | None signed off on hardware | Pair and revoke on two computers. Use a physical phone over a real tailnet to check host identity, offline recovery, background push and mute. Test terminal ownership, lost connections and duplicate launch and resume requests against the selected host. |
+| Schedules | Schedule editor, timing and permissions | Sleep through a run on hardware, confirm a single catch-up after waking and verify native alert delivery. On two computers sharing one authoritative board, disconnect, release and reassign the host. Confirm only one claim and no launch under the retired assignment. |
+
+### Live subscription checks on macOS
+
+Temporary PTY and offscreen desktop tests used synthetic prompts, disposable
+repositories, Codex 0.179.0 signed in through ChatGPT and Claude Code 2.1.263
+signed in through Claude Pro. Both recalled a prior answer after restart.
+The desktop tests captured the original session and directory, hibernated
+the provider and resumed from History. These tests explicitly enabled
+capture. Ordinary timed starts do not enable it.
+
+- **Codex** reported native status but sometimes omitted hook events after
+  reusing its server. With reviewed hooks in a temporary profile and
+  `RMUX_CODEX_NO_DAEMON=1`, a turn produced one History row, usage and
+  a recovery target. A follow-up in the restored session returned the
+  expected answer. Session identity can arrive after the next prompt.
+- **Usage** matched the provider records for the test prompts. Codex
+  reported 12,171 input and 8 output tokens, then 13,350 and 9 on resume.
+  Cost and context were unavailable. Claude reported 8,853 and 8, then
+  8,943 and 9 including cached input, 1% of a million-token window and
+  estimated USD 0.023974 and 0.026198 at the two readings. These estimates
+  do not establish charges. Two short runs supplied only startup zeros.
+  A parser test checks that those remain unavailable until measured.
+- **Team** members reached Review in separate worktrees. Retrying a third,
+  deliberately missing client preserved both results. In a separate test
+  Codex posted with one-time approval, Claude read and replied with correct
+  attribution and the channel rejected revoked access.
+- **Schedules** used the real clock and explicit approval for each provider.
+  Codex reached Review once. Claude initially failed without a reply, then
+  stayed queued after an approval change. The follow-up below separates
+  those cases.
+
+### Claude scheduled launch follow-up
+
+An offscreen test with Claude Code 2.1.263 on macOS confirmed that the
+first trust decision for a linked worktree is stored against the original
+checkout. The prompt initially selected **No, exit**. Confirming that
+selection reproduced one failed attempt with the **No result** reason.
+The first run lacked terminal evidence to establish its exact cause.
+The earlier test sent Enter after a fixed delay. The follow-up checked
+the selected option before confirming trust for a disposable fixture.
+Production rmux sends no input to the prompt.
+
+Changing trust invalidated the old review. Two fresh approvals against
+trusted checkouts each reached Review with one attempt. In one run a
+second Claude session rewrote the profile while the timer was armed.
+The raw file changed, the reviewed settings stayed equal and the task
+started without further input. A separate build replaced the reviewed
+rmuxctl during a wait and the task stayed queued with zero attempts.
+The successful repeat used a dedicated copy of the launcher.
+
+The profile regression covers startup and session counters, trust, tools,
+MCP servers, unknown fields, invalid JSON and file permissions. On macOS
+73 desktop checks passed, including schedule recovery, Inbox, simulated
+sleep, runtime limits and notification logic. The opt-in launcher PTY
+check and three CLI schedule tests passed separately. OS delivery and
+physical sleep remain open.
+
+### Device and host follow-up on 22 December
+
+The development build and 96 focused tests passed. Both opt-in tests
+passed separately. The scheduled PTY launcher used fixture providers.
+Chrome sent 52 and 29 requests over two local SSH forwards despite an
+sshd audit-session warning.
+
+- An isolated iOS 27 simulator ran Safari against the loopback device
+  server. A temporary harness requested access and approved the synthetic
+  session. The first navigation could not connect. Reopening the address
+  reached pairing, showed the host and a working Claude pane at 51%, then
+  cleared the report and returned to pairing after desktop revocation.
+  This exercise did not use a camera, a physical phone or Tailscale Serve.
+- A disposable headless Chrome profile registered the shipped worker.
+  Locally delivered browser push events with an empty payload and then
+  synthetic private text left one generic notification with the same tag.
+  No external push subscription, lock screen or OS click was tested.
+- A temporary harness compiled the board, scheduler and lock code for
+  macOS and Linux. On an OrbStack Mac folder, both sides acquired the
+  same lock concurrently in both directions. One immediate read after
+  replacement also returned incomplete JSON. Linux now rejects writes
+  to assigned boards on the observed virtiofs share. Repeating the host
+  change there stopped before the board was replaced.
+- Two isolated Linux container identities on one native Linux volume
+  respected the lock. The second identity could not queue for the first.
+  After release, cancellation and reassignment, the old approval and
+  retry were rejected. Three competing processes produced one claim,
+  one attempt and one running task. This covers the claim boundary with
+  synthetic dates and machine IDs. Physical computers, real disconnects
+  and provider execution on a remote host remain open.
+
+### Integrated local evidence
+
+On macOS at 9f3236d with the working tree changes, `mise run test-agent-ui`
+passed 233 checks. All six opt-in tests passed separately using the debug
+CLI, local provider responses, Node 24 and headless Chrome. These covered
+CLI and MCP channels, cancellation, team replies, the scheduled PTY
+launcher and the two-host browser. Two OpenSSH forwards on one Mac carried
+52 and 29 requests. The local sshd reported a macOS audit-session warning.
+Push APIs and tailnet responses were simulated. Separate computers and
+background delivery remain untested.
+
+Both installed CLIs captured a session, resumed with prior context and
+reported a rejected request in the offline fixture. The Codex default
+sandbox denied the channel connection and delivered no message. The
+permitted test connection succeeded. This offline run used no live billing or
+authenticated GitHub requests. The desktop and CLI development build,
+both hook integration scripts and two PTY smoke cycles with startup
+activation disabled passed.
+
+The Review keyboard test covers cancelled confirmation, a replaced
+checkout, recovery after a changed diff, explicit save, a live original
+session and a dependent task with zero attempts. Saving compares the
+selected prerequisite under the board lock. A changed or deleted task
+rejects the write. After final wording and selection changes, both handoff
+tests passed in the offscreen GPUI harness. Inspected the prerequisite
+and prompt at 1120 × 810 dark and 740 × 860 light. The user guide covers
+draft recovery and prerequisite selection. Earlier evidence below records
+the individual workflow checks and their limitations.
+
+### Authenticated GitHub acceptance
+
+Five focused tests passed, including a temporary integration test calling
+rmux's production lookup against `rmuxapp/rmux` with authenticated read-only
+requests. GitHub returned zero open issues and pull requests. The default
+branch matched `origin/main` at `d48ba13` and had no check data. Local HEAD
+was different, so this result says nothing about CI for the local changes.
+
+A separate historical query supplied populated results to the same parser
+and link builder. The REST API confirmed [issue 21](https://github.com/rmuxapp/rmux/issues/21),
+[merged PR 10](https://github.com/rmuxapp/rmux/pull/10) and one successful
+check on its head `8d501fb`. The standard view still requests open items only.
+The parser rejected mismatched identity and a simulated missing permission.
+Checkout replacement, navigation and privacy ran in fixtures. No account
+permissions changed and no browser was opened.
+
+### Local acceptance follow-up
+
+The macOS desktop and CLI development build passed. Of 81 focused
+checks, 80 passed in the regular test run and the opt-in scheduled
+launcher PTY check passed separately with fixture providers. These
+checks overlap with the initial desktop pass above.
+
+- **Summary**. A temporary loopback adapter passed rmux’s chat completion
+  request to the Mac’s on-device Foundation Models framework. The model
+  correctly reported two completed agents, one blocked or failed agent,
+  one ready task and one active schedule. The request contained synthetic
+  counts and excluded the private task prompt and schedule name. The
+  adapter ran only for this test. The product still requires a compatible
+  local server. All six Summary checks passed in this harness.
+- **Notifications**. A queued quiet notice now checks the original quiet
+  period, snooze, live settings and saved consent before dispatch and
+  again on activation. A temporary replacement for the OS sender observed
+  no dispatch after snooze, then a fresh two-minute quiet notice. The
+  scheduled alert reported one failure and one result awaiting review
+  without task text. Simulated delivery failure preserved app state.
+  macOS permission, banner display and actual click routing remain open.
+- **Recovery**. Two watchers saw a simulated 24-hour gap on a minute
+  schedule. Revoking consent during the first poll prevented its write.
+  Two simultaneous catch-up attempts produced one two-step workflow with
+  the dependency intact and no launch. A fresh watcher and a stale replay
+  did not duplicate it. Runtime expiry, history, overlap, interrupted
+  setup, retry and clock rollback passed separately. No system clock
+  changes or physical sleep were used.
+- **Keyboard and layout**. Inspected offscreen GPUI renders of Review,
+  blocked task inspection, Summary, Devices and schedule review at
+  1130 × 800 dark and 740 × 800 light. Corrected singular file and
+  location counts in Summary and checked both layouts again.
+
 ## Lifecycle and review
 
-- [ ] Review Center. Navigate files and highlighted diffs, verify which tests ran, inspect staged and unstaged changes and explicitly choose Git actions. Handle binary files, large patches, concurrent edits and missing repositories.
-- [ ] Searchable local history. Find a session after its terminal closes or rmux restarts. Respect privacy, retention and deletion settings.
-- [ ] Resume and hibernate. Verify provider session identity and working directory before resuming. Never stop a session without confirmation and a supported recovery path.
-- [ ] Collapsible activity feed. Preserve event order and navigation across windows. Bound memory and suppress sensitive previews.
+- [x] Review Center. Navigate files and highlighted diffs, verify which tests ran, inspect staged and unstaged changes and explicitly choose Git actions. Handle binary files, large patches, concurrent edits and missing repositories.
+- [x] Searchable local history. Find a session after its terminal closes or rmux restarts. Respect privacy, retention and deletion settings.
+- [x] Resume and hibernate. Verify provider session identity and working directory before resuming. Never stop a session without confirmation and a supported recovery path.
+- [x] Collapsible activity feed. Preserve event order and navigation across windows. Bound memory and suppress sensitive previews.
 
 ## Parallel work
 
-- [ ] Task board with persisted transitions, cancellation and retries.
-- [ ] Parallel teams with isolated worktrees and recovery from partial launches.
-- [ ] Explicit messaging channels with revocation and attribution.
-- [ ] Dependency scheduling with cycle checks, failure handling and duplicate launch prevention.
-- [ ] Reusable workflow templates with review before execution.
+- [x] Task board with persisted transitions, cancellation and retries.
+- [x] Parallel teams with isolated worktrees and recovery from partial launches.
+- [x] Explicit messaging channels with revocation and attribution.
+- [x] Dependency scheduling with cycle checks, failure handling and duplicate launch prevention.
+- [x] Reusable workflow templates with review before execution.
 
 ### Review handoff
 
-- [ ] **Hand off to agent**. Choose the next provider, verify the worktree
-  and edit the exact prompt before saving a follow-up task. Preserve the
+- [x] **Hand off to agent**. Choose the next provider, verify the worktree
+  and edit the exact prompt. Optionally select a prerequisite before
+  queuing the dependent task. Preserve the
   original session and require explicit launch. Isolated worktrees require
   a reviewed commit or a separate transfer to include uncommitted edits.
   Summary keeps its separate optional AI briefing.
 
 ## Visibility and context
 
-- [ ] Provider usage and cost with source, units and unavailable states.
-- [ ] Context window and session health indicators with freshness.
+- [x] Provider usage and cost with source, units and unavailable states.
+- [x] Context window and session health indicators with freshness.
 - [ ] Configurable stalled session alerts with snooze and deduplication.
-- [ ] Project-scoped memory with visible sharing controls and deletion.
-- [ ] Work summary with optional local AI handoff, explicit sharing controls and accurate Git and task counts.
-- [ ] GitHub issues, pull requests and CI with repository identity and permission checks.
+- [x] Project-scoped memory with visible sharing controls and deletion.
+- [x] Work summary with optional local AI handoff, explicit sharing controls and accurate Git and task counts.
+- [x] GitHub issues, pull requests and CI with repository identity and permission checks.
 
 ## Remote supervision
 
@@ -51,16 +231,16 @@ approve the first ready step of one upcoming run. For recurring single tasks,
 the user can approve three specific runs with a review gate between them.
 A separate workflow approval covers one occurrence in dependency order.
 Schedules can be assigned to one macOS or Linux host on a single board.
-Live multi-machine behavior and full provider policy validation remain open.
+Live multi-machine behavior remains open. Provider checks cover the installed CLI versions and reviewed local inputs.
 
-- [ ] **Agents → Schedules**. Schedule a saved task or an entire workflow.
+- [x] **Agents → Schedules**. Schedule a saved task or an entire workflow.
   Review the prompt, provider, model, target repository, starting revision,
   isolated worktrees and dependencies before enabling a schedule. Support
   keyboard access to create, test, pause, resume and delete.
-- [ ] **Timing**. Offer one-time runs, recurring presets and five-field cron
+- [x] **Timing**. Offer one-time runs, recurring presets and five-field cron
   expressions with an explicit time zone. Preview the next three runs.
   Test invalid dates, daylight saving transitions and time zone changes.
-- [ ] **Permissions**. Queue for review by default. Allow unattended launch
+- [x] **Permissions**. Queue for review by default. Allow unattended launch
   only with explicit approval for the reviewed configuration. Require new
   approval when prompts, tools, permissions or targets change. Respect
   privacy mode and disabled Agents. Never bypass provider approval prompts.

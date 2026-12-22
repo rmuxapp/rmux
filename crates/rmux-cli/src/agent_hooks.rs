@@ -643,6 +643,19 @@ fn launch_at(
     }
     #[cfg(any(unix, windows))]
     let _interrupts = InterruptGuard::new()?;
+    // A shared Codex server can retain the first launcher's hook sockets.
+    // Older clients lack this flag, so keep the CLI arguments unchanged
+    // unless the user explicitly requests a process-local server.
+    if provider == Provider::Codex
+        && std::env::var("RMUX_CODEX_NO_DAEMON").as_deref() == Ok("1")
+        && !args.iter().take_while(|arg| *arg != "--").any(|arg| {
+            arg == "--no-daemon"
+                || arg == "--remote"
+                || arg.to_string_lossy().starts_with("--remote=")
+        })
+    {
+        command.arg("--no-daemon");
+    }
     command.args(args).env(channel, directory.path());
     verify()?;
     let mut child = command.spawn().map_err(|e| e.to_string())?;

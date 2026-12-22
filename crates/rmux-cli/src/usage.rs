@@ -38,17 +38,25 @@ fn parse(input: impl Read, claude: bool) -> Option<UsagePacket> {
     let mut reader = std::io::BufReader::new(input).take(1024 * 1024 + 1);
     let packet = if claude {
         let event: Status = serde_json::from_reader(&mut reader).ok()?;
-        let c = event.context_window.unwrap_or_default();
+        let mut c = event.context_window.unwrap_or_default();
+        let mut cost = event.cost.and_then(|cost| cost.total_cost_usd);
+        // Claude can send only a startup placeholder before a short session ends.
+        if c.total_input_tokens == Some(0)
+            && c.total_output_tokens == Some(0)
+            && c.used_percentage.is_none()
+            && cost == Some(0.0)
+        {
+            c.total_input_tokens = None;
+            c.total_output_tokens = None;
+            cost = None;
+        }
         (
             USAGE_CLAUDE,
             c.total_input_tokens,
             c.total_output_tokens,
             c.used_percentage.and_then(|v| scaled(v, 100., 100.)),
             c.context_window_size,
-            event
-                .cost
-                .and_then(|cost| cost.total_cost_usd)
-                .and_then(|v| scaled(v, 1_000_000., 1_000_000.)),
+            cost.and_then(|v| scaled(v, 1_000_000., 1_000_000.)),
         )
     } else {
         let event: ModelRequest = serde_json::from_reader(&mut reader).ok()?;
@@ -146,6 +154,19 @@ pub fn run(claude: bool) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_usage_claude_initial_status_keeps_capacity_until_measured() {
+        for (percent, value) in [("null", None), ("0", Some(0))] {
+            let input = format!(
+                r#"{{"context_window":{{"total_input_tokens":0,"total_output_tokens":0,"used_percentage":{percent},"context_window_size":1000000}},"cost":{{"total_cost_usd":0}}}}"#
+            );
+            assert_eq!(
+                parse(input.as_bytes(), true),
+                Some((USAGE_CLAUDE, value, value, value, Some(1_000_000), value))
+            );
+        }
+    }
+
     #[test]
     fn agent_usage_precision_matches_thresholds_and_small_charges() {
         for (percent, cost, expected) in [

@@ -870,11 +870,21 @@ Codex or **2** for Claude Code. Edit the suggested prompt, using
 the provider shortcuts. **Esc** discards the draft and returns to the
 same review. **Enter** asks for confirmation before saving to Tasks.
 
+To wait for another task, press **D** on the provider shortcuts or click
+**Prerequisite**. Press it again to cycle through tasks, newest first.
+**X** clears the selection. Check the task number and prompt preview in
+the confirmation. If that task changed, select it again before saving.
+The new task waits for approval of the prerequisite and still requires a
+manual launch. Add further prerequisites from Tasks with **D**.
+
 The suggestion includes the scope, selected filename or file count and
 short commit ID. Check this text before saving. rmux saves the edited prompt,
 task settings, checkout identity and reviewed commit locally in plain text.
-No patch or terminal transcript is attached. If the selected diff changes before saving, refresh the review
-and draft again. If the checkout changes or becomes locked, return to
+No patch or terminal transcript is attached. If the diff changes during
+confirmation, rmux saves nothing. When the checkout, commit, scope and
+selection still match, inspect the updated diff and press **H** to continue
+the draft. Changing the selection or leaving Review clears it. If the
+checkout changes or becomes locked, return to
 Worktrees and refresh. Handoff requires the local board, privacy mode
 off and an unlocked worktree on a branch.
 
@@ -1139,6 +1149,14 @@ files or coordinate independent copies. Keep one authoritative board.
 A cloned machine ID, a restored snapshot or conflicting cloud sync copies
 can defeat this protection.
 
+The board must support shared file locks and atomic replacement across
+all participating hosts. In particular, do not share it between macOS and
+a Linux VM via an OrbStack Mac folder. Both systems can acquire the same
+lock independently. On Linux, rmux blocks assignment and changes to boards
+with assigned or released schedules on a detected Mac virtiofs share.
+Use the original Mac for those boards. Other shared filesystems still
+require verification before relying on host assignment.
+
 #### Find a scheduled run
 
 In **Schedules**, press **H** for the selected schedule's history. Use
@@ -1317,6 +1335,20 @@ discards approval. Revocation leaves running terminals alone. Each profile
 has one automatic terminal slot. Other steps, catch-up runs and dates outside
 the approved set still require manual launch or fresh approval.
 
+#### Claude Code and folder trust
+
+For unattended starts, first open Claude Code in the original repository
+and review its folder trust prompt. Only trust a checkout you have
+inspected. Then review the schedule in rmux. Changing trust after approving
+can stop the automatic start and leave the task queued for manual launch.
+
+Claude can still request confirmation in a new worktree. Select the running
+task or its history entry and press **J** to open the terminal. Check the
+folder and selected option before pressing **Enter**. **No, exit** can be
+selected by default. Exiting without a result records a failed attempt.
+Inspect the checkout before retrying. rmux never answers a trust prompt
+or retries automatically.
+
 #### Inspect files before approving
 
 **Provider** shows the exact executable path rmux will use. If it points
@@ -1332,7 +1364,10 @@ review. **Enter** cannot approve anything while the file list is open.
 
 - **Host files** include the launcher, provider executable and selected
   system, user and ancestor settings, rules, hooks and skills. rmux checks
-  their contents and file permissions again at launch.
+  their contents and file permissions again at launch. For Claude’s
+  `.claude.json` profile, rmux ignores known startup counters, tip history,
+  cache timestamps and session statistics. Changes to trust, tools, MCP
+  servers, other settings or unknown fields still require review.
 - **Git configuration** lists the files Git reads settings from, including
   active includes. The review shows paths only. If an included file changes,
   review again. A new branch can also activate different settings. If the
@@ -1504,10 +1539,18 @@ percentage leaves the bar hidden.
   launcher's usage or session reports. On a CLI that lists `--no-daemon`
   in `codex --help`, try `rmuxctl codex --no-daemon` in an rmux terminal
   to check local status hooks. Token counts require a launch with
-  **Usage on**.
+  **Usage on**. To use a dedicated server for integrated launches,
+  including teams, schedules and resume, start rmux with
+  `RMUX_CODEX_NO_DAEMON=1` in its environment. This requires a Codex
+  version supporting `--no-daemon` and leaves explicit `--remote`
+  connections alone. Review the hooks for the matching rmuxctl binary.
+  After resume, Codex may report its session ID only when you send
+  your next prompt.
 - **Claude Code** replaces the [status line](https://code.claude.com/docs/en/statusline)
   for this launch. It can report context utilization, window capacity,
   token counts and the provider's estimated session cost in USD.
+  Before the first measurement, Claude may report only the window size
+  and placeholder zeros. rmux leaves counts and cost unavailable then.
   Small estimates can show up to six decimal places. Context percentages
   show a second decimal when needed to preserve the reported value.
   Actual charges may differ. No global settings are edited.
@@ -1733,7 +1776,9 @@ and macOS menu bar keep showing live attention status during snooze.
 Each quiet period generates at most one notice. Turn off **Agent
 notifications** to keep only the live indicators. OS banners also require
 native notifications. Privacy mode and disabling Agents turn off monitoring.
-Existing notices remain in notification history.
+If you snooze the request or progress resumes before rmux dispatches a
+quiet alert, rmux skips the banner. Clicking a stale quiet alert no longer
+opens the terminal. Existing notices remain in notification history.
 
 ### Triage requests
 

@@ -78,8 +78,11 @@ impl Review {
             cutoff = cutoff.child(muted(local).text_xs());
         }
         let policy = "Approve each result and close its terminal to continue. Each step starts from its own commit. Changes stay in the original worktree.";
-        let costs =
-            "Limit per terminal. Provider permissions, hooks and charges apply. No spending cap.";
+        let costs = if self.schedule.flow.steps.iter().any(|s| s.spec.provider == 1) {
+            "Limit per terminal. Check Claude terminals for folder trust prompts. No spending cap."
+        } else {
+            "Limit per terminal. Provider permissions, hooks and charges apply. No spending cap."
+        };
         let bar = row()
             .child(action("escape", "‹ Back", cx).mr_2())
             .child(title("Review workflow"))

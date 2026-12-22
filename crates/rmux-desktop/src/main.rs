@@ -866,12 +866,53 @@ impl TerminalView {
     fn has_active_work(&self) -> bool {
         self.session.has_active_work()
     }
+    fn set_agent_status(
+        &mut self,
+        revision: u64,
+        status: Option<rmux_terminal::program_status::Summary>,
+    ) {
+        use rmux_terminal::program_status::State;
+        if let Some(next) = &status {
+            let previous = self.program_status.as_ref().map(|s| &s.record);
+            let same_agent = previous.is_some_and(|p| agent_focus_continues(p, &next.record));
+            if !same_agent {
+                self.agent_generation = revision;
+            }
+            // Idle is the launch placeholder. Update its History row
+            // in place, but start measuring work at the first prompt.
+            let new_turn = next.record.state == State::Working
+                && previous.is_some_and(|p| matches!(p.state, State::Done | State::Error));
+            if !same_agent || new_turn {
+                self.agent_history = agent_history::Session::default();
+            }
+            if !same_agent || new_turn || (next.record.state == State::Working
+                && previous.is_some_and(|p| p.state == State::Idle))
+            {
+                self.agent_started = std::time::Instant::now();
+                self.agent_elapsed = None;
+            }
+            if matches!(next.record.state, State::Done | State::Error) {
+                self.agent_elapsed.get_or_insert(self.agent_started.elapsed());
+            } else {
+                self.agent_elapsed = None;
+            }
+        }
+        self.agent_review = false;
+        self.agent_snooze = None;
+        self.agent_last_report = status.as_ref().map(|_| agent_usage::ReportTime::now());
+        self.program_status = status;
+        self.program_status_revision = revision;
+    }
+
     fn store_notification(&mut self, title: String, body: String, cx: &mut Context<Self>) -> u64 {
+        self.store_notice(title, body, None, cx)
+    }
+    fn store_notice(&mut self, title: String, body: String, quiet_since: Option<std::time::Instant>, cx: &mut Context<Self>) -> u64 {
         let revision = self.notifications.push(title, body, !self.input_focused);
         events::publish("notification.received", cx.entity_id(), Some(revision), cx);
         if !self.input_focused {
             self.attention.notify();
-            native_notifications::enqueue(revision, cx);
+            native_notifications::enqueue(revision, quiet_since, cx);
         }
         revision
     }
@@ -1081,29 +1122,7 @@ impl TerminalView {
                             {
                                 view.attention.status();
                             }
-                            if let Some(next) = &status {
-                                if view.program_status.as_ref().is_none_or(|prev| {
-                                    !agent_focus_continues(&prev.record, &next.record)
-                                }) {
-                                    view.agent_generation = revision;
-                                }
-                                if view.program_status.as_ref().is_none_or(|prev| prev.record.id != next.record.id ||
-                                    (matches!(prev.record.state, State::Done | State::Error | State::Idle) && next.record.state == State::Working)) {
-                                    view.agent_history = agent_history::Session::default();
-                                    view.agent_started = std::time::Instant::now();
-                                    view.agent_elapsed = None;
-                                }
-                                if matches!(next.record.state, State::Done | State::Error) {
-                                    view.agent_elapsed.get_or_insert(view.agent_started.elapsed());
-                                } else {
-                                    view.agent_elapsed = None;
-                                }
-                            }
-                            view.agent_review = false;
-                            view.agent_snooze = None;
-                            view.agent_last_report = status.as_ref().map(|_| agent_usage::ReportTime::now());
-                            view.program_status = status;
-                            view.program_status_revision = revision;
+                            view.set_agent_status(revision, status);
                             view.refresh_stall(cx);
                             events::publish("surface.status_changed", cx.entity_id(), None, cx);
                             if let Some(records) = metadata.program_status_records { view.status_details = Some(records); view.status_load = None; }
