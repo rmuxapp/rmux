@@ -38,6 +38,7 @@ impl Reader {
         if self.post.is_some() {
             &[
                 ("←→", "Post"),
+                ("R", "Latest reply"),
                 ("M", "Latest"),
                 ("PgUp/PgDn", "Scroll"),
                 ("Esc", "Channel"),
@@ -105,6 +106,9 @@ impl Root {
         }
         if let Some(sequence) = reader.post {
             let next = match key {
+                "r" => direct_replies(&room.snapshot(), sequence)
+                    .next()
+                    .map(|m| m.sequence),
                 "o" => room
                     .snapshot()
                     .messages
@@ -259,6 +263,56 @@ fn preview(text: &str) -> String {
     preview.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+// Snapshot order is newest first. Never cache replies beyond the room buffer.
+fn direct_replies(
+    snapshot: &channel::Snapshot,
+    parent: u64,
+) -> impl Iterator<Item = &channel::Message> {
+    snapshot
+        .messages
+        .iter()
+        .filter(move |m| m.reply_to == Some(parent))
+}
+
+fn with_replies(
+    mut body: Div,
+    reader: &Reader,
+    snapshot: &channel::Snapshot,
+    parent: u64,
+    cx: &Cx,
+) -> Div {
+    let replies = direct_replies(snapshot, parent).collect::<Vec<_>>();
+    if replies.is_empty() {
+        return body;
+    }
+    body = body.child(
+        row()
+            .child(title("Direct replies").text_base().mr_2())
+            .child(muted(format!("{} · Newest first", replies.len()))),
+    );
+    for (index, reply) in replies.into_iter().enumerate() {
+        let sequence = reply.sequence;
+        body = body.child(
+            panel()
+                .debug_selector(move || format!("channel-reply-{sequence}").into())
+                .child(
+                    row()
+                        .child(badge(format!("Task #{}", reply.task), color::accent()).mr_2())
+                        .child(muted(format!("Post {}", reply.sequence)))
+                        .when(!snapshot.members.contains(&reply.task), |d| {
+                            d.child(muted("Left channel").ml_2())
+                        })
+                        .child(
+                            inspect_button(reader, reply.sequence, None, cx)
+                                .when(index == 0, |d| d.child(crate::keycap::cap("R"))),
+                        ),
+                )
+                .child(muted(preview(&reply.text))),
+        );
+    }
+    body
+}
+
 fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &Cx) -> Div {
     let control = |key: &'static str, label, cap| {
         button(key, label, false, cx, move |r, w, cx| {
@@ -271,12 +325,18 @@ fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &
         .child(title(format!("Post {sequence}")));
     let mut body = div().w_full().flex().flex_col().gap_3();
     let Some(message) = snapshot.messages.iter().find(|m| m.sequence == sequence) else {
-        return body.child(nav).child(
-            panel()
-                .debug_selector(|| "channel-expired".into())
-                .child(title("Post expired").text_base())
-                .child(muted("Only the latest 64 posts are kept."))
-                .child(row().child(control("m", "Latest post", "M"))),
+        return with_replies(
+            body.child(nav).child(
+                panel()
+                    .debug_selector(|| "channel-expired".into())
+                    .child(title("Post expired").text_base())
+                    .child(muted("Only the latest 64 posts are kept."))
+                    .child(row().child(control("m", "Latest post", "M"))),
+            ),
+            reader,
+            snapshot,
+            sequence,
+            cx,
         );
     };
     let older = snapshot
@@ -362,11 +422,16 @@ fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &
         } else {
             "Check the content before acting. A matching post may be unrelated to the request."
         }));
+    body = with_replies(body, reader, snapshot, sequence, cx);
     let mut nearby = snapshot
         .messages
         .iter()
         .rev()
-        .filter(|m| m.sequence.abs_diff(sequence) == 1 && Some(m.sequence) != message.reply_to)
+        .filter(|m| {
+            m.sequence.abs_diff(sequence) == 1
+                && Some(m.sequence) != message.reply_to
+                && m.reply_to != Some(sequence)
+        })
         .peekable();
     if nearby.peek().is_some() {
         body = body.child(title("Nearby posts").text_base());
@@ -708,6 +773,39 @@ mod ui_tests {
         assert_eq!(post(cx), Some(1));
         keys(cx, "escape down enter");
         assert_eq!(post(cx), Some(2));
+        members[0].test_request(json!({"post":"CI has finished."}));
+        members[0].test_request(json!({"reply":{"reply_to":2,"text":"The checkout also passes the screen reader check."}}));
+        members[2]
+            .test_request(json!({"reply":{"reply_to":1,"text":"Checking payment retries next."}}));
+        h.update(cx, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        assert!(visual.debug_bounds("channel-reply-5").is_some());
+        assert!(visual.debug_bounds("channel-reply-3").is_some());
+        keys(cx, "r");
+        assert_eq!(post(cx), Some(5));
+        keys(cx, "o");
+        assert_eq!(post(cx), Some(2));
+        let older = visual.debug_bounds("channel-post-3").unwrap();
+        visual.simulate_click(older.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(post(cx), Some(3));
+        keys(cx, "o");
+        for _ in 0..62 {
+            members[0].test_request(json!({"post":"Update"}));
+        }
+        h.update(cx, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        assert!(visual.debug_bounds("channel-expired").is_some());
+        assert_eq!(
+            super::direct_replies(&room.snapshot(), 2)
+                .map(|m| m.sequence)
+                .collect::<Vec<_>>(),
+            vec![5]
+        );
+        keys(cx, "r");
+        assert_eq!(post(cx), Some(5));
+        keys(cx, "o");
+        assert_eq!(post(cx), Some(5));
     }
 
     #[gpui::test]

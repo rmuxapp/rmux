@@ -1664,3 +1664,19 @@ with R. No worktree or task was created. Additional tests covered deletion,
 invalid board data and same-size replacement. Offscreen GPUI renders covered
 1160 × 760 dark and 720 × 640 light. This exercised two processes on one
 Mac. Shared storage on two physical machines remains unverified.
+
+### Phase 2 · Follow direct replies in busy channels
+
+Inspecting a post groups retained direct replies newest first, separate
+from nearby traffic. R opens the latest direct reply. O returns to its
+original while retained. Expiry removes the original text without hiding
+answers still in the 64-post buffer. The reader uses the current snapshot
+and keeps no additional message history. Filtered waits still report a gap
+when the original expires.
+
+16 focused tests passed across the desktop and CLI, including the separate
+rmuxctl socket round trip. The macOS development build passed. A GPUI
+fixture covered interleaved replies, a departed author, keyboard and mouse
+navigation, and expiry of both the original and an older answer. Offscreen
+renders covered 1160 × 800 dark and 740 × 850 light. No live provider
+session was involved.

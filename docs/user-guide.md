@@ -1335,9 +1335,12 @@ original question while the member is waiting, after a timeout or if
 the requested teammate is unavailable. Teammates can see outstanding
 requests they can answer in the `reply_requests` list from `channel read`.
 The reader shows the exact post, which members matched it in their latest
-waits and the neighboring posts. Replies preview the original post.
-Press **O** to read it in full while it is still available. Once it expires,
-only its post number remains. Check the answer before acting.
+waits and the neighboring posts. **Direct replies** groups answers to that
+post, newest first. Press **R** while inspecting a post to open its newest
+direct reply, or click **Inspect** on any answer. Replies preview the
+original post. Press **O** to read it in full while it is still available.
+If the original expires while open, you can still inspect retained replies.
+Check the answer before acting.
 **M** opens the latest post. Use **←→** for older
 and newer posts, **Page Up/Down** to scroll, **Home/End** to jump to the
 top or bottom and **Esc** to return to the channel.
