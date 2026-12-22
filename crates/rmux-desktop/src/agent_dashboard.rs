@@ -384,7 +384,7 @@ impl WorkspaceWindow {
             cx.notify();
             return;
         }
-        if self.dashboard.as_ref().is_some_and(|b| b.summary.is_some()) { return; }
+        if self.dashboard.as_ref().is_some_and(Dashboard::summary_visible) { return; }
         if !key.modifiers.modified() && self.activity_key(&key.key, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -671,7 +671,6 @@ impl WorkspaceWindow {
                         if e.standard_click()
                             && let Some(board) = this.dashboard.as_mut()
                         {
-                            board.summary = None;
                             board.set_filter(filter);
                             board.focus.focus(w);
                             cx.notify();
@@ -682,7 +681,10 @@ impl WorkspaceWindow {
             );
         }
         if crate::agent_tasks::path(cx).is_some() {
-            filters = filters.child(summary::toggle(board, cx).ml_auto()).child(feed::toggle(board, cx).ml_2());
+            let tabs = div().flex().items_center().ml_auto().flex_shrink_0()
+                .child(tools::tab(summary::toggle(board, cx), board.summary_visible()).pb_1().text_size(px(13.)))
+                .child(tools::tab(feed::toggle(board, cx), board.feed.open()).pb_1().text_size(px(13.)));
+            filters = filters.child(tabs);
         } else {
             filters = filters.child(feed::toggle(board, cx).ml_auto());
         }
@@ -1059,7 +1061,7 @@ impl WorkspaceWindow {
                     .border_t_1()
                     .border_color(color::border())
                     .child(
-                        crate::keycap::guide(if board.summary.is_some() {
+                        crate::keycap::guide(if board.summary_visible() {
                             &[("↑↓", "Scroll"), ("A", "AI handoff"), ("R", "Refresh"), ("Esc", "Back")]
                         } else if board.feed.open() {
                             &[

@@ -2,8 +2,8 @@
 use super::*;
 use std::{collections::VecDeque, time::Instant};
 const LIMIT: usize = 128;
-const PANEL: f32 = 284.;
-const MIN_SPLIT: f32 = 920.;
+pub(super) const PANEL: f32 = 344.;
+pub(super) const MIN_SPLIT: f32 = 850.;
 
 #[derive(Clone)]
 struct Event {
@@ -145,14 +145,17 @@ fn visible<'a>(board: &Dashboard, cx: &'a App) -> Vec<&'a Event> {
 }
 
 impl WorkspaceWindow {
-    fn toggle_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = &mut self.dashboard else {
             return;
         };
         if board.tools.dialog() {
             return;
         }
-        board.summary = None;
+        // Switching tabs keeps the snapshot. Closing the pane discards both tabs.
+        if board.feed.open {
+            board.summary = None;
+        }
         board.feed = Panel {
             open: !board.feed.open,
             ..Panel::default()
@@ -270,7 +273,8 @@ impl WorkspaceWindow {
                     board.tools.sync_inbox(&board.cards, board.local);
                 }
             }
-            "n" | "g" | "i" | "h" if !board.tools.active() => {
+            "n" | "g" | "i" | "h" | "b" if !board.tools.active() => {
+                board.summary = None;
                 board.feed = Panel::default();
                 return false;
             }
@@ -582,7 +586,7 @@ mod tests {
             .update(cx, |r, _, _| {
                 let b = r.dashboard.as_ref().unwrap();
                 assert!(b.tools.inbox() && b.feed.open());
-                assert_eq!(b.feed.width(1120.), 836.);
+                assert_eq!(b.feed.width(1120.), 1120. - super::PANEL);
                 assert_eq!(b.feed.width(580.), 580.);
             })
             .unwrap();

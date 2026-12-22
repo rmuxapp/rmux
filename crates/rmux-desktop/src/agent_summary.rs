@@ -12,8 +12,7 @@ use std::{
 #[path = "agent_summary_ai.rs"]
 mod ai;
 
-const WIDTH: f32 = 344.;
-const SPLIT: f32 = 850.;
+use super::feed::{MIN_SPLIT as SPLIT, PANEL as WIDTH};
 const LIMIT: usize = 16;
 fn clean(text: &str, max: usize) -> String {
     text.chars()
@@ -210,6 +209,9 @@ impl Panel {
     }
 }
 impl Dashboard {
+    pub(super) fn summary_visible(&self) -> bool {
+        self.summary.is_some() && !self.feed.open()
+    }
     pub(super) fn summary_width(&self, width: f32) -> f32 {
         if self.summary.is_some() && width >= SPLIT {
             width - WIDTH
@@ -416,6 +418,13 @@ impl WorkspaceWindow {
             }
             return false;
         }
+        if b.feed.open() && b.summary.is_some() {
+            if key == "s" {
+                b.feed = feed::Panel::default();
+                return true;
+            }
+            return false;
+        }
         if b.summary.is_none() {
             if key != "s" || tasks::path(cx).is_none() {
                 return false;
@@ -457,7 +466,8 @@ impl WorkspaceWindow {
                 };
                 p.scroll.set_offset(offset);
             }
-            "f" | "i" | "b" | "h" | "g" | "n" => {
+            "f" => self.toggle_activity(w, cx),
+            "i" | "b" | "h" | "g" | "n" => {
                 b.summary = None;
                 return false;
             }
@@ -492,7 +502,7 @@ fn action(
     }))
 }
 pub(super) fn toggle(board: &Dashboard, cx: &Context<WorkspaceWindow>) -> Stateful<Div> {
-    action("s", "Summary", board.summary.is_some(), cx).debug_selector(|| "toggle-summary".into())
+    action("s", "Summary", board.summary_visible(), cx).debug_selector(|| "toggle-summary".into())
 }
 fn note(s: impl Into<SharedString>) -> Div {
     tools::muted(s).text_xs().line_height(px(17.))
@@ -701,7 +711,7 @@ pub(super) fn body(
     grid: impl IntoElement,
     cx: &Context<WorkspaceWindow>,
 ) -> AnyElement {
-    let Some(p) = &board.summary else {
+    let Some(p) = board.summary.as_ref().filter(|_| !board.feed.open()) else {
         return feed::body(board, available, grid, cx);
     };
     let split = available >= SPLIT;
@@ -883,10 +893,32 @@ mod tests {
                     .include_names
             )
         });
-        cx.simulate_keystrokes("escape f");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let summary = cx.debug_bounds("toggle-summary").unwrap();
+        let activity = cx.debug_bounds("toggle-activity").unwrap();
+        assert_eq!(summary.top(), activity.top());
+        assert!(summary.right() <= activity.left() && activity.right() <= gpui::px(760.));
+        cx.simulate_click(activity.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
         cx.update(|_, cx| {
             let b = root.read(cx).dashboard.as_ref().unwrap();
-            assert!(b.summary.is_none() && b.feed.open());
+            assert!(!b.summary_visible() && b.feed.open());
+        });
+        cx.simulate_click(summary.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let b = root.read(cx).dashboard.as_ref().unwrap();
+            assert!(b.summary_visible());
+            assert_eq!(
+                b.summary.as_ref().unwrap().fields[0].read(cx).value(),
+                "local"
+            );
+        });
+        cx.simulate_keystrokes("f escape");
+        cx.update(|_, cx| {
+            let b = root.read(cx).dashboard.as_ref().unwrap();
+            assert!(b.summary.is_none() && !b.feed.open());
         });
         cx.simulate_keystrokes("s");
         cx.run_until_parked();
