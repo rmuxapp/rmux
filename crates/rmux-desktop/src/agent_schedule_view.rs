@@ -52,7 +52,10 @@ impl Panel {
     pub fn guide(&self, board: &Board, cx: &App) -> &'static [(&'static str, &'static str)] {
         #[cfg(unix)]
         if self.inputs.is_some() {
-            return &[("←→", "Page"), ("Esc", "Review")];
+            if self.launch.as_ref().is_some_and(|review| review.pages() > 1) {
+                return &[("←→", "Page"), ("PgUp/PgDn", "Scroll"), ("Esc", "Review")];
+            }
+            return &[("PgUp/PgDn", "Scroll"), ("Esc", "Review")];
         }
         #[cfg(unix)]
         if self.launch.is_some() {

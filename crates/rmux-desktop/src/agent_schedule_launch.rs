@@ -27,6 +27,7 @@ struct Runtime {
     search: OsString,
     fingerprint: [u8; 32],
     local: Vec<PathBuf>,
+    git_config: policy::GitConfig,
     project: policy::Project,
 }
 
@@ -90,12 +91,7 @@ fn runtime(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
     let resolved = program.canonicalize()?;
     let identity = rmux_protocol::scheduled_identity(&program.metadata()?);
     let home = PathBuf::from(std::env::var_os("HOME").context("Missing home directory")?);
-    let mut files = vec![
-        client.clone(),
-        program.clone(),
-        tree.common.join("config"),
-        home.join(".gitconfig"),
-    ];
+    let mut files = vec![client.clone(), program.clone()];
     let (var, dir, system) = if spec.provider == 0 {
         ("CODEX_HOME", ".codex", "/etc/codex")
     } else {
@@ -130,6 +126,7 @@ fn runtime(spec: &Spec, tree: &git::WorktreePlan) -> Result<Runtime> {
         search,
         fingerprint,
         local,
+        git_config: policy::GitConfig::read(&tree.source)?,
         project,
     })
 }
@@ -1125,6 +1122,10 @@ impl Review {
                 resolve(self.spec(), &self.tree)? == self.runtime,
                 "Provider settings changed."
             );
+            ensure!(
+                policy::GitConfig::read(&self.tree.path)? == self.runtime.git_config,
+                "Git configuration differs in the new worktree. Inspect the worktree and launch manually."
+            );
             self.runtime
                 .project
                 .verify(&self.tree.path, self.spec().provider)?;
@@ -1221,6 +1222,7 @@ mod tests {
         Ok(Runtime {
             fingerprint: fingerprint(std::slice::from_ref(&client))?,
             local: vec![client.clone()],
+            git_config: policy::GitConfig::read(&tree.source)?,
             project: policy::Project::read(tree, spec.provider)?,
             client,
             program: "/bin/cat".into(),
@@ -1707,6 +1709,13 @@ exec /bin/cat
     #[gpui::test]
     fn agent_schedule_approval_cancel_revoke_and_privacy(cx: &mut gpui::TestAppContext) {
         let (_dir, path, schedule) = fixture(cx).unwrap();
+        // Ensure a second page even on hosts with no user or system config.
+        let repo = &schedule.flow.steps[0].spec.directory;
+        for index in 0..5 {
+            let name = format!("settings {index}");
+            fs::write(repo.join(".git").join(&name), "[team]\n  policy = local\n").unwrap();
+            git::git(repo, &["config", "--local", "--add", "include.path", &name]).unwrap();
+        }
         let h = cx.add_window(workspace);
         let keys = |cx: &mut gpui::TestAppContext, k: &str| {
             cx.simulate_keystrokes(h.into(), k);
@@ -1725,6 +1734,11 @@ exec /bin/cat
                 .unwrap();
             assert!(date.size.width > gpui::px(200.), "{date:?}");
             keys(cx, "i right enter");
+            h.update(cx, |r, _, _| {
+                assert_eq!(r.tool().tasks.schedules.as_ref().unwrap().inputs, Some(1))
+            })
+            .unwrap();
+            keys(cx, "left");
             assert!(cx.pending_prompt().is_none());
             h.update(cx, |r, _, _| {
                 assert_eq!(r.tool().tasks.schedules.as_ref().unwrap().inputs, Some(0))
@@ -2134,6 +2148,59 @@ exec /bin/cat
             terminal.session.shutdown_handle().request().unwrap();
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_schedule_git_includes_and_branch_change(cx: &mut gpui::TestAppContext) {
+        let (_dir, path, schedule) = fixture(cx).unwrap();
+        let repo = &schedule.flow.steps[0].spec.directory;
+        let at = schedule.next.unwrap();
+        let config = repo.join(".git");
+        let included = config.join("team settings");
+        fs::write(&included, "[team]\n  policy = alpha\n").unwrap();
+        fs::write(config.join("other"), "[team]\n  policy = override\n").unwrap();
+        git::git(
+            repo,
+            &["config", "--local", "include.path", "team settings"],
+        )
+        .unwrap();
+        let branch = Review::build(schedule.clone(), fake).unwrap().tree.branch;
+        let key = format!("includeIf.onbranch:{branch}.path");
+        git::git(repo, &["config", "--local", &key, "other"]).unwrap();
+        let review = Review::build(schedule.clone(), fake).unwrap();
+        let files = &review.runtime.git_config.files;
+        assert!(files.contains(&included), "{files:?}");
+        assert!(!files.contains(&config.join("other")));
+        review.verify(fake).unwrap();
+        fs::write(&included, "[team]\n  policy = bravo\n").unwrap();
+        assert!(review.verify(fake).is_err());
+        assert!(!review.tree.path.exists());
+        fs::write(&included, "[team]\n  policy = alpha\n").unwrap();
+        review.verify(fake).unwrap();
+
+        // The new branch activates a different include after worktree creation.
+        let result = review.launch(
+            &path,
+            "",
+            LaunchSettings {
+                scroll: 4096,
+                colors: [None; 3],
+                palette: None,
+            },
+            fake,
+            &AtomicBool::new(true),
+            cx.background_executor.clone(),
+            || at,
+        );
+        assert!(format!("{:#}", result.err().unwrap()).contains("Git configuration differs"));
+        assert!(review.tree.path.is_dir());
+        assert!(!review.tree.path.join("received").exists());
+        let board = tasks::load(&path).unwrap();
+        assert_eq!(board.items[1].phase, Phase::Failed);
+        assert_eq!(
+            board.items[1].scheduled_stop,
+            Some(tasks::ScheduledStop::Setup)
+        );
     }
 
     #[gpui::test]

@@ -188,10 +188,16 @@ impl Review {
                 r.local
                     .iter()
                     .map(move |p| (id, "Host", p.to_str().unwrap_or("Non-UTF-8 path")))
+                    .chain(
+                        r.git_config
+                            .files
+                            .iter()
+                            .map(move |p| (id, "Git", p.to_str().unwrap_or("Non-UTF-8 path"))),
+                    )
                     .chain(r.project.paths().map(move |p| (id, "Commit", p)))
             })
     }
-    pub(super) fn pages(&self) -> usize {
+    pub(in super::super) fn pages(&self) -> usize {
         self.inputs().count().div_ceil(PAGE_FILES).max(1)
     }
     pub(in super::super) fn checked_files(&self, page: usize, cx: &Cx) -> Div {
@@ -215,12 +221,16 @@ impl Review {
             .collect::<Vec<_>>();
         for group in entries.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
             let (id, source, _) = group[0];
-            let host = source == "Host";
+            let host = source != "Commit";
             let header = row()
                 .child(
-                    title(if host { "Host files" } else { "Project files" })
-                        .text_base()
-                        .mr_2(),
+                    title(match source {
+                        "Git" => "Git configuration",
+                        "Host" => "Host files",
+                        _ => "Project files",
+                    })
+                    .text_base()
+                    .mr_2(),
                 )
                 .when(!self.targets.is_empty(), |d| {
                     d.child(muted(format!("Step #{id}")))
@@ -242,12 +252,14 @@ impl Review {
                 );
             let mut list = panel().gap_2().child(header);
             for (_, _, path) in group {
-                list = list.child(
-                    div()
-                        .text_sm()
-                        .font_family(FONT_FAMILY)
-                        .child((*path).to_owned()),
-                );
+                let path = if path.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                }) {
+                    format!("{path:?}")
+                } else {
+                    (*path).to_owned()
+                };
+                list = list.child(div().text_sm().font_family(FONT_FAMILY).child(path));
             }
             body = body.child(list);
         }

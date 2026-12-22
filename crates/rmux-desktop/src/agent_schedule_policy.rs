@@ -7,6 +7,76 @@ use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
 const MAX_FILES: usize = 1024;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Git resolves system, user, repository, worktree and conditional includes
+/// itself. Keep the order of origins, without collecting setting values or
+/// retaining key names (which can themselves contain URLs).
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct GitConfig {
+    pub(super) files: Vec<PathBuf>,
+    order: Vec<u16>,
+    fingerprint: [u8; 32],
+}
+
+impl GitConfig {
+    pub(super) fn read(dir: &Path) -> Result<Self> {
+        let root = git::git(dir, &["rev-parse", "--show-toplevel"])?;
+        let root = Path::new(root.trim_end_matches(['\r', '\n']));
+        ensure!(root.is_absolute(), "Missing Git configuration root.");
+        let listing = git::git(
+            root,
+            &[
+                "config",
+                "--includes",
+                "--show-origin",
+                "--null",
+                "--name-only",
+                "--list",
+            ],
+        )?;
+        let mut fields = listing.split_terminator('\0');
+        let mut indices = BTreeMap::new();
+        let mut files = Vec::new();
+        let mut order = Vec::new();
+        let mut bytes = 0u64;
+        while let Some(origin) = fields.next() {
+            fields.next().context("Missing Git configuration key.")?;
+            // Includes the fixed -c overrides in agent_git.
+            if origin == "command line:" {
+                continue;
+            }
+            let path = origin
+                .strip_prefix("file:")
+                .context("Unknown Git configuration source.")?;
+            ensure!(
+                !path.is_empty() && !path.chars().any(char::is_control),
+                "Unsupported Git configuration path."
+            );
+            let index = if let Some(&index) = indices.get(path) {
+                index
+            } else {
+                let file = root.join(path);
+                let meta = file.metadata()?;
+                bytes = bytes.saturating_add(meta.len());
+                ensure!(
+                    meta.is_file() && files.len() < MAX_FILES && bytes <= MAX_BYTES,
+                    "Git configuration exceeds the review limit. Launch manually."
+                );
+                let index = u16::try_from(files.len())?;
+                indices.insert(path, index);
+                files.push(file);
+                index
+            };
+            order.push(index);
+        }
+        let fingerprint = super::fingerprint(&files)?;
+        Ok(Self {
+            files,
+            order,
+            fingerprint,
+        })
+    }
+}
+
 fn project_roots(provider: usize) -> &'static [&'static str] {
     if provider == 0 {
         &[

@@ -1093,9 +1093,16 @@ In either launch review, press **I** outside a model field for **Checked
 files**. Use **←** and **→** to page through paths. **Esc** returns to
 review. **Enter** cannot approve anything while the file list is open.
 
-- **Host files** include the launcher, provider executable, Git configuration
-  and selected system, user and ancestor settings, rules, hooks and skills.
-  rmux checks their contents and file permissions again at launch.
+- **Host files** include the launcher, provider executable and selected
+  system, user and ancestor settings, rules, hooks and skills. rmux checks
+  their contents and file permissions again at launch.
+- **Git configuration** lists the files Git reads settings from, including
+  active includes. The review shows paths only. If an included file changes,
+  review again. A new branch can also activate different settings. If the
+  worktree loads different files, changes their order or uses different
+  contents or permissions, rmux stops before starting the provider and
+  leaves the worktree for inspection. Check its settings before launching
+  manually.
 - **Project files** come from the reviewed commit. In the new worktree,
   rmux compares the selected provider folders, root instructions and
   `.mcp.json` with Git, including changes ignored by Git status. Changes

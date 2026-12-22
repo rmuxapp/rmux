@@ -1152,3 +1152,20 @@ an oversized combination, keyboard scrolling, detaching, and revoking
 sharing during launch preparation. Offscreen GPUI captures used sample
 data at 1080 × 810 in dark mode and 740 × 750 in light mode. This pass
 did not send project notes to a live provider.
+
+### Phase 5 follow-up — Git configuration at scheduled launch
+
+Checked files groups the configuration files that supply settings to Git,
+including active includes. Review captures origin order and file fingerprints.
+Startup checks the source again and compares the new checkout before
+starting a provider. A branch-specific include can therefore stop startup
+after worktree creation. The failed setup retains the checkout for review.
+
+40 focused macOS scheduling tests passed. A temporary repository covered a
+same-size edit to an included file and a conditional include activated only
+by the scheduled branch. The latter left a failed setup and no fixture
+provider output. A virtual window exercised two pages and confirmed Enter
+could not approve from the file list. Offscreen GPUI renders used sample
+paths at 1180 × 800 dark and 740 × 750 light. These checks cover file
+sources reported by Git, with no claim about provider plugins, changes
+after verification or live provider behavior.
