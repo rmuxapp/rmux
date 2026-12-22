@@ -43,8 +43,8 @@
 <div class="row"><strong>Reply request</strong><small id="replyTime"></small></div>
 <p id="replyState" role="status"></p>
 <div id="compose">
-<label for="answer">Draft for desktop review</label>
-<input id="answer" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="512" aria-describedby="replyError">
+<div class="row"><label for="answer">Your reply</label><small id="replyBytes">0 / 512 bytes</small></div>
+<textarea id="answer" rows="1" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="replyBytes replyError"></textarea>
 <p id="replyError" role="alert" hidden></p>
 <button id="sendDraft" type="button">Send for review</button>
 </div>

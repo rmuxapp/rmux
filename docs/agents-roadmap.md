@@ -909,3 +909,20 @@ a delayed status response, repeated clicks and withdrawal. The browser
 observed one request and one withdrawal. Both listeners ran on loopback on
 one Mac. No provider was launched. Physical phone behavior and remote
 provider startup remain unverified by this check.
+
+### Phase 4 follow-up — mobile reply lifetime and delayed responses
+
+The phone accounts for time in transit against the reply deadline separately
+from the terminal grant. It clears a submitted draft immediately and waits
+for fresh status before offering withdrawal. The desktop rejects withdrawal
+without a pending draft. The editor wraps long lines and measures UTF-8
+bytes. Pasted line breaks and oversized text stay visible for correction.
+
+17 focused remote checks passed. After the wrapping change the two-host
+Chrome check and desktop development build passed. The browser exercised
+512 and 513 bytes, pasted line breaks, independent reply expiry, delayed
+status and submission responses, hiding and reopening during submission,
+repeated clicks and withdrawal. One draft and one withdrawal reached the
+request handler in the browser and the local terminal recorded no input.
+Screenshots used 390 × 740 dark and 320 × 740 light emulation, a synthetic
+question and loopback listeners. Native phone keyboards remain unverified.

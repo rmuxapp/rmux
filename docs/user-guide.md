@@ -486,17 +486,23 @@ for review, use **Withdraw draft** before desktop approval.
    **Request reply**. The terminal must have bracketed paste enabled.
    Permission and sign-in prompts are ineligible.
 2. In **View terminal**, enter one line of plain text (up to 512 UTF-8
-   bytes) and tap **Send for review**. Never send secrets. One device at
-   a time can propose a reply for that pane. The request expires after
-   90 seconds or when sharing ends, whichever comes first.
+   bytes) and tap **Send for review**. The counter measures bytes, so
+   some characters count more than once. Long lines wrap. Remove pasted
+   line breaks and any extra spaces at either end before sending.
+   Never send secrets. Only one device at a time can propose a reply
+   for that pane. The request expires after 90 seconds or when sharing
+   ends, whichever comes first. Expiry clears the draft even when you
+   can still view the terminal.
 3. Press **R** on the desktop to review the draft. Verify the receiving
    program and the entire line before choosing **Paste once**. Programs
    supply their own status and can act immediately on pasted text. rmux
    queues the paste without pressing Enter. Check the terminal before
    submitting.
 
-Use **C** on the desktop to cancel or **Withdraw draft** on the device
-before approval. Hiding the screen alone does not withdraw a sent draft.
+Sending clears the editor. If the connection drops, check the desktop
+before retrying. Once the desktop reports a pending draft, use **C** on
+the desktop to cancel or **Withdraw draft** on the device before approval.
+Hiding the screen alone does not withdraw a sent draft.
 Input or output after the request can invalidate it, even a terminal
 redraw. If the question is still current, request another reply.
 

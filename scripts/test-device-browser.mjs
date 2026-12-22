@@ -108,6 +108,33 @@ try {
     await until("!el('reply').hidden && !el('compose').hidden");
     assert(await evaluate("el('read').getBoundingClientRect().bottom <= el('output').getBoundingClientRect().top"));
     await capture("mobile-terminal-reply");
+    // UTF-8 bytes, not character count. Preserve the entire pasted line
+    // for editing instead of silently submitting a truncated answer.
+    await evaluate("el('answer').focus()");
+    await send("Input.insertText", { text: "Check the tests.\nSend the report." });
+    assert(await evaluate(`el("answer").value.includes("\\n") &&
+        el("sendDraft").disabled && el("replyError").textContent.includes("line breaks")`));
+    await evaluate("el('answer').select()");
+    await send("Input.insertText", { text: "界".repeat(171) });
+    assert(await evaluate(`el("replyBytes").textContent === "513 / 512 bytes" &&
+        el("sendDraft").disabled && !el("replyError").hidden`));
+    await evaluate("el('answer').blur(); el('replyError').scrollIntoView({block:'center'})");
+    await capture("mobile-reply-limit");
+    await evaluate("el('answer').select()");
+    await send("Input.insertText", { text: "a".repeat(513) });
+    assert(await evaluate("el('answer').value.length === 513 && el('sendDraft').disabled"));
+    await evaluate("el('answer').select()");
+    await send("Input.insertText", { text: "界".repeat(170) + "ok" });
+    assert(await evaluate(`el("replyBytes").textContent === "512 / 512 bytes" &&
+        !el("sendDraft").disabled && el("replyError").hidden`));
+    // Spend the short reply lifetime in transit without expiring the view.
+    await evaluate(`clearTimeout(timer);
+        el("answer").blur();
+        showScreen(screenGrant, grantUntil, performance.now() - screenGrant.reply.seconds * 1000 + 250);
+        readScreen()`);
+    await until("el('compose').hidden && !el('answer').value && !el('output').hidden");
+    assert(await evaluate("!el('reply').hidden && el('replyState').textContent.includes('closed')"));
+    await capture("mobile-reply-expired");
     // Simulate a grant almost spent in transit. A subsequent screen response
     // must not reset the short deadline to the full advertised duration.
     await evaluate(`clearTimeout(timer);
@@ -127,11 +154,41 @@ try {
     await network(false);
     await until(online);
     await openScreen();
-    await evaluate("el('answer').value = 'Review the tests'; el('sendDraft').click()");
+    // Delay a pre-send status and the draft response independently. Hide
+    // and reopen the same screen while the submitted draft is in flight.
+    await evaluate(`clearTimeout(timer);
+        const replyFetch = window.fetch.bind(window);
+        const replyCalls = [];
+        window.fetch = async (path, options) => {
+            if (path === "/draft") replyCalls.push(options.body);
+            const response = await replyFetch(path, options);
+            if (path === "/status" && !window.deliverOldStatus)
+                await new Promise(resolve => window.deliverOldStatus = resolve);
+            if (path === "/draft" && !window.deliverDraft)
+                await new Promise(resolve => window.deliverDraft = resolve);
+            return response;
+        };
+        poll(session)`);
+    await until("!!window.deliverOldStatus");
+    await evaluate("el('answer').focus()");
+    await send("Input.insertText", { text: "Review the tests" });
+    await evaluate("el('answer').blur(); el('sendDraft').click(); el('sendDraft').click()");
+    await until("!!window.deliverDraft");
+    assert(await evaluate("el('compose').hidden && !el('answer').value"));
+    await evaluate("el('read').click()");
+    await openScreen();
+    assert(await evaluate("el('compose').hidden && el('withdraw').hidden"));
+    await evaluate("window.deliverDraft()");
+    await until("el('replyState').textContent.includes('Checking reply')");
+    await evaluate("window.deliverOldStatus()");
+    await sleep(150);
+    assert(await evaluate("el('compose').hidden && el('withdraw').hidden && !el('answer').value"));
     await until("!el('withdraw').hidden && !el('withdraw').disabled");
     await capture("mobile-terminal-pending");
-    await evaluate("el('withdraw').click()");
+    await evaluate("el('withdraw').click(); el('withdraw').click()");
     await until("el('replyState').textContent.includes('cancelled')");
+    assert.deepEqual(await evaluate("replyCalls"), ["Review the tests", ""]);
+    await evaluate("window.fetch = replyFetch");
     assert(await evaluate("!el('answer').value"));
     await evaluate("el('read').click()");
     assert(await evaluate("!el('screen').hidden && el('reply').hidden && " + hiddenText));
@@ -152,8 +209,11 @@ try {
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
     await openScreen();
     await until("!el('reply').hidden && !el('compose').hidden");
+    await evaluate("el('answer').focus()");
+    await send("Input.insertText", { text: "Run the checkout tests again and summarize any remaining failures." });
+    await evaluate("el('answer').blur(); el('screen').scrollIntoView({block: 'start'})");
+    assert(await evaluate("el('answer').scrollWidth <= el('answer').clientWidth && !el('sendDraft').disabled"));
     await capture("mobile-terminal-light");
-    await evaluate("el('answer').value = 'private draft'");
     await activate(1);
     await until(online);
     sessionId = tabs[0];

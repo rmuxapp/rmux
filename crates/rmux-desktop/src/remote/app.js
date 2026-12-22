@@ -18,96 +18,129 @@ async function request(path, key, endpoint, view, ticket, body) {
 // Terminal text is fetched only after an explicit tap. A new grant or a
 // reconnect always needs a fresh tap, even for the same numbered pane.
 let screenGrant, reading = false, screenEpoch = 0, expiryTimer, fetchingScreen = false;
-let draftId, sending = false;
+let draftId, replyTimer, replyVersion = 0;
 // Never extend a grant by the time spent waiting for status or screen bytes.
 // The deadline can only move earlier until a different grant is issued.
 let grantUntil = 0, grantTimer;
 const frameLifetime = 6000;
+function validateDraft() {
+    const input = el("answer"), text = input.value;
+    const bytes = new TextEncoder().encode(text).length;
+    const counter = bytes + " / 512 bytes";
+    if (el("replyBytes").textContent !== counter) el("replyBytes").textContent = counter;
+    const error = bytes > 512 ? "Shorten the reply to 512 bytes."
+        : /[\r\n]/.test(text) ? "Remove line breaks before sending."
+        : text.trim() !== text ? "Remove spaces at the start or end."
+        : /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(text)
+            ? "Use one line of plain text without control characters." : "";
+    if (el("replyError").textContent !== error) el("replyError").textContent = error;
+    el("replyError").hidden = !error;
+    input.setAttribute("aria-invalid", String(!!error));
+    el("sendDraft").disabled = !text || !!error;
+    return !el("sendDraft").disabled;
+}
+
 function replyPanel(info) {
+    clearTimeout(replyTimer);
     const visible = reading && info && !el("output").hidden;
-    if (!visible || info.id !== draftId) {
-        el("answer").value = "";
-        el("replyError").hidden = true;
-        draftId = visible ? info.id : undefined;
-        sending = false;
-    }
+    const remaining = info?.until - performance.now();
+    const active = visible && info.id && Number.isFinite(remaining) && remaining > 0;
+    const state = visible && info.id && !active ? "elapsed" : info?.state;
+    if (!active || info.id !== draftId || state !== "open") el("answer").value = "";
+    draftId = active ? info.id : undefined;
     el("reply").hidden = !visible;
-    if (!visible) return;
+    el("compose").hidden = !active || state !== "open";
+    el("withdraw").hidden = !active || state !== "pending";
+    el("replyTime").textContent = active ? Math.ceil(remaining / 1000) + "s left" : "";
+    validateDraft();
     const messages = {
         open: "Someone at the desktop must approve your reply. Never send secrets.",
         pending: "Waiting for desktop review. You can withdraw before approval.",
+        sending: "Contacting the desktop…",
+        checking: "Checking reply status with the desktop…",
+        uncertain: "Unable to confirm. Checking reply status before you try again.",
+        elapsed: "Reply window closed. Checking the desktop…",
         expired: "The reply request expired.",
         cancelled: "Reply cancelled.",
         changed: "The terminal changed. Nothing was pasted.",
         queued: "Paste queued on the desktop. No Enter key was sent."
     };
-    el("replyTime").textContent = info.id ? info.seconds + "s left" : "";
-    const message = messages[info.state] || "";
+    const message = visible ? messages[state] || "" : "";
     if (el("replyState").textContent !== message) el("replyState").textContent = message;
-    el("compose").hidden = info.state !== "open";
-    el("withdraw").hidden = info.state !== "pending";
-    if (info.state !== "open") el("answer").value = "";
-    el("sendDraft").disabled = el("withdraw").disabled = sending;
+    if (active) replyTimer = setTimeout(() => replyPanel(info), remaining);
 }
 async function propose(withdraw) {
-    const peer = session, id = draftId;
-    if (!peer || !id || sending || document.hidden || !reading) return;
+    const peer = session, id = draftId, info = screenGrant?.reply;
+    if (!peer || !id || id !== info?.id || document.hidden || !reading ||
+        info.state !== (withdraw ? "pending" : "open")) return;
+    if (performance.now() >= info.until) return replyPanel(info);
+    if (!withdraw && !validateDraft()) return;
     const text = withdraw ? "" : el("answer").value;
-    if (!withdraw && (!text || text.trim() !== text || new TextEncoder().encode(text).length > 512 ||
-        /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(text))) {
-        el("replyError").textContent = text.trim() !== text
-            ? "Remove spaces at the start or end."
-            : "Use one plain text line up to 512 bytes.";
-        el("replyError").hidden = false;
-        return;
-    }
-    sending = true;
-    el("sendDraft").disabled = el("withdraw").disabled = true;
+    // Invalidate older status polls and cached frames before sending.
+    const version = ++replyVersion;
+    screenGrant.reply = {state: "sending"};
+    replyPanel(screenGrant.reply);
+    let state = "uncertain";
     try {
         const result = await request("/draft", peer.key, null, null, id, text);
-        if (!result.ok) throw Error();
-        if (peer !== session || draftId !== id) return;
-        el("answer").value = "";
-        el("replyState").textContent = withdraw ? "Reply withdrawn." : "Sent for desktop review.";
+        if (result.ok) state = withdraw ? "cancelled" : "checking";
     } catch {
-        if (peer === session && draftId === id) {
-            el("replyState").textContent = "Unable to confirm. Check the status before trying again.";
-        }
-    } finally {
-        if (peer === session && draftId === id) sending = false;
+        // Only a fresh desktop status can resolve an interrupted submission.
     }
+    if (peer !== session || version !== replyVersion) return;
+    replyVersion++;
+    screenGrant.reply = {state};
+    replyPanel(screenGrant.reply);
 }
-el("answer").oninput = () => { el("replyError").hidden = true; };
+el("answer").oninput = validateDraft;
 el("sendDraft").onclick = () => propose(false);
 el("withdraw").onclick = () => propose(true);
 
-function clearScreen() {
+function hideScreen() {
     clearTimeout(expiryTimer);
-    clearTimeout(grantTimer);
     screenEpoch++;
     reading = false;
     replyPanel(null);
     fetchingScreen = false;
+    el("output").hidden = true;
+    el("output").textContent = "";
+    el("screenHint").textContent = "Visible text only. Check your surroundings before opening.";
+    el("read").textContent = "View terminal";
+    el("read").setAttribute("aria-expanded", "false");
+}
+function clearScreen() {
+    hideScreen();
+    clearTimeout(grantTimer);
+    replyVersion++;
     screenGrant = undefined;
     grantUntil = 0;
     el("remaining").textContent = "";
     el("screen").hidden = true;
-    el("output").hidden = true;
-    el("output").textContent = "";
     el("screenTarget").textContent = "";
     el("screenHint").textContent = "";
-    el("read").textContent = "View terminal";
-    el("read").setAttribute("aria-expanded", "false");
 }
-function showScreen(info, deadline) {
+function showScreen(info, deadline, requested = performance.now(), version = replyVersion) {
     if (!info) return clearScreen();
-    if (screenGrant?.id !== info.id) clearScreen();
+    const replaced = screenGrant?.id !== info.id;
+    if (replaced) clearScreen();
     grantUntil = Math.min(grantUntil || Infinity, deadline);
     const remaining = grantUntil - performance.now();
     if (!Number.isFinite(remaining) || remaining <= 0) return clearScreen();
     clearTimeout(grantTimer);
     grantTimer = setTimeout(clearScreen, remaining);
-    screenGrant = info;
+    let reply = info.reply;
+    const previous = screenGrant?.reply;
+    if (!replaced && (version !== replyVersion || previous?.state === "sending")) {
+        reply = previous;
+    } else if (reply?.id) {
+        const prior = reply.id === previous?.id ? previous.until : Infinity;
+        const until = Math.min(grantUntil, prior, reply.until ?? Infinity, requested + reply.seconds * 1000);
+        reply = {...reply, until};
+    }
+    // Clear a replaced ticket immediately. A new question needs a fresh frame.
+    if (previous?.id !== reply?.id || previous?.state !== reply?.state) replyPanel(null);
+    else if (draftId) replyPanel(reply);
+    screenGrant = {...info, reply};
     el("screen").hidden = false;
     el("screenTarget").textContent = info.label;
     el("remaining").textContent = remaining < 60000 ? Math.ceil(remaining / 1000) + "s left" : Math.ceil(remaining / 60000) + " min left";
@@ -120,6 +153,7 @@ async function readScreen() {
     if (requested >= grantUntil) return clearScreen();
     fetchingScreen = true;
     const epoch = ++screenEpoch;
+    const reply = screenGrant.reply;
     const current = () => epoch === screenEpoch && session === peer && !document.hidden;
     try {
         const result = await request("/screen", peer.key, null, id);
@@ -134,7 +168,9 @@ async function readScreen() {
         const output = el("output");
         output.hidden = result.status === 204;
         if (output.textContent !== text) output.textContent = text;
-        replyPanel(screenGrant.reply);
+        if (output.hidden || (reply?.id === screenGrant.reply?.id && reply?.state === screenGrant.reply?.state)) {
+            replyPanel(screenGrant.reply);
+        }
         el("screenHint").textContent = output.hidden
             ? "Paused · Waiting for the live screen"
             : "Live · Swipe to inspect";
@@ -145,7 +181,7 @@ async function readScreen() {
     }
 }
 el("read").onclick = () => {
-    if (reading) return showScreenAfterHide();
+    if (reading) return hideScreen();
     if (!screenGrant) return;
     reading = true;
     el("read").textContent = "Hide terminal";
@@ -153,12 +189,6 @@ el("read").onclick = () => {
     el("screenHint").textContent = "Loading visible text…";
     readScreen();
 };
-function showScreenAfterHide() {
-    const info = screenGrant, deadline = grantUntil;
-    clearScreen();
-    showScreen(info, deadline);
-}
-
 
 // A delayed status response must never restore a consumed confirmation.
 // The desktop is authoritative. After a mutation, wait for a fresh poll.
@@ -311,7 +341,7 @@ async function poll(peer) {
     if (peer !== session || document.hidden) return;
     try {
         const requested = performance.now();
-        const version = offerVersion;
+        const version = offerVersion, replyAtRequest = replyVersion;
         const result = await request("/status", peer.key);
         if (peer !== session || document.hidden) return;
         if (result.status === 401) return reset("Access ended. Pair again on your computer.");
@@ -328,7 +358,7 @@ async function poll(peer) {
             render(data.reports);
             if (!submitting && version === offerVersion) showOffer(data.dispatch, requested);
             showAlerts(data.alerts);
-            showScreen(data.view, requested + (data.view?.seconds ?? 0) * 1000);
+            showScreen(data.view, requested + (data.view?.seconds ?? 0) * 1000, requested, replyAtRequest);
             if (reading) readScreen();
         }
         peer.failures = 0;

@@ -68,6 +68,9 @@ impl State {
             return false;
         }
         if body.is_empty() {
+            if t.draft.is_none() {
+                return false;
+            }
             view.exchange = Exchange::Finished("cancelled");
             return true;
         }
@@ -298,6 +301,7 @@ pub(crate) mod tests {
         assert!(host.invite_reply(&other, target, stamp).is_err());
         let id = host.ticket(&code).unwrap().id;
         assert_eq!(post(&foreign, &id, "x"), 403);
+        assert_eq!(post(&key, &id, ""), 403);
         for invalid in [
             "text\r",
             "one\ntwo",
