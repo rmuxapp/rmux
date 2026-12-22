@@ -19,6 +19,9 @@ pub(super) struct Review {
     pub(super) data: git::Review,
     files: usize,
     scroll: ScrollHandle,
+    file_row: Option<usize>,
+    layout: std::cell::Cell<Option<(f32, gpui::Pixels)>>,
+    diff_scroll: ScrollHandle,
     page: usize,
     lines: usize,
     action: Option<&'static str>,
@@ -26,7 +29,7 @@ pub(super) struct Review {
 impl Review {
     pub(super) fn new(data: git::Review) -> Self {
         let files = data.selected.unwrap_or(0) / FILES;
-        let scroll = ScrollHandle::new();
+        let mut file_row = None;
         if let Some(selected) = data.selected {
             let mut parent = "";
             let mut row = 0;
@@ -43,7 +46,7 @@ impl Review {
                     row += 1;
                 }
                 if i == selected {
-                    scroll.scroll_to_item(row);
+                    file_row = Some(row);
                     break;
                 }
                 row += 1;
@@ -56,20 +59,43 @@ impl Review {
             action: data.action(),
             data,
             files,
-            scroll,
+            scroll: ScrollHandle::new(),
+            file_row,
+            layout: Default::default(),
+            diff_scroll: ScrollHandle::new(),
             page: 0,
             lines,
+        }
+    }
+    pub(super) fn keep_file_scroll(&mut self, previous: &Self) {
+        if self.data.selected.is_some()
+            && self.data.scope == previous.data.scope
+            && self.files == previous.files
+        {
+            self.scroll = previous.scroll.clone();
         }
     }
     fn pages(&self) -> usize {
         self.lines.div_ceil(LINES).max(1)
     }
     fn move_page(&mut self, next: bool) {
-        self.page = if next {
+        let target = if next {
             (self.page + 1).min(self.pages() - 1)
         } else {
             self.page.saturating_sub(1)
         };
+        if self.page != target {
+            self.page = target;
+            self.diff_scroll = ScrollHandle::new();
+        }
+    }
+    fn file_page(&self, next: bool) -> Option<String> {
+        let page = if next {
+            self.files + 1
+        } else {
+            self.files.checked_sub(1)?
+        };
+        self.data.paths.get(page * FILES).cloned()
     }
     fn next_file(&self, down: bool) -> Option<String> {
         let n = self.data.paths.len() + 1;
@@ -165,7 +191,20 @@ impl Root {
                 let file = review.next_file(key == "down");
                 self.inspect_patch(scope, file, cx);
             }
+            "[" | "]" => {
+                if let Some(file) = review.file_page(key == "]") {
+                    self.inspect_patch(scope, Some(file), cx);
+                }
+            }
             "left" | "right" => review.move_page(key == "right"),
+            "pageup" | "pagedown" => {
+                let scroll = &review.diff_scroll;
+                let mut offset = scroll.offset();
+                let page = scroll.bounds().size.height * 0.9;
+                offset.y = (offset.y + if key == "pageup" { page } else { -page })
+                    .clamp(-scroll.max_offset().height, px(0.));
+                scroll.set_offset(offset);
+            }
             "s" => self.confirm_index(w, cx),
             "t" => self.open_check(w, cx),
             "h" => self.begin_handoff(w, cx),
@@ -185,7 +224,7 @@ pub(super) fn view(
     board: &Dashboard,
     width: f32,
     w: &Window,
-    cx: &Cx,
+    cx: &mut Cx,
 ) -> Div {
     if let Some(field) = &review.check.field {
         return check::view(review, field, w, cx);
@@ -196,6 +235,18 @@ pub(super) fn view(
     let data = &review.data;
     let scope = data.scope;
     let stacked = width < 650.;
+    // A new ScrollHandle only knows the viewport after its first prepaint.
+    // Recheck on resize, but leave manual scrolling alone between changes.
+    let layout = (width, w.viewport_size().height);
+    if let Some(row) = review.file_row
+        && review.layout.replace(Some(layout)) != Some(layout)
+    {
+        let scroll = review.scroll.clone();
+        cx.defer_in(w, move |_, _, cx| {
+            scroll.scroll_to_item(row);
+            cx.notify();
+        });
+    }
     let mut controls = row()
         .child(
             button("patch-back", "‹ Worktrees", false, cx, |r, _, _| {
@@ -261,6 +312,7 @@ pub(super) fn view(
         ));
     let mut list = div()
         .id(("review-files", review.files))
+        .debug_selector(|| "review-file-list".into())
         .track_scroll(&review.scroll)
         .overflow_y_scroll()
         .max_h(px(if stacked { 115. } else { 490. }))
@@ -285,10 +337,13 @@ pub(super) fn view(
                     format!("{}/", display_path(folder))
                 })
                 .text_xs()
-                .mt_1(),
+                .flex_none()
+                .line_clamp(2)
+                .overflow_hidden(),
             );
         }
         let file = name.clone();
+        let hint = display_path(name);
         list = list.child(
             button(
                 ("review-file", i),
@@ -297,7 +352,20 @@ pub(super) fn view(
                 cx,
                 move |r, _, cx| r.inspect_patch(scope, Some(file.clone()), cx),
             )
-            .child(div().min_w_0().truncate().child(display_path(leaf)))
+            .when(data.selected == Some(i), |b| {
+                b.debug_selector(|| "review-selected-file".into())
+            })
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::control_hint::ControlHint(hint.clone().into()))
+                    .into()
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(crate::tab_presentation::tail_text(display_path(leaf))),
+            )
             .when(!folder.is_empty(), |d| d.ml_2())
             .flex_none()
             .overflow_hidden(),
@@ -308,35 +376,33 @@ pub(super) fn view(
     if pages > 1 {
         let mut nav = row().child(muted(format!("{} / {pages}", review.files + 1)));
         for (i, next) in [false, true].into_iter().enumerate() {
-            if if next {
-                review.files + 1 < pages
-            } else {
-                review.files > 0
-            } {
-                let target = if next {
-                    review.files + 1
-                } else {
-                    review.files - 1
-                };
-                nav = nav.child(button(
-                    ("more-files", i),
-                    if next { "Next" } else { "Prev" },
-                    false,
-                    cx,
-                    move |r, _, _| {
-                        if let Some(v) = &mut r.tool().patch {
-                            v.files = target;
-                        }
-                    },
-                ));
+            if let Some(file) = review.file_page(next) {
+                nav = nav.child(
+                    button(
+                        ("more-files", i),
+                        if next { "Next" } else { "Prev" },
+                        false,
+                        cx,
+                        move |r, _, cx| r.inspect_patch(scope, Some(file.clone()), cx),
+                    )
+                    .child(crate::keycap::cap(if next { "]" } else { "[" })),
+                );
             }
         }
         files = files.child(nav);
     }
     let mut log = panel()
         .when(!stacked, |d| d.flex_1())
-        .when(stacked, |d| d.w_full())
-        .child(title(display_path(data.file().unwrap_or("All tracked changes"))).text_base());
+        .when(stacked, |d| d.w_full());
+    if let Some(path) = data.file() {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        log = log.child(title(display_path(name)).text_base());
+        if !folder.is_empty() {
+            log = log.child(muted(format!("{}/", display_path(folder))).text_xs());
+        }
+    } else {
+        log = log.child(title("All tracked changes").text_base());
+    }
     if !tree.locked
         && !data.locked
         && board.tools.message.is_empty()
@@ -388,16 +454,25 @@ pub(super) fn view(
         Ok(diff) if diff.is_empty() => {
             log = log.child(muted("No tracked changes in this selection."))
         }
+        Ok(_) if data.binary_file() => {
+            log = log
+                .child(row().child(badge("Binary file", color::muted())))
+                .child(muted("No text preview. Inspect this file in Git."));
+        }
         Ok(diff) => {
             let mut code = div()
                 .id(("review-lines", review.page))
                 .font_family(FONT_FAMILY)
                 .text_xs()
                 .overflow_scroll()
+                .track_scroll(&review.diff_scroll)
                 .max_h(px(510.))
                 .w_full();
             for line in diff.lines().skip(review.page * LINES).take(LINES) {
                 code = code.child(diff_line(line));
+            }
+            if review.lines.saturating_sub(review.page * LINES) > 24 {
+                log = log.child(row().child(crate::keycap::pair("PgUp/PgDn", "Scroll diff")));
             }
             log = log.child(code);
         }
@@ -641,6 +716,103 @@ mod tests {
 #[cfg(all(test, unix, feature = "ui-tests"))]
 mod keyboard {
     use super::{Staged, git};
+    #[gpui::test]
+    fn agent_review_long_paths_and_exact_index_target(cx: &mut gpui::TestAppContext) {
+        use crate::window_view::agent_ui_tests::{setup, workspace};
+        let (_dir, path) = git::fixture().unwrap();
+        let folder = "packages/checkout/mobile/payment/validation";
+        std::fs::create_dir_all(path.join(folder)).unwrap();
+        let name = |i| format!("{folder}/validate-payment-transaction-with-retry-[{i:02}].ts");
+        for i in 0..18 {
+            std::fs::write(path.join(name(i)), format!("retry({i})\n").repeat(150)).unwrap();
+        }
+        std::fs::write(path.join("icon.bin"), [0, 1, 2]).unwrap();
+        git::git(&path, &["add", "."]).unwrap();
+        setup(cx);
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(880.)));
+        cx.simulate_keystrokes("ctrl-alt-a");
+        cx.update(|w, cx| {
+            root.update(cx, |r, cx| {
+                r.show_agent_tools("g", Some(path.clone()), w, cx)
+            })
+        });
+        cx.run_until_parked();
+        for key in ["enter", "2", "down", "s"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        assert!(cx.pending_prompt().is_none());
+        cx.update(|_, cx| {
+            let review = root
+                .read(cx)
+                .dashboard
+                .as_ref()
+                .unwrap()
+                .tools
+                .patch
+                .as_ref()
+                .unwrap();
+            assert!(review.data.binary_file());
+            assert!(review.data.index_change().is_none());
+        });
+        for key in ["]", "up"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        for width in [1280., 760.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(820.)));
+            cx.run_until_parked();
+            let list = cx.debug_bounds("review-file-list").unwrap();
+            let file = cx.debug_bounds("review-selected-file").unwrap();
+            assert!(
+                file.top() >= list.top() && file.bottom() <= list.bottom(),
+                "{file:?} vs {list:?}"
+            );
+        }
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let review = root
+                .read(cx)
+                .dashboard
+                .as_ref()
+                .unwrap()
+                .tools
+                .patch
+                .as_ref()
+                .unwrap();
+            assert!(review.diff_scroll.offset().y < gpui::px(0.));
+            assert_eq!(review.data.file(), Some(name(14).as_str()));
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let review = root
+                .read(cx)
+                .dashboard
+                .as_ref()
+                .unwrap()
+                .tools
+                .patch
+                .as_ref()
+                .unwrap();
+            assert_eq!(review.page, 1);
+            assert_eq!(review.diff_scroll.offset().y, gpui::px(0.));
+        });
+        cx.simulate_keystrokes("s");
+        cx.run_until_parked();
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert!(title.contains("Unstage") && detail.contains(&name(14)));
+        cx.simulate_prompt_answer("Unstage");
+        cx.run_until_parked();
+        let staged = git::review(&path, &path, Staged, None).unwrap();
+        assert_eq!(staged.paths.len(), 18);
+        assert!(!staged.paths.contains(&name(14)));
+        assert!(staged.paths.contains(&name(13)) && staged.paths.contains(&name(15)));
+        assert!(path.join(name(14)).is_file());
+    }
+
     #[gpui::test]
     fn agent_review_keyboard_and_confirmation(cx: &mut gpui::TestAppContext) {
         use crate::window_view::agent_ui_tests::{setup, workspace};

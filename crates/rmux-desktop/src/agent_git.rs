@@ -492,12 +492,19 @@ pub(super) struct IndexChange {
 }
 
 impl Review {
+    pub fn binary_file(&self) -> bool {
+        self.selected.is_some()
+            && self.diff.as_ref().is_ok_and(|diff| {
+                diff.contains("\nBinary files ") && !diff.contains("\ndiff --git ")
+            })
+    }
+
     pub fn action(&self) -> Option<&'static str> {
         let diff = self.diff.as_deref().ok()?;
         self.file()?;
         if self.locked
             || !diff.starts_with("diff --git ")
-            || diff.contains("\nBinary files ")
+            || self.binary_file()
             || diff.contains("\ndiff --git ")
             || diff.lines().any(|l| l.chars().nth(2048).is_some())
         {

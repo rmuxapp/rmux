@@ -824,3 +824,20 @@ keyboard recovery. The desktop development build passed. Offscreen GPUI
 renders with synthetic events covered 1280 × 880 dark, 760 × 820 light
 and privacy mode, which removes workspace and pane labels from the feed.
 Live provider timing and native accessibility remain separate checks.
+
+### Phase 1 follow-up — Review file selection and long paths
+
+Review preserves filename endings in the list and separates the full name
+from the folder above the diff. Paging through files selects and loads a
+file on that page. Page Up and Page Down scroll within the current diff
+page. A single binary file has an explanation and no index action.
+
+16 focused checks passed, then three navigation and confirmation checks
+passed after scroll refinements. A disposable Git checkout held 18 similarly
+named staged files with literal brackets and a binary file. Virtual keyboard
+navigation crossed a file page, checked selection bounds at two sizes,
+scrolled a 150-line change, switched diff pages and confirmed Unstage.
+Only the named file left the index and its working copy remained.
+The desktop development build passed. Separate offscreen GPUI renders
+showed nested names and binary changes at 1280 × 880 dark and file
+navigation at 760 × 820 light. Native accessibility remains unverified.

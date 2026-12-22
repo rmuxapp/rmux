@@ -666,8 +666,14 @@ against the common ancestor), **2** for Staged (index against HEAD) or
 file list. A staged edit can be reversed in your working copy and still
 appear in Staged.
 
-Use **↑↓** to select a file, **←→** to page through the diff and **R** to
-refresh. Press **Esc** to return to Worktrees. If a combined diff exceeds
+Use **↑↓** to select a file. **[** and **]** select the first file on
+the previous or next page of 16 files. The list keeps the end of long
+names visible. Hover for the path or check the filename and folder
+above the selected diff.
+
+Use **Page Up** and **Page Down** to scroll within a diff page and
+**←→** to switch between pages of 120 lines. Press **R** to refresh
+or **Esc** to return to Worktrees. If a combined diff exceeds
 4 MiB, choose an individual file. Binary files have no text preview.
 Lines longer than 2,048 characters are clipped. Where available, test
 summaries come from visible agent terminal output in the same directory.

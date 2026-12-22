@@ -1128,6 +1128,7 @@ impl Root {
                         t.message.clear();
                         let mut next = review::Review::new(patch);
                         if let Some(old) = &mut t.patch {
+                            next.keep_file_scroll(old);
                             next.restore_check(old, stamp);
                         }
                         t.patch = Some(next);
