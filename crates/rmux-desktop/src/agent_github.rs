@@ -6,9 +6,9 @@ use std::process::{Command, Stdio};
 const QUERY: &str = r#"query RmuxOverview($owner:String!, $repo:String!) {
   repository(owner:$owner,name:$repo) {
     nameWithOwner viewerPermission
-    defaultBranchRef { name target { ... on Commit { statusCheckRollup { state } } } }
+    defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
     pullRequests(states:[OPEN],first:10,orderBy:{field:UPDATED_AT,direction:DESC}) {
-      totalCount nodes { number title isDraft headRefName statusCheckRollup { state } }
+      totalCount nodes { number title isDraft headRefName headRefOid statusCheckRollup { state } }
     }
     issues(states:[OPEN],first:10,orderBy:{field:UPDATED_AT,direction:DESC}) {
       totalCount nodes { number title }
@@ -108,6 +108,7 @@ struct Check {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Target {
+    oid: String,
     status_check_rollup: Option<Check>,
 }
 #[derive(Deserialize)]
@@ -122,6 +123,9 @@ struct Entry {
     title: String,
     is_draft: Option<bool>,
     head_ref_name: Option<String>,
+    head_ref_oid: Option<String>,
+    #[serde(skip)]
+    changed: bool,
     status_check_rollup: Option<Check>,
 }
 #[derive(Deserialize)]
@@ -133,12 +137,20 @@ struct Entries {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Overview {
+    #[serde(skip)]
+    local_head: Option<String>,
     name_with_owner: String,
     viewer_permission: Option<String>,
     default_branch_ref: Option<Branch>,
     pull_requests: Entries,
     issues: Entries,
 }
+fn valid_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64)
+        && oid.bytes().all(|b| b.is_ascii_hexdigit())
+        && oid.bytes().any(|b| b != b'0')
+}
+
 fn parse(raw: &[u8], repo: &str) -> Result<Overview> {
     let mut obj: serde_json::Value =
         serde_json::from_slice(raw).context("Invalid GitHub response.")?;
@@ -163,10 +175,25 @@ fn parse(raw: &[u8], repo: &str) -> Result<Overview> {
         ),
         "Cannot verify GitHub repository access."
     );
+    ensure!(
+        data.default_branch_ref
+            .as_ref()
+            .is_none_or(|b| valid_oid(&b.target.oid))
+            && data.pull_requests.nodes.iter().all(|pr| {
+                pr.head_ref_oid.as_deref().is_some_and(valid_oid)
+                    && pr.head_ref_name.is_some()
+                    && pr.is_draft.is_some()
+            }),
+        "Cannot verify the commits for these checks. Refresh GitHub."
+    );
+    let mut numbers = std::collections::HashSet::new();
     for group in [&data.pull_requests, &data.issues] {
         ensure!(
             group.nodes.len() == group.total_count.min(10)
-                && group.nodes.iter().all(|n| n.number > 0),
+                && group
+                    .nodes
+                    .iter()
+                    .all(|n| n.number > 0 && numbers.insert(n.number)),
             "Incomplete GitHub results."
         );
     }
@@ -178,6 +205,22 @@ fn clean(text: &str) -> String {
         .take(240)
         .collect()
 }
+fn matches_head(oid: &str, local: Option<&str>) -> bool {
+    local.is_some_and(|head| oid.eq_ignore_ascii_case(head))
+}
+fn commit(oid: &str, local: Option<&str>) -> Div {
+    let matches = matches_head(oid, local);
+    row()
+        .child(
+            muted(oid.chars().take(10).collect::<String>())
+                .font_family(FONT_FAMILY)
+                .text_xs(),
+        )
+        .when(matches, |d| {
+            d.child(muted("Matches HEAD").text_xs().text_color(color::accent()))
+        })
+}
+
 fn check(state: Option<&Check>) -> Div {
     let (label, tint) = match state.map(|c| c.state.as_str()) {
         Some("SUCCESS") => ("Checks passed", color::success()),
@@ -238,8 +281,20 @@ impl Panel {
             }
         })
     }
-    fn install(&mut self, data: Option<Overview>) {
-        if let Some(d) = &data {
+    fn install(&mut self, mut data: Option<Overview>) {
+        if let Some(d) = &mut data {
+            for pr in &mut d.pull_requests.nodes {
+                pr.changed = self.data.as_ref().is_some_and(|old| {
+                    old.pull_requests.nodes.iter().any(|prior| {
+                        prior.number == pr.number
+                            && !prior
+                                .head_ref_oid
+                                .as_deref()
+                                .zip(pr.head_ref_oid.as_deref())
+                                .is_some_and(|(before, after)| before.eq_ignore_ascii_case(after))
+                    })
+                });
+            }
             for (number, list) in self.numbers.iter_mut().zip([&d.pull_requests, &d.issues]) {
                 if number.is_none() {
                     *number = list.nodes.first().map(|item| item.number);
@@ -307,11 +362,18 @@ async fn lookup(
         "Worktree replaced. Return to Worktrees and verify the checkout."
     );
     let bytes = crate::pull_request::capture(build(&repo.repo)?, Duration::from_secs(10)).await?;
+    // Compare full IDs locally at snapshot time. An unborn HEAD does not
+    // prevent reviewing the remote repository or its open issues.
+    let local_head = git::git(&repo.root, &["rev-parse", "--verify", "HEAD"])
+        .ok()
+        .map(|head| head.trim().to_owned())
+        .filter(|head| valid_oid(head));
     ensure!(
         origin(&path)? == repo,
         "Origin changed during lookup. Return to Worktrees."
     );
-    let data = parse(&bytes, &repo.repo)?;
+    let mut data = parse(&bytes, &repo.repo)?;
+    data.local_head = local_head;
     Ok((repo, Some(data)))
 }
 
@@ -496,11 +558,20 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
     if let Some(checked) = &p.checked {
         content = content.child(muted(format!("Snapshot · {checked}")).text_xs());
     }
+    let local = data.local_head.as_deref();
+    content = content.child(match local {
+        Some(head) => row()
+            .child(muted("Local HEAD"))
+            .child(commit(head, None))
+            .child(muted("Uncommitted edits excluded").text_xs()),
+        None => row().child(muted("Local HEAD unavailable")),
+    });
     if let Some(branch) = &data.default_branch_ref {
         content = content.child(
             row()
                 .child(muted("Default branch"))
-                .child(clean(&branch.name))
+                .child(div().min_w_0().truncate().child(clean(&branch.name)))
+                .child(commit(&branch.target.oid, local))
                 .child(check(branch.target.status_check_rollup.as_ref())),
         );
     }
@@ -551,8 +622,13 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
         if item.is_draft == Some(true) {
             line = line.child(badge("Draft", color::muted()));
         }
-        if !p.issues {
-            line = line.child(check(item.status_check_rollup.as_ref()));
+        if let Some(oid) = item.head_ref_oid.as_deref().filter(|_| !p.issues) {
+            line = line
+                .child(check(item.status_check_rollup.as_ref()))
+                .child(commit(oid, local))
+                .when(item.changed, |d| {
+                    d.child(badge("Head changed", color::warning()))
+                });
         }
         list = list.child(
             button(
@@ -623,11 +699,11 @@ pub(super) fn view(p: &Panel, cx: &Cx) -> Div {
 fn example() -> serde_json::Value {
     serde_json::json!({"data":{"repository":{
         "nameWithOwner":"northwind/atlas","viewerPermission":"READ",
-        "defaultBranchRef":{"name":"main","target":{"statusCheckRollup":{"state":"SUCCESS"}}},
+        "defaultBranchRef":{"name":"main","target":{"oid":"9f23d786d4a71182beb38e5ece53e642961330c8","statusCheckRollup":{"state":"SUCCESS"}}},
         "pullRequests":{"totalCount":3,"nodes":[
-            {"number":241,"title":"Prevent duplicate payments on checkout retry","headRefName":"checkout/retry","isDraft":false,"statusCheckRollup":{"state":"FAILURE"}},
-            {"number":238,"title":"Handle expired payment tokens","headRefName":"checkout/tokens","isDraft":true,"statusCheckRollup":{"state":"PENDING"}},
-            {"number":235,"title":"Add mobile checkout coverage","headRefName":"tests/mobile","isDraft":false,"statusCheckRollup":{"state":"SUCCESS"}}]},
+            {"number":241,"title":"Prevent duplicate payments on checkout retry","headRefName":"checkout/retry","headRefOid":"a5b2e1c834a5b2e1c834a5b2e1c834a5b2e1c834","isDraft":false,"statusCheckRollup":{"state":"FAILURE"}},
+            {"number":238,"title":"Handle expired payment tokens","headRefName":"checkout/tokens","headRefOid":"e41e6c2d3ae41e6c2d3ae41e6c2d3ae41e6c2d3a","isDraft":true,"statusCheckRollup":{"state":"PENDING"}},
+            {"number":235,"title":"Add mobile checkout coverage","headRefName":"tests/mobile","headRefOid":"61b02cf81461b02cf81461b02cf81461b02cf814","isDraft":false,"statusCheckRollup":{"state":"SUCCESS"}}]},
         "issues":{"totalCount":2,"nodes":[{"number":240,"title":"Receipt missing after network reconnect"},{"number":239,"title":"Improve shipping address validation"}]}
     }}})
 }
@@ -700,6 +776,41 @@ mod tests {
         assert_eq!(clean("bad\n\u{202e}name"), "badname");
         Ok(())
     }
+    #[test]
+    fn agent_github_check_revision_follows_number() -> Result<()> {
+        let repo = "northwind/atlas";
+        let mut value = example();
+        let read = |v: &serde_json::Value| parse(&serde_json::to_vec(v)?, repo);
+        let mut panel = Panel::default();
+        panel.install(Some(read(&value)?));
+        let nodes = value["data"]["repository"]["pullRequests"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        nodes.reverse();
+        let old = nodes[2]["headRefOid"].as_str().unwrap().to_owned();
+        let new = format!("{}{}", &old[..10], "b".repeat(30));
+        assert!(!super::matches_head(&old, Some(&new)));
+        assert!(!super::matches_head(&old, None));
+        assert!(super::matches_head(&old, Some(&old.to_uppercase())));
+        nodes[2]["headRefOid"] = serde_json::json!(new);
+        nodes[2]["statusCheckRollup"] = serde_json::Value::Null;
+        panel.install(Some(read(&value)?));
+        assert_eq!(panel.selected(), Some(2));
+        let prs = &panel.entries().unwrap().nodes;
+        assert!(prs[2].changed && prs[2].status_check_rollup.is_none());
+        assert!(!prs[0].changed && !prs[1].changed);
+        panel.install(Some(read(&value)?));
+        assert!(!panel.entries().unwrap().nodes[2].changed);
+        for bad in ["deadbeef", &"0".repeat(40), &"z".repeat(40)] {
+            let mut invalid = value.clone();
+            invalid["data"]["repository"]["pullRequests"]["nodes"][0]["headRefOid"] =
+                serde_json::json!(bad);
+            assert!(read(&invalid).is_err());
+        }
+        value["data"]["repository"]["issues"]["nodes"][0]["number"] = serde_json::json!(241);
+        assert!(read(&value).is_err());
+        Ok(())
+    }
     #[cfg(unix)]
     #[test]
     fn agent_github_read_only_transport() -> Result<()> {
@@ -734,7 +845,15 @@ mod tests {
             Some(preview.0.clone()),
             fake,
         ))?;
-        assert_eq!(results.unwrap().pull_requests.nodes.len(), 3);
+        let results = results.unwrap();
+        assert_eq!(results.pull_requests.nodes.len(), 3);
+        let local = git::git(&path, &["rev-parse", "HEAD"])?;
+        assert_eq!(results.local_head.as_deref(), Some(local.trim()));
+        assert!(
+            !command("northwind/atlas")?
+                .get_args()
+                .any(|a| a.to_string_lossy().contains(local.trim()))
+        );
         let stale = preview.0.clone();
         set("other");
         assert!(

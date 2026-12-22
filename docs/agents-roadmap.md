@@ -1837,3 +1837,21 @@ recovery succeeded. The 390 × 740 dark view shows the SSH port to restore.
 The 320 × 740 light Tailscale recovery screen used a simulated HTTPS
 environment. Physical phones, a live tailnet and separate machines still
 need validation.
+
+### Phase 3 · Link GitHub checks to a commit
+
+The GitHub snapshot compares the selected checkout’s HEAD with the
+default branch and each pull request head. The comparison uses full
+commit IDs locally. Refresh tracks changes by pull request number across
+reordering. The query uses the [GitHub pull request fields](https://docs.github.com/en/graphql/reference/pulls)
+`headRefOid` and `statusCheckRollup`. A changed head can have missing
+checks. Duplicate item numbers or malformed commit IDs invalidate the
+snapshot. The local commit is never included in the query.
+
+Seven focused tests and the macOS development build passed. Tests used
+temporary Git repositories, command stand-ins and synthetic GitHub data.
+They covered a changed commit with the same displayed prefix, reordered
+pull requests, missing checks, malformed IDs, duplicate numbers, denied
+access, changed origins and checkout replacement. Offscreen GPUI renders
+covered 1150 × 830 dark and 720 × 740 light. Authenticated GitHub requests
+and browser navigation outside the test environment remain unverified.

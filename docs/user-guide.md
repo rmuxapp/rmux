@@ -740,6 +740,14 @@ Each view shows the ten most recently updated items and the total open count
 across the repository. Check badges summarize the default branch and each
 pull request’s head. Missing check data does not establish that tests passed.
 
+**Matches HEAD** means the full remote commit ID matched the selected
+worktree’s local commit when the snapshot loaded. The panel shows the first
+ten characters of each ID. Uncommitted edits are excluded. If the worktree
+has no readable commit, the panel shows **Local HEAD unavailable**.
+**Head changed** means the same pull request pointed to another commit in
+the previous snapshot. It clears on the next unchanged refresh. Press **R**
+after switching branches, committing locally or pushing changes.
+
 Each tab remembers its selection by number when you switch tabs or refresh.
 If the selected item leaves the latest results, **Enter** stays inactive
 until you choose another item. An item can drop out of the top ten while
