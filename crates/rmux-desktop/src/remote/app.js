@@ -142,7 +142,7 @@ function showScreenAfterHide() {
     clearScreen();
     showScreen(info);
 }
-window.addEventListener("pagehide", () => { clearScreen(); showOffer(null); });
+
 
 // Keep device actions attached to an exact, desktop-selected offer through
 // polling. A replacement always requires a fresh confirmation.
@@ -205,10 +205,16 @@ el("offerAction").onclick = async () => {
     }
 };
 
+function connection(label, state = "waiting") {
+    const badge = el("connection");
+    badge.textContent = label;
+    if (session) badge.dataset.state = state;
+    else delete badge.dataset.state;
+}
 function clearView(message, keepScreen = false) {
     if (!keepScreen) { clearScreen(); showOffer(null); }
     el("alerts").hidden = true;
-    el("status").textContent = message;
+    if (el("status").textContent !== message) el("status").textContent = message;
     el("agents").replaceChildren();
     el("code").hidden = true;
     el("code").textContent = "";
@@ -218,7 +224,10 @@ function reset(message) {
     session = undefined;
     alertError = "";
     clearView(message);
-    el("host").textContent = "Devices";
+    connection("Devices");
+    document.title = "rmux · Agents";
+    el("host").textContent = el("device").textContent = "";
+    el("identity").hidden = el("retry").hidden = true;
     el("invite").hidden = !tail;
     el("pairing").hidden = tail;
     el("leave").hidden = true;
@@ -228,9 +237,10 @@ function item(tag, text) {
     node.textContent = text;
     return node;
 }
-function render(reports, dispatch) {
-    clearView((dispatch?.id ? "Connected · " : "Connected · Read only · ") + (reports.length || "No") +
-        (reports.length === 1 ? " live agent" : " live agents"), true);
+function render(reports) {
+    connection("Connected", "online");
+    clearView((reports.length || "No") + (reports.length === 1 ? " live agent" : " live agents") +
+        " · This window", true);
     for (const r of reports) {
         const card = document.createElement("article");
         card.dataset.state = r.state;
@@ -255,8 +265,8 @@ async function poll(peer) {
         const result = await request("/status", peer.key);
         if (peer !== session || document.hidden) return;
         if (result.status === 401) return reset("Access ended. Pair again on your computer.");
-        if (result.status === 200 || result.status === 202) peer.failures = 0;
         if (result.status === 202) {
+            connection("Awaiting approval");
             clearView("Compare this code with Agents → Devices before approving.");
             el("code").textContent = peer.code;
             el("code").hidden = false;
@@ -265,17 +275,24 @@ async function poll(peer) {
             const data = await result.json();
             if (peer !== session || document.hidden) return;
             if (peer.host !== data.host) return reset("Host changed. Pair again.");
-            render(data.reports, data.dispatch);
+            render(data.reports);
             showOffer(data.dispatch);
             showAlerts(data.alerts);
             showScreen(data.view);
             if (reading) readScreen();
         }
+        peer.failures = 0;
     } catch {
         if (peer !== session || document.hidden) return;
         peer.failures = (peer.failures || 0) + 1;
-        if (peer.failures >= 5) return reset("Host unavailable. Check your connection and pair again.");
-        clearView("Disconnected · Retrying this host…");
+        if (peer.failures >= 5) {
+            connection("Offline", "offline");
+            clearView("Check your connection and reconnect to this host. If sharing ended, pair again from Devices.");
+            el("retry").hidden = false;
+            return;
+        }
+        connection("Reconnecting", "offline");
+        clearView("Host unavailable. Retrying this connection…");
     }
     if (peer === session && !document.hidden) timer = setTimeout(() => poll(peer), 2000);
 }
@@ -286,7 +303,11 @@ async function pair(secret) {
         const response = await request(tail ? "/claim" : "/pair", secret);
         if (!response.ok) throw Error();
         session = await response.json();
-        el("host").textContent = "Host " + session.host + " · " + session.code;
+        document.title = "rmux · " + session.host;
+        el("host").textContent = session.host;
+        el("device").textContent = session.code;
+        el("identity").hidden = false;
+        connection("Connecting");
         el("pairing").hidden = true;
         el("leave").hidden = false;
         poll(session);
@@ -321,16 +342,35 @@ el("leave").onclick = () => {
     reset("Disconnected. Revoke the device on your computer if the connection was offline.");
     if (peer) request("/disconnect", peer.key).catch(() => {});
 };
-document.addEventListener("visibilitychange", () => {
+el("retry").onclick = () => {
+    if (!session || document.hidden || el("retry").hidden) return;
+    el("retry").hidden = true;
+    connection("Reconnecting");
+    clearView("Checking access…");
+    session = {...session, failures: 0};
+    poll(session);
+};
+function pause() {
     if (!session) return;
     clearTimeout(timer);
-    if (document.hidden) clearView("Paused");
-    else {
-        // Discard any in-flight reply from the previous visible page.
-        session = {...session};
-        poll(session);
+    // Invalidate old responses before suspending, including back/forward cache.
+    session = {...session};
+    if (el("retry").hidden) {
+        connection("Paused");
+        clearView("Paused");
     }
-});
+}
+function resume() {
+    if (!session || document.hidden || !el("retry").hidden) return;
+    clearTimeout(timer);
+    session = {...session};
+    connection("Connecting");
+    clearView("Checking access…");
+    poll(session);
+}
+document.addEventListener("visibilitychange", () => document.hidden ? pause() : resume());
+window.addEventListener("pagehide", pause);
+window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
 
 function showAlerts(info) {
     if (!tail || !info) return;

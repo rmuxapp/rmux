@@ -7,9 +7,13 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script></head>
 <body><main>
-<header><strong>rmux</strong><span id="host">Devices</span></header>
+<header><strong>rmux</strong><span id="connection">Devices</span></header>
+<div id="identity" hidden>
+<span>Host <b id="host"></b></span><span>Device <b id="device"></b></span>
+</div>
 <h1>Agents</h1>
 <p id="status" role="status">Connecting to rmux…</p>
+<button id="retry" hidden>Reconnect to host</button>
 <section id="pairing">
 <p>Read-only access to current and future agent status in this window. Keep this tab open. Reloading requires pairing again.</p>
 <button id="pair">Request access</button></section>

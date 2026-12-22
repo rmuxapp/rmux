@@ -1,0 +1,141 @@
+// Driven by agent_remote_two_host_browser. Chrome uses a disposable profile
+// and a private debugging pipe. Only fixture listeners receive requests.
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import assert from "node:assert/strict";
+
+const [chrome, dir, ...ports] = process.argv.slice(2);
+assert.equal(ports.length, 2);
+assert(ports.every(port => /^\d+$/.test(port)));
+const browser = spawn(chrome, [
+    "--headless=new", "--no-first-run", "--disable-background-networking",
+    "--disable-sync", "--disable-extensions", "--no-default-browser-check",
+    "--user-data-dir=" + join(dir, "profile"), "--remote-debugging-pipe"
+], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+
+let seq = 0, buffer = "", sessionId;
+const waiting = new Map();
+browser.stdio[4].setEncoding("utf8").on("data", chunk => {
+    buffer += chunk;
+    let end;
+    while ((end = buffer.indexOf("\0")) >= 0) {
+        const message = JSON.parse(buffer.slice(0, end));
+        buffer = buffer.slice(end + 1);
+        if (!message.id) continue;
+        const { resolve, reject } = waiting.get(message.id);
+        waiting.delete(message.id);
+        if (message.error) reject(Error(message.error.message));
+        else resolve(message.result);
+    }
+});
+function send(method, params = {}) {
+    return new Promise((resolve, reject) => {
+        const id = ++seq;
+        waiting.set(id, { resolve, reject });
+        browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
+    });
+}
+async function evaluate(expression) {
+    const response = await send("Runtime.evaluate", { expression, returnByValue: true });
+    assert(!response.exceptionDetails, expression);
+    return response.result.value;
+}
+async function until(expression) {
+    for (let n = 0; n < 125; n++) {
+        if (await evaluate(expression)) return;
+        await sleep(125);
+    }
+    throw Error("Timed out waiting for " + expression);
+}
+async function capture(name) {
+    assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+    if (process.env.RMUX_TEST_SCREENSHOTS) {
+        const { data } = await send("Page.captureScreenshot");
+        writeFileSync(join(process.env.RMUX_TEST_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
+    }
+}
+const online = "document.querySelectorAll('article').length === 1 && el('connection').textContent === 'Connected'";
+const hiddenText = "el('output').hidden && !el('output').textContent";
+const empty = "!document.querySelector('article') && el('offer').hidden && " + hiddenText;
+async function openScreen() {
+    await until("!el('screen').hidden && " + hiddenText);
+    await evaluate("el('read').click()");
+    await until("el('output').textContent === 'Synthetic terminal text'");
+}
+const tabs = [], hosts = [];
+async function activate(index) {
+    sessionId = tabs[index];
+    await send("Page.bringToFront");
+    await until("!document.hidden");
+}
+async function network(offline) {
+    await send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+}
+
+const watchdog = setTimeout(() => { browser.kill(); process.exit(1); }, 55000);
+try {
+    for (const [i, port] of ports.entries()) {
+        sessionId = undefined;
+        const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+        const tab = await send("Target.attachToTarget", { targetId, flatten: true });
+        tabs.push(tab.sessionId);
+        await activate(i);
+        await send("Network.enable");
+        await send("Emulation.setDeviceMetricsOverride", { width: i ? 320 : 390, height: 740, deviceScaleFactor: 2, mobile: true });
+        await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: i ? "light" : "dark" }] });
+        await send("Page.navigate", { url: "http://127.0.0.1:" + port + "/" });
+        await until("!!document.getElementById('pair')?.onclick");
+        await evaluate("el('pair').click()");
+        await until("!el('code').hidden && el('code').textContent.length === 8");
+        const code = await evaluate("el('code').textContent");
+        writeFileSync(join(dir, "code-" + i), code);
+        await until(online);
+        hosts.push(await evaluate("el('host').textContent"));
+        assert.match(hosts[i], /^[a-f0-9]{10}$/);
+        assert.equal(await evaluate("el('device').textContent"), code);
+        assert.equal(await evaluate("document.title"), "rmux · " + hosts[i]);
+        assert.equal(await evaluate("document.querySelector('article strong').textContent"), i ? "Claude" : "Codex");
+        await capture(i ? "mobile-host-light" : "mobile-host-dark");
+    }
+    assert.notEqual(hosts[0], hosts[1]);
+    await activate(0);
+    await until(online);
+    const code = await evaluate("el('device').textContent");
+    await openScreen();
+    await network(true);
+    await until("el('connection').textContent === 'Reconnecting' && " + empty);
+    await network(false);
+    await until(online);
+    await openScreen();
+    await network(true);
+    await until("!el('retry').hidden && " + empty);
+    await capture("mobile-host-offline");
+    // Let the ten-second terminal grant heartbeat expire on the listener.
+    await sleep(2500);
+    await network(false);
+    await evaluate("el('retry').click()");
+    await until(online);
+    assert(await evaluate("el('screen').hidden && " + hiddenText));
+    assert.equal(await evaluate("el('device').textContent"), code);
+    assert.equal(await evaluate("el('host').textContent"), hosts[0]);
+    await activate(1);
+    await until(online);
+    sessionId = tabs[0];
+    await until("document.hidden && " + empty);
+    writeFileSync(join(dir, "revoke"), "");
+    await activate(0);
+    await until("el('identity').hidden && el('status').textContent.includes('Access ended') && " + empty);
+    assert.equal(await evaluate("document.title"), "rmux · Agents");
+    await activate(1);
+    await until(online);
+    assert.equal(await evaluate("el('host').textContent"), hosts[1]);
+    assert.equal(await evaluate("document.querySelector('article strong').textContent"), "Claude");
+    await evaluate("el('leave').click()");
+    await until("el('identity').hidden && " + empty);
+    await sleep(300);
+} finally {
+    clearTimeout(watchdog);
+    browser.kill();
+}

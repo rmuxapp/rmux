@@ -328,7 +328,7 @@ provider configuration nor hook trust changes when you enable the dashboard.
 
 ### Monitor one window from another device
 
-**Agents → Devices** (**D**) is an experimental, read-only view. Sharing
+**Agents → Devices** (**D**) is experimental. Pairing grants read-only status. Sharing
 starts off. Opening Devices alone starts nothing. Choose one method per window.
 
 **Tailscale on macOS or Linux**
@@ -400,12 +400,18 @@ when invited. Launch and resume requests require a separate offer and desktop
 approval. A device cannot supply a command or send keystrokes.
 
 A host session lasts up to eight hours. Up to four browser tabs can pair.
-Repeat on another host with a different port and use a separate tab.
-Host IDs identify sharing sessions and change on restart. The browser
-keeps access in memory. It retries while visible after a connection interruption
-and clears the display on connection failure. Five consecutive failures or reloading require a new
-pairing. **Disconnect** asks the host to revoke access. If offline, revoke
-on the host too.
+To monitor several computers, pair each in a separate tab. Use distinct
+local ports for SSH tunnels. Match the **Host** ID in the tab title with
+Devices on the computer. The **Device** ID identifies the specific tab to
+revoke. Host IDs change when you restart sharing.
+
+The tab keeps access in memory. Hiding it or losing the connection clears
+agent details and terminal text. The tab checks access again when visible.
+After five consecutive failures, automatic retries stop. Restore the
+connection to the same computer and tap **Reconnect to host**. Reopen
+terminal text manually if the desktop still allows it. Reloading the tab
+or losing the grant requires pairing again. **Disconnect** asks the host
+to revoke access. If offline, revoke on the host too.
 
 Leaving Agents keeps sharing active. Use **↑↓** and **Delete** in Devices
 to revoke a device or **X** to stop all sharing for this window. The listener

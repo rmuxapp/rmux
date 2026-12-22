@@ -443,3 +443,31 @@ integration scripts passed. Offscreen GPUI renders at 1280 × 880 dark and
 720 × 740 light used example paths. Live accounts, programs selected by
 shims and replacement between the final check and execution remain
 outside this verification.
+
+### Mobile host identity and reconnect
+
+Each tab shows the sharing session ID in its title and labels the host,
+device and connection separately. Five failed polls clear the display
+and pause retries. Reconnect uses only the existing in-memory grant.
+Revocation or a changed host clears the session. Hiding the page clears
+the screen, draft and launch confirmation and invalidates pending reads.
+
+For the optional browser check, use an existing Chrome executable and
+Node 24 from mise. Set `RMUX_TEST_SCREENSHOTS` to an existing directory
+to capture the dark, light and disconnected states.
+
+```sh
+RMUX_TEST_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  mise exec -- cargo test --locked -p rmux-desktop --features ui-tests,gpui/runtime_shaders \
+  agent_remote_two_host_browser -- --ignored
+```
+
+17 focused remote tests passed. The expanded browser test passed again
+with a synthetic terminal. Two real loopback listeners served separate
+headless Chrome tabs at 390 × 740 dark and 320 × 740 light. A short
+simulated outage required reopening terminal text. A longer one expired
+the screen grant while status recovered under the same device ID.
+Revoking one device while its tab was hidden left the other connected.
+Both listeners ended with no paired devices. This exercises two sharing
+sessions on one Mac. Separate machines, physical phones, SSH forwarding
+and a live tailnet remain unverified.

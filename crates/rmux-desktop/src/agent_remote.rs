@@ -639,6 +639,77 @@ mod tests {
         assert_eq!(state.status(&key, now + SESSION).0, 401);
         assert!(state.devices.is_empty());
     }
+    // Optional browser check. Only the code read back by the isolated test
+    // browser is approved. No real reports or user profiles are shared.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires RMUX_TEST_CHROME and Node 24"]
+    fn agent_remote_two_host_browser() -> Result<()> {
+        let chrome = std::env::var_os("RMUX_TEST_CHROME").context("Set RMUX_TEST_CHROME")?;
+        let dir = tempfile::tempdir()?;
+        let hosts = [Host::start(PathBuf::new())?, Host::start(PathBuf::new())?];
+        let mut browser = std::process::Command::new("node")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../scripts/test-device-browser.mjs"
+            ))
+            .arg(chrome)
+            .arg(dir.path())
+            .args(hosts.iter().map(|host| host.port.to_string()))
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(65);
+        loop {
+            if let Some(status) = browser.try_wait()? {
+                ensure!(status.success(), "Browser check failed");
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = browser.kill();
+                let _ = browser.wait();
+                anyhow::bail!("Browser check timed out");
+            }
+            for (index, host) in hosts.iter().enumerate() {
+                let code_path = dir.path().join(format!("code-{index}"));
+                if let Ok(code) = std::fs::read_to_string(&code_path)
+                    && host.approve(&code)
+                {
+                    std::fs::remove_file(code_path)?;
+                    if index == 0 {
+                        host.allow_view(
+                            &code,
+                            screen::Target {
+                                terminal: 123,
+                                started: Instant::now(),
+                                foreground: None,
+                                provider: "Codex",
+                                location: [1, 1, 2],
+                            },
+                        )?;
+                    }
+                }
+                host.refresh_views(|_| Some(Some("Synthetic terminal text".into())));
+                if index == 0 && dir.path().join("revoke").exists() {
+                    for (code, _, _) in host.info().devices {
+                        host.revoke(&code);
+                    }
+                }
+                host.update(vec![Report {
+                    terminal: 123,
+                    workspace: index + 1,
+                    tab: 1,
+                    pane: 2,
+                    provider: ["Codex", "Claude"][index],
+                    state: ["Working", "Blocked"][index],
+                    progress: (index == 0).then_some(51),
+                }]);
+            }
+            std::thread::sleep(Duration::from_millis(75));
+        }
+        for host in hosts {
+            ensure!(host.info().devices.is_empty(), "Device still paired");
+        }
+        Ok(())
+    }
     #[test]
     fn agent_remote_real_loopback() {
         use std::io::{Read, Write};
