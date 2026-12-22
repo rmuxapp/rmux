@@ -1137,14 +1137,19 @@ percentage leaves the bar hidden.
 
 - **Codex** shows input and output tokens for the most recent completed
   model request reported by the [PostModelRequest hook](https://learn.chatgpt.com/docs/hooks).
-  This may include a subagent request. It is a single reading without
-  session totals, pricing or a context limit. For the optional extra hook,
+  **Request reports** counts completed callbacks received since the last
+  session start. This can include subagent work. A report without token
+  counts still counts as activity and shows **Tokens unavailable**.
+  Only the latest request contributes token values. The hook provides
+  no price or context limit. For the optional extra hook,
   preview `rmuxctl codex-hooks --usage` and review the additional
   `codex-usage` command. Put `--usage` before `--check`, `--merge` or
   `--remove` in the hook setup instructions to include that group.
 - **Claude Code** replaces the [status line](https://code.claude.com/docs/en/statusline)
   for this launch. It can report context utilization, window capacity,
   token counts and the provider's estimated session cost in USD.
+  Small estimates can show up to six decimal places. Context percentages
+  show a second decimal when needed to preserve the reported value.
   Actual charges may differ. No global settings are edited.
 
 The usage channel accepts numeric values only. Processes inheriting the

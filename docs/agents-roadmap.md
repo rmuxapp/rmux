@@ -926,3 +926,21 @@ repeated clicks and withdrawal. One draft and one withdrawal reached the
 request handler in the browser and the local terminal recorded no input.
 Screenshots used 390 × 740 dark and 320 × 740 light emulation, a synthetic
 question and loopback listeners. Native phone keyboards remain unverified.
+
+### Phase 3 follow-up — missing counts and measurement precision
+
+The current CLI distinguishes an unmetered Codex completion from a
+SessionStart reset. Summary counts completed request reports since the
+last reset and leaves missing token values unavailable. A legacy all-null
+Codex packet is treated as a reset because its origin is ambiguous.
+A fresh matching usage update suppresses the live quiet badge immediately
+on render. Earlier notices stay in notification history. CLI and desktop
+format context basis points and estimated USD to preserve small charges
+and keep the displayed percentage consistent with the warning threshold.
+
+12 desktop checks, three CLI checks and the combined development build
+passed. The built CLI delivered synthetic Codex completions and a session
+reset to a desktop monitor. Two Claude status line fixtures verified the
+numeric datagrams and CLI output for 89.99%, 90%, USD 0.000001 and missing
+cost. Offscreen GPUI renders at 1280 × 880 dark and 660 × 780 light used
+synthetic reports. Live provider delivery and billing remain unverified.

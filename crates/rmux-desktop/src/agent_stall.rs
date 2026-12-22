@@ -13,17 +13,34 @@ pub(super) struct Watch {
 }
 
 impl TerminalView {
+    fn quiet_since(&self) -> Option<Instant> {
+        let at = self.stall.quiet?;
+        let status = self.program_status.as_ref()?;
+        if self.session.process_exited()
+            || status.count != 1
+            || status.record.state != State::Working
+        {
+            return None;
+        }
+        // The usage receiver can advance between the ten-second stall checks.
+        // Suppress a stale badge whenever we already have newer evidence.
+        if self
+            .agent_usage
+            .as_ref()
+            .and_then(|m| m.last_activity(&status.record.id))
+            .is_some_and(|activity| activity > at)
+        {
+            return None;
+        }
+        Some(at)
+    }
+
     pub(crate) fn agent_quiet(&self) -> bool {
-        self.stall.quiet.is_some()
-            && !self.session.process_exited()
-            && self
-                .program_status
-                .as_ref()
-                .is_some_and(|s| s.count == 1 && s.record.state == State::Working)
+        self.quiet_since().is_some()
     }
 
     pub(crate) fn agent_quiet_minutes(&self) -> Option<u64> {
-        self.stall.quiet.map(|at| at.elapsed().as_secs() / 60)
+        self.quiet_since().map(|at| at.elapsed().as_secs() / 60)
     }
 
     pub(crate) fn agent_needs_attention(&self) -> bool {

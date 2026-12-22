@@ -317,7 +317,7 @@ fn publish(directory: &Path, input: impl Read, _provider: Provider) -> std::io::
         } else {
             rmux_protocol::USAGE_CLAUDE
         };
-        super::usage::publish((source, None, None, None, None, None));
+        super::usage::reset(source);
     }
     let Some(label) = label(&event) else {
         return Ok(());

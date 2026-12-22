@@ -526,7 +526,7 @@ fn usage_panel(reading: crate::agent_usage::Reading) -> Div {
             panel = panel
                 .child(metric(
                     "Window used",
-                    format!("{:.1}%{capacity}", p as f64 / 100.),
+                    format!("{}{capacity}", rmux_protocol::usage_percent(p)),
                 ))
                 .child(
                     div().h(px(5.)).rounded_full().bg(color::border()).child(
@@ -549,17 +549,24 @@ fn usage_panel(reading: crate::agent_usage::Reading) -> Div {
     let count = |value: Option<u64>| value.map_or_else(|| "—".to_owned(), token_count);
     panel = panel.child(metric(
         "Tokens",
-        format!("{} in · {} out", count(input), count(output)),
+        if input.is_none() && output.is_none() {
+            "Unavailable".into()
+        } else {
+            format!("{} in · {} out", count(input), count(output))
+        },
     ));
     if claude {
         panel.child(metric(
             "Session cost",
             cost.map_or("Unavailable".into(), |v| {
-                format!("Est. USD {:.4}", v as f64 / 1_000_000.)
+                format!("Est. {}", rmux_protocol::usage_usd(v))
             }),
         ))
     } else {
-        panel.child(label("Context and cost unavailable"))
+        panel
+            .child(label("Context and cost unavailable"))
+            .child(metric("Request reports", token_count(reading.requests)))
+            .child(label("PostModelRequest · May include subagents"))
     }
 }
 

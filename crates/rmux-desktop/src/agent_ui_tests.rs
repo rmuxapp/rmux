@@ -1322,6 +1322,8 @@ fn agent_quiet_usage_matching_and_exit(cx: &mut gpui::TestAppContext) {
                 Instant::now() + Duration::from_secs(60),
             ));
             v.program_status.as_mut().unwrap().record.id = "rmux-claude".into();
+            assert!(!v.agent_quiet(), "fresh usage before the next timer tick");
+            assert_eq!(v.agent_quiet_minutes(), None);
             v.refresh_stall(cx);
             assert!(!v.agent_quiet() && v.agent_snooze.is_none());
             assert_eq!(v.notifications.iter().count(), 1);

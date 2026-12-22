@@ -21,6 +21,7 @@ pub fn allowed(cx: &gpui::App) -> bool {
 pub struct Reading {
     pub packet: UsagePacket,
     pub age_minutes: u64,
+    pub requests: u64,
 }
 impl Reading {
     pub fn age(self) -> String {
@@ -32,9 +33,10 @@ impl Reading {
     }
     pub fn has_data(self) -> bool {
         let (_, input, output, used, limit, cost) = self.packet;
-        [input, output, used, limit, cost]
-            .iter()
-            .any(Option::is_some)
+        self.requests > 0
+            || [input, output, used, limit, cost]
+                .iter()
+                .any(Option::is_some)
     }
     pub fn warning(self) -> bool {
         self.age_minutes >= 2 || self.packet.3.is_some_and(|p| p >= 9000)
@@ -59,19 +61,28 @@ impl Reading {
         }
         let count = |v: Option<u64>| v.map_or("—".to_owned(), |n| n.to_string());
         let age = self.age();
-        let percent = used.map_or("—".into(), |v| format!("{:.1}%", v as f64 / 100.));
+        let percent = used.map_or("—".into(), rmux_protocol::usage_percent);
         let cost = cost.map_or("Cost unavailable".into(), |v| {
-            format!("Est. USD {:.4} session", v as f64 / 1_000_000.)
+            format!("Est. {} session", rmux_protocol::usage_usd(v))
         });
         let capacity = limit.map_or(String::new(), |v| format!(" of {v}"));
         let tokens = format!("{} in · {} out", count(input), count(output));
         let compact = if provider == USAGE_CODEX {
-            format!("Request · {tokens} · {age}")
+            if input.is_none() && output.is_none() {
+                format!("Request · Tokens unavailable · {age}")
+            } else {
+                format!("Request tokens · {tokens} · {age}")
+            }
         } else {
             format!("Context {percent} · {cost} · {age}")
         };
         let detail = if provider == USAGE_CODEX {
-            format!("{source} · Tokens · Context unavailable · {cost}")
+            let reports = if self.requests == 1 {
+                "1 request report".into()
+            } else {
+                format!("{} request reports", self.requests)
+            };
+            format!("Codex · {reports} · Context unavailable · {cost}")
         } else {
             format!("{source}{capacity} · Tokens · {tokens}")
         };
@@ -80,12 +91,34 @@ impl Reading {
 }
 
 struct Sample {
+    requests: u64,
     received: Instant,
     changed: Option<Instant>,
     packet: UsagePacket,
     observed: [Option<u64>; 4],
 }
 impl Sample {
+    fn receive(last: &mut Option<Self>, provider: u8, bytes: &[u8], received: Instant) {
+        let empty = (USAGE_CODEX, None, None, None, None, None);
+        let packet = if bytes == rmux_protocol::CODEX_UNMETERED_REQUEST && provider == USAGE_CODEX {
+            empty
+        } else {
+            let Ok(packet) = serde_json::from_slice::<UsagePacket>(bytes) else {
+                return;
+            };
+            if packet.0 != provider || !rmux_protocol::valid_usage(&packet) {
+                return;
+            }
+            if packet == empty {
+                // SessionStart has no model response and must not clear a quiet alert.
+                *last = None;
+                return;
+            }
+            packet
+        };
+        *last = Some(Self::record(last.as_ref(), packet, received));
+    }
+
     fn record(last: Option<&Self>, packet: UsagePacket, received: Instant) -> Self {
         // Codex sends one event per completed request, even when token
         // counts are unavailable. Claude redraws its status line repeatedly.
@@ -107,7 +140,13 @@ impl Sample {
         } else {
             last.and_then(|s| s.changed)
         };
+        let requests = if packet.0 == USAGE_CODEX {
+            last.map_or(1, |s| s.requests.saturating_add(1))
+        } else {
+            0
+        };
         Self {
+            requests,
             received,
             changed,
             packet,
@@ -147,13 +186,9 @@ impl Monitor {
             let _dir = dir;
             let mut bytes = [0; 256];
             while let Ok(n) = socket.recv(&mut bytes).await {
-                if n < bytes.len()
-                    && let Ok(packet) = serde_json::from_slice::<UsagePacket>(&bytes[..n])
-                    && packet.0 == provider
-                    && rmux_protocol::valid_usage(&packet)
-                {
+                if n < bytes.len() {
                     let mut latest = writer.lock().unwrap_or_else(|e| e.into_inner());
-                    *latest = Some(Sample::record(latest.as_ref(), packet, Instant::now()));
+                    Sample::receive(&mut latest, provider, &bytes[..n], Instant::now());
                 }
                 futures_lite::future::yield_now().await;
             }
@@ -192,16 +227,17 @@ impl Monitor {
         if !self.matches(id) {
             return None;
         }
-        let (age_minutes, packet) = self
+        let (age_minutes, packet, requests) = self
             .latest
             .try_lock()
             .ok()?
             .as_ref()
-            .map(|s| (s.received.elapsed().as_secs() / 60, s.packet))
-            .unwrap_or((0, (self.provider, None, None, None, None, None)));
+            .map(|s| (s.received.elapsed().as_secs() / 60, s.packet, s.requests))
+            .unwrap_or((0, (self.provider, None, None, None, None, None), 0));
         Some(Reading {
             age_minutes,
             packet,
+            requests,
         })
     }
 }
@@ -256,14 +292,17 @@ mod tests {
                 Some(125000),
             ),
             age_minutes: 1,
+            requests: 0,
         };
         assert!(!reading.warning());
+        assert!(reading.lines().0.contains("89.99%"));
         let (summary, detail) = reading.lines();
         assert!(summary.contains("USD 0.1250 session"));
         assert!(detail.contains("— in · 0 out"));
         reading.packet.3 = Some(9000);
         assert!(reading.warning());
         reading.packet = (USAGE_CODEX, Some(25), Some(12), None, None, None);
+        reading.requests = 1;
         reading.age_minutes = 2;
         assert!(reading.warning());
         assert!(reading.lines().0.contains("Stale"));
@@ -287,37 +326,61 @@ mod tests {
         }
         cx.run_until_parked();
         assert_eq!(read().packet.1, None);
-        if let Some(client) = std::env::var_os("RMUX_TEST_USAGE_CLIENT") {
-            use std::{
-                io::Write,
-                process::{Command, Stdio},
-            };
-            let mut child = Command::new(client)
-                .envs(env.clone())
-                .arg("codex-usage")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(br#"{"hook_event_name":"PostModelRequest","status":"completed","token_usage":{"input_tokens":100,"output_tokens":8},"transcript_path":"PRIVATE"}"#).unwrap();
-            let result = child.wait_with_output().unwrap();
-            assert!(
-                result.status.success() && result.stdout.is_empty() && result.stderr.is_empty()
-            );
-        } else {
-            tx.send_to(b"[0,100,8,null,null,null]", path).unwrap();
-        }
-        for _ in 0..100 {
-            cx.run_until_parked();
-            if read().packet.1 == Some(100) {
-                break;
+        let events = tempfile::tempdir().unwrap();
+        let mut deliver = |verb: &str, body: &[u8], fallback: &[u8], expected: u64| {
+            if let Some(client) = std::env::var_os("RMUX_TEST_USAGE_CLIENT") {
+                use std::{
+                    io::Write,
+                    process::{Command, Stdio},
+                };
+                let mut child = Command::new(client)
+                    .envs(env.clone())
+                    .env("RMUX_CODEX_EVENTS", events.path())
+                    .env_remove(rmux_protocol::RESUME_CHANNEL)
+                    .arg(verb)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(body).unwrap();
+                let result = child.wait_with_output().unwrap();
+                assert!(
+                    result.status.success() && result.stdout.is_empty() && result.stderr.is_empty()
+                );
+            } else {
+                tx.send_to(fallback, path).unwrap();
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+            for _ in 0..100 {
+                cx.run_until_parked();
+                if read().requests == expected {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(read().requests, expected);
+        };
+        deliver("codex-usage", br#"{"hook_event_name":"PostModelRequest","status":"completed","token_usage":{"input_tokens":100,"output_tokens":8},"transcript_path":"PRIVATE"}"#, b"[0,100,8,null,null,null]", 1);
         assert_eq!(read().packet, (0, Some(100), Some(8), None, None, None));
         assert!(monitor.last_activity("rmux-codex").is_some());
         assert!(monitor.last_activity("rmux-claude").is_none());
+        deliver(
+            "codex-usage",
+            br#"{"hook_event_name":"PostModelRequest","status":"completed"}"#,
+            rmux_protocol::CODEX_UNMETERED_REQUEST,
+            2,
+        );
+        assert_eq!(read().packet.1, None);
+        assert!(read().lines().0.contains("Tokens unavailable"));
+        assert!(read().lines().1.contains("2 request reports"));
+        deliver(
+            "codex-hook",
+            br#"{"hook_event_name":"SessionStart","session_id":"fixture"}"#,
+            b"[0,null,null,null,null,null]",
+            0,
+        );
+        assert!(!read().has_data());
+        assert!(monitor.last_activity("rmux-codex").is_none());
         drop(monitor);
         cx.run_until_parked();
         assert!(!path.exists());

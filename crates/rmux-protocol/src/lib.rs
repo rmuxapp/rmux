@@ -73,6 +73,31 @@ pub const USAGE_PREFIX: &str = "rmux-usage-";
 pub const USAGE_CODEX: u8 = 0;
 pub const USAGE_CLAUDE: u8 = 1;
 
+// A six-field Codex packet with no measurements is a SessionStart reset
+// from existing launchers. An unmetered completion must be distinguishable.
+pub const CODEX_UNMETERED_REQUEST: &[u8] = b"[0]";
+
+/// Preserve basis points near alert thresholds and nonzero microdollar costs.
+pub fn usage_percent(basis_points: u64) -> String {
+    let whole = basis_points / 100;
+    let rest = basis_points % 100;
+    if rest.is_multiple_of(10) {
+        format!("{whole}.{}%", rest / 10)
+    } else {
+        format!("{whole}.{rest:02}%")
+    }
+}
+
+pub fn usage_usd(micros: u64) -> String {
+    let whole = micros / 1_000_000;
+    let rest = micros % 1_000_000;
+    if rest.is_multiple_of(100) {
+        format!("USD {whole}.{:04}", rest / 100)
+    } else {
+        format!("USD {whole}.{rest:06}")
+    }
+}
+
 pub fn valid_usage(packet: &UsagePacket) -> bool {
     let (provider, input, output, percent, limit, cost) = *packet;
     [input, output, limit].into_iter().flatten().all(|v| v <= 1_000_000_000_000)

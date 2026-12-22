@@ -71,7 +71,7 @@ fn parse(input: impl Read, claude: bool) -> Option<UsagePacket> {
 }
 
 #[cfg(unix)]
-fn send(path: &Path, packet: UsagePacket) -> std::io::Result<()> {
+fn send(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::{
         fs::{FileTypeExt, MetadataExt},
         net::UnixDatagram,
@@ -102,26 +102,30 @@ fn send(path: &Path, packet: UsagePacket) -> std::io::Result<()> {
     }
     let tx = UnixDatagram::unbound()?;
     tx.set_nonblocking(true)?;
-    tx.send_to(&serde_json::to_vec(&packet)?, path)?;
+    tx.send_to(bytes, path)?;
     Ok(())
 }
 
-pub fn publish(packet: UsagePacket) {
+pub fn reset(provider: u8) {
+    publish((provider, None, None, None, None, None), false);
+}
+
+fn publish(packet: UsagePacket, completed: bool) {
     #[cfg(unix)]
     if let Some(path) = std::env::var_os(rmux_protocol::USAGE_CHANNEL) {
-        let _ = send(Path::new(&path), packet);
+        if completed && packet.0 == USAGE_CODEX && packet.1.is_none() && packet.2.is_none() {
+            let _ = send(Path::new(&path), rmux_protocol::CODEX_UNMETERED_REQUEST);
+        } else if let Ok(bytes) = serde_json::to_vec(&packet) {
+            let _ = send(Path::new(&path), &bytes);
+        }
     }
     #[cfg(not(unix))]
-    let _ = packet;
+    let _ = (packet, completed);
 }
 
 fn status_line(packet: UsagePacket) -> String {
-    let context = packet
-        .3
-        .map_or("—".into(), |p| format!("{:.1}%", p as f64 / 100.));
-    let cost = packet
-        .5
-        .map_or("—".into(), |v| format!("USD {:.4}", v as f64 / 1e6));
+    let context = packet.3.map_or("—".into(), rmux_protocol::usage_percent);
+    let cost = packet.5.map_or("—".into(), rmux_protocol::usage_usd);
     format!("Context {context} · Est. {cost}")
 }
 
@@ -131,7 +135,7 @@ pub fn run(claude: bool) -> Result<i32, String> {
         return Ok(0);
     }
     if let Some(packet) = parse(std::io::stdin().lock(), claude) {
-        publish(packet);
+        publish(packet, !claude);
         if claude {
             println!("{}", status_line(packet));
         }
@@ -142,6 +146,20 @@ pub fn run(claude: bool) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_usage_precision_matches_thresholds_and_small_charges() {
+        for (percent, cost, expected) in [
+            (8999, 1, "Context 89.99% · Est. USD 0.000001"),
+            (9000, 0, "Context 90.0% · Est. USD 0.0000"),
+            (10000, 125000, "Context 100.0% · Est. USD 0.1250"),
+        ] {
+            assert_eq!(
+                status_line((USAGE_CLAUDE, None, None, Some(percent), None, Some(cost))),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn agent_usage_payloads_keep_scope_and_discard_sensitive_fields() {
         let codex=br#"{"hook_event_name":"PostModelRequest","status":"completed","model":"PRIVATE","token_usage":{"input_tokens":101,"cached_input_tokens":100,"output_tokens":25,"reasoning_output_tokens":10},"transcript_path":"PRIVATE"}"#;
