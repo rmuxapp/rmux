@@ -380,6 +380,7 @@ mod tests {
         let mut run = tasks::Run::start(&path, item.clone(), item.spec.clone()).unwrap();
         run.bind_checkout(git::task_checkout(&tree).unwrap())
             .unwrap();
+        drop(run.finish_setup().unwrap());
         run.report(Action::Submit).unwrap();
         drop(run);
         let h = cx.add_window(workspace);

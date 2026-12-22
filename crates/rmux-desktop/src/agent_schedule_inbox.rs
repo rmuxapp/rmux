@@ -39,7 +39,10 @@ impl Queue {
             .items
             .iter()
             .rev()
-            .filter(|item| board.scheduled_decision(item) || board.needs_result_check(item))
+            .filter(|item| {
+                board.scheduled_decision(item)
+                    || (item.schedule.is_some() && board.needs_result_check(item))
+            })
             .map(|item| Entry {
                 id: item.id,
                 attempt: item.attempt_id,
@@ -391,7 +394,8 @@ mod tests {
         schedules::ensure_queued(&path, first, || true).unwrap();
         for (id, action) in [(4, Action::Fail), (5, Action::Submit)] {
             let item = tasks::load(&path).unwrap().get(id).unwrap().clone();
-            let run = Run::start(&path, item.clone(), item.spec).unwrap();
+            let mut run = Run::start(&path, item.clone(), item.spec).unwrap();
+            drop(run.finish_setup().unwrap());
             if id == 4 {
                 tasks::scheduled_stop(&path, &run.item, tasks::ScheduledStop::RuntimeLimit(30))
                     .unwrap();
@@ -492,10 +496,18 @@ mod tests {
             .unwrap();
 
         let item = tasks::load(&path).unwrap().get(6).unwrap().clone();
-        let run = Run::start(&path, item.clone(), item.spec).unwrap();
+        let mut run = Run::start(&path, item.clone(), item.spec).unwrap();
+        drop(run.finish_setup().unwrap());
         assert!(Queue::read(&path).unwrap().iter().all(|e| e.id != 6));
         drop(run);
+        // Manual tasks can also have an unknown outcome. The Scheduled
+        // bucket must never present those as scheduled work.
+        let manual = tasks::load(&path).unwrap().get(1).unwrap().clone();
+        let mut run = Run::start(&path, manual.clone(), manual.spec).unwrap();
+        drop(run.finish_setup().unwrap());
+        drop(run);
         let entries = Queue::read(&path).unwrap();
+        assert!(entries.iter().all(|e| e.id != 1));
         assert_eq!(entries[0].id, 6);
         assert_eq!(status(&entries[0]).0, "Check result");
         assert_eq!(

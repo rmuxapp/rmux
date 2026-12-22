@@ -103,13 +103,13 @@ impl Board {
                 - serde_json::to_vec(&s.history)?.len()
                 - serde_json::to_vec(&(s.next, s.missed, s.revision))?.len();
         }
-        // Reserve room for the failure reason and revision of running
-        // scheduled attempts, even when unrelated edits fill the board.
+        // Leave room to recover interrupted setup or record a final
+        // result even when unrelated edits fill the board.
         bytes += 64
             * self
                 .items
                 .iter()
-                .filter(|i| i.schedule.is_some() && i.phase == Phase::Running)
+                .filter(|i| i.phase == Phase::Running)
                 .count();
         Ok(bytes <= super::MAX_BYTES as usize)
     }
@@ -531,9 +531,7 @@ pub fn claim_next(
     spec.branch = branch.to_owned();
     spec.split = false;
     let (run, _) = super::mutate(path, &mut board, super::Change::Start(item, spec))?;
-    let run = run
-        .context("Could not claim scheduled task")?
-        .mark_preparing(&mut board)?;
+    let run = run.context("Could not claim scheduled task")?;
     ensure!(allowed(), "Approval revoked.");
     persist(path, &board)?;
     Ok((run, reviewed, siblings))

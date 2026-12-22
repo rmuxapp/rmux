@@ -1169,3 +1169,22 @@ could not approve from the file list. Offscreen GPUI renders used sample
 paths at 1180 × 800 dark and 740 × 750 light. These checks cover file
 sources reported by Git, with no claim about provider plugins, changes
 after verification or live provider behavior.
+
+### Phase 2 follow-up — recovery for all task launches
+
+Every task claim now saves Preparing. Manual and team launches hold the
+board lock across the final transition and provider startup, so cancellation
+saved first prevents the launch. The task board checks for abandoned setup
+and unknown outcomes for manual, team and scheduled work. Refresh only
+fails abandoned attempts known to be in setup. Check result keeps the
+decision with the user. The Scheduled inbox still excludes manual tasks.
+
+59 focused macOS tests passed. A virtual task board covered a cancelled
+claim, a lost plain-folder setup, a released launch with no result, review
+and requeue by keyboard. The team subprocess covered process lock release
+with both prepared and dispatched assignments. Tests also exercised
+scheduled crash recovery, a remote request, isolated review handoff and
+a manual launch with a local PTY and fixture client. Offscreen GPUI
+captures used sample data at 1180 × 800 dark and 740 × 790 light.
+These checks do not establish the state of an external provider after
+rmux exits or guarantee that a provider process exited with its terminal.

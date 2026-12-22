@@ -660,8 +660,8 @@ fn phase_label(board: &Board, x: &Item, blocked: bool) -> (&'static str, Rgba) {
 fn result_notice() -> Div {
     scheduled_notice(
         "Agent result unknown",
-        "rmux lost track of this run. Check the agent and worktree before sending it to review or marking it failed. It won’t retry automatically.",
-    )
+        "Check the agent and files before sending this task to review or marking it failed. rmux won’t retry automatically.",
+    ).debug_selector(|| "task-result-unknown".into())
 }
 fn task_preview(text: &str) -> String {
     use unicode_width::UnicodeWidthStr;
@@ -733,11 +733,9 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .when(s.team.selected.len() >= 2, |d| {
                 d.child(action("task-team", "Review team", "p"))
             })
-            .child(muted(if s.team.selected.is_empty() {
-                "Local tasks".to_owned()
-            } else {
-                format!("{} selected for team", s.team.selected.len())
-            })),
+            .when(!s.team.selected.is_empty(), |d| {
+                d.child(muted(format!("{} selected for team", s.team.selected.len())))
+            }),
     );
     if s.source.as_ref() != Some(&path) {
         return body;
@@ -817,6 +815,14 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         ))).when(item.schedule.is_some(), |d| d.child(muted("Scheduled"))))
         .child(title(spec.workspace.clone()))
         .when(s.board.needs_result_check(item), |d| d.child(result_notice()))
+        .when(item.setup_pending && item.phase == Failed && item.schedule.is_none(), |d| {
+            let detail = if spec.isolated {
+                "Check for a partial worktree before requeuing. Existing files will be kept."
+            } else {
+                "Check the folder and requeue when ready. You can review the task again before launch."
+            };
+            d.child(scheduled_notice("Agent did not start", detail))
+        })
         .when_some(item.stop_reason(), |d, reason| {
             d.child(scheduled_stop_notice(reason, item.phase != Failed))
         })
@@ -960,9 +966,8 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         } else {
             buttons = buttons.child(action("task-delete", "Delete", "delete"));
         }
-        if item.setup_pending && item.phase == Failed && item.schedule.is_none() {
-            detail = detail.child(muted("Setup stopped before the agent started. Check for a partial worktree before requeuing.").text_color(color::warning()));
-        } else if spec.isolated
+        if spec.isolated
+            && !item.setup_pending
             && item.attempts > 0
             && matches!(item.phase, Failed | Cancelled)
             && s.board.host_allows(item)
@@ -1073,6 +1078,7 @@ mod tests {
         let b = tasks::load(&path).unwrap();
         assert_eq!(b.items[0].phase, Phase::Running);
         assert_eq!(b.items[0].attempts, 1);
+        assert!(!b.items[0].setup_pending);
         assert_eq!(b.items[0].spec.task, task);
         h.update(cx, |r, _, cx| {
             let terminal =
@@ -1129,6 +1135,70 @@ mod dependency_tests {
         preferences::AppearanceBaseline,
         window_view::agent_ui_tests::{setup, workspace},
     };
+
+    #[gpui::test]
+    fn agent_tasks_recover_manual_launch(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let file = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            tasks::path(cx).unwrap()
+        });
+        let start = |name: &str, task: &str| {
+            let spec = Spec {
+                review_source: None,
+                workspace: name.into(),
+                task: task.into(),
+                directory: dir.path().into(),
+                provider: 0,
+                isolated: false,
+                base: "HEAD".into(),
+                branch: String::new(),
+                split: false,
+            };
+            let b = tasks::change(&file, Change::Add(spec.clone())).unwrap();
+            tasks::Run::start(&file, b.items.last().unwrap().clone(), spec).unwrap()
+        };
+        let mut active = start("Checkout", "Check that duplicate payment requests reuse the same order ID.");
+        let preparing = start("Receipts", "Review the refund email template.");
+        let mut cancelled = start("Inventory", "Check stock after an order is cancelled.");
+        cancelled.report(Action::Cancel).unwrap();
+        assert!(cancelled.finish_setup().is_err());
+        drop(cancelled);
+        assert!(active.report(Action::Submit).is_err());
+        let guard = active.finish_setup().unwrap();
+        assert!(crate::recovery::Lease::acquire(file.clone()).is_err());
+        drop(guard);
+        assert!(active.finish_setup().is_err());
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, k: &str| {
+            cx.simulate_keystrokes(h.into(), k);
+            cx.run_until_parked();
+        };
+        keys(cx, "ctrl-alt-a b");
+        let board = tasks::refresh(&file).unwrap();
+        assert!(!board.needs_result_check(&active.item));
+        assert_eq!(board.items[1], preparing.item);
+        drop((active, preparing));
+        keys(cx, "r");
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        assert!(visual.debug_bounds("task-result-unknown").is_some());
+        let board = tasks::load(&file).unwrap();
+        assert_eq!(board.items[0].phase, Phase::Running);
+        assert_eq!(board.items[1].phase, Phase::Failed);
+        assert!(board.items[1].setup_pending);
+        assert_eq!(board.items[2].phase, Phase::Cancelled);
+        keys(cx, "enter");
+        assert_eq!(tasks::load(&file).unwrap().items[0].phase, Phase::Review);
+        keys(cx, "down enter");
+        let board = tasks::load(&file).unwrap();
+        assert_eq!(board.items[1].phase, Phase::Queued);
+        assert_eq!(board.items[1].attempts, 1);
+        assert!(!board.items[1].setup_pending);
+    }
 
     #[gpui::test]
     fn agent_tasks_inspect_blocked_chain_and_requeue(cx: &mut gpui::TestAppContext) {

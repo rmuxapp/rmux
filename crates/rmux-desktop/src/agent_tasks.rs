@@ -181,7 +181,7 @@ pub struct Item {
     pub attempt_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
-    // Set atomically with a team or auto-start claim. Cleared durably before the first
+    // Set atomically with every task claim. Cleared durably before the first
     // possible provider spawn. Absence on older boards is deliberately unknown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub setup_pending: bool,
@@ -256,7 +256,6 @@ impl Board {
             .filter(|item| {
                 item.phase == Phase::Running
                     && !item.setup_pending
-                    && item.schedule.is_some()
                     && self.host_allows(item)
                     && run_lock(path, item.id).is_ok()
             })
@@ -297,8 +296,7 @@ impl Board {
             }
             if item.setup_pending {
                 ensure!(
-                    item.spec.isolated
-                        && item.attempt_id.is_some()
+                    item.attempt_id.is_some()
                         && item.attempts > 0
                         && matches!(
                             item.phase,
@@ -490,6 +488,7 @@ fn mutate(
                     }
                     let lease = run_lock(path, next.id)?;
                     next.phase = Running;
+                    next.setup_pending = true;
                     next.attempts = next
                         .attempts
                         .checked_add(1)
@@ -578,10 +577,7 @@ pub fn claim_team(path: &Path, members: Vec<(Item, Spec)>) -> Result<Vec<Run>> {
             "Every team member needs its own Git worktree."
         );
         let (run, _) = mutate(path, &mut board, Change::Start(item, spec))?;
-        runs.push(
-            run.context("Could not claim team member")?
-                .mark_preparing(&mut board)?,
-        );
+        runs.push(run.context("Could not claim team member")?);
     }
     persist(path, &board)?;
     Ok(runs)
@@ -688,30 +684,21 @@ impl Run {
         self.item = bound;
         Ok(())
     }
-    fn mark_preparing(mut self, board: &mut Board) -> Result<Self> {
-        let item = board
-            .items
-            .iter_mut()
-            .find(|i| **i == self.item)
-            .context("Missing task during setup")?;
-        item.setup_pending = true;
-        self.item = item.clone();
-        Ok(self)
+
+    pub fn finish_setup(&mut self) -> Result<Arc<Lease>> {
+        self.finish_setup_if(|_| true)
     }
 
-    pub fn finish_team_setup(&mut self) -> Result<()> {
-        self.finish_setup_if(|_| true).map(drop)
-    }
-
-    // Return the board lock so a scheduled launch can keep the reviewed
-    // siblings and schedule unchanged until the terminal is created.
+    // Keep the board locked through provider startup. Cancellation that
+    // wins this lock first must prevent the launch.
     pub fn finish_setup_if(&mut self, allowed: impl FnOnce(&Board) -> bool) -> Result<Arc<Lease>> {
         let lock = board_lock(&self.path).context("Task board busy. Retry the launch.")?;
         let mut board = load(&self.path)?;
         ensure!(allowed(&board), "Approval or task changed.");
         ensure!(
             self.item.setup_pending
-                && self.item.checkout.is_some()
+                && (self.item.checkout.is_some()
+                    || (!self.item.spec.isolated && self.item.spec.review_source.is_none()))
                 && self.item.phase == Phase::Running
                 && board.host_allows(&self.item),
             "This assignment is no longer eligible to launch."
@@ -856,7 +843,8 @@ mod tests {
         assert!(edit(2, Action::Toggle(2)).is_err());
         let board = load(&file)?;
         assert!(Run::start(&file, board.get(2).unwrap().clone(), launch.clone()).is_err());
-        let run = Run::start(&file, board.get(1).unwrap().clone(), launch.clone())?;
+        let mut run = Run::start(&file, board.get(1).unwrap().clone(), launch.clone())?;
+        drop(run.finish_setup()?);
         assert!(Run::start(&file, board.get(1).unwrap().clone(), launch).is_err());
         run.report(Action::Submit)?;
         let b = load(&file)?;
@@ -905,7 +893,8 @@ mod tests {
         let file = dir.path().join("tasks.json");
         let launch = spec(dir.path());
         let b = change(&file, Change::Add(launch.clone()))?;
-        let run = Run::start(&file, b.items[0].clone(), launch)?;
+        let mut run = Run::start(&file, b.items[0].clone(), launch)?;
+        drop(run.finish_setup()?);
         let hold = Lease::acquire(file.clone())?;
         let writer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(30));

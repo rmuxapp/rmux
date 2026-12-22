@@ -1867,7 +1867,8 @@ exec /bin/cat
         scheduler::ensure_queued(&path, schedule.next.unwrap(), || true).unwrap();
         let board = tasks::load(&path).unwrap();
         let task = board.get(2).unwrap();
-        let run = tasks::Run::start(&path, task.clone(), task.spec.clone()).unwrap();
+        let mut run = tasks::Run::start(&path, task.clone(), task.spec.clone()).unwrap();
+        drop(run.finish_setup().unwrap());
         let next = review
             .following(board.schedules[0].clone(), &run.item)
             .unwrap();
@@ -2530,7 +2531,8 @@ exec /bin/cat
         scheduler::ensure_queued(&path, schedule.next.unwrap(), || true).unwrap();
         let read = || tasks::load(&path).unwrap().items[1].clone();
         let item = read();
-        let run = Run::start(&path, item.clone(), item.spec).unwrap();
+        let mut run = Run::start(&path, item.clone(), item.spec).unwrap();
+        drop(run.finish_setup().unwrap());
         let old = run.item.clone();
         scheduled_stop(&path, &old, Stop::Exited).unwrap();
         drop(run);
@@ -2538,7 +2540,8 @@ exec /bin/cat
         tasks::change(&path, Change::Edit(read(), Action::Retry)).unwrap();
         let item = read();
         assert_eq!(item.scheduled_stop, Some(Stop::Exited));
-        let run = Run::start(&path, item.clone(), item.spec).unwrap();
+        let mut run = Run::start(&path, item.clone(), item.spec).unwrap();
+        drop(run.finish_setup().unwrap());
         scheduled_stop(&path, &old, Stop::RuntimeLimit(30)).unwrap();
         assert_eq!(read(), run.item);
         assert!(read().scheduled_stop.is_none());

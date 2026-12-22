@@ -819,19 +819,25 @@ remove the dependency or delete the dependent task.
 | Blocked | A direct or indirect prerequisite failed or was cancelled. Press **B** to investigate. Requeuing alone does not approve the work. |
 | Waiting | Work or approval is still pending on a prerequisite. Press **B** to inspect it. |
 | Ready | Press **Enter** to review the prompt and folder. **Launch task** saves any edits and starts the agent. |
-| Preparing | rmux has reserved a team assignment or scheduled step. Wait for worktree setup, or refresh with **R** after an interruption. |
-| Setup failed | The agent did not start. Inspect any retained worktree before using **Requeue**. |
+| Preparing | rmux has reserved the task. Wait for setup, or refresh with **R** after an interruption. |
+| Setup failed | The agent did not start. Check the folder or any retained worktree before using **Requeue**. |
 | Dispatched | Check the terminal. A completion report sends work to Review. If no report arrives, use **Send to review** or **Mark failed** manually. |
-| Check result | rmux can no longer confirm who is running this scheduled step. Check the agent and worktree before using **Send to review** or **Mark failed**. |
+| Check result | rmux has no confirmed result and no longer tracks an active terminal for this attempt. Check the agent and files before using **Send to review** or **Mark failed**. |
 | Review | Check the work and confirm **Approve** to mark it Done. Use **M** to mark it failed if it needs another attempt. |
 | Failed or Cancelled | Close the old terminal before using **Requeue**. For isolated retries, check the new branch suggestion in **Review launch**. The previous worktree stays on disk. |
 | Done | Dependent tasks can proceed once their other prerequisites are satisfied. |
 
-**R** refreshes changes from other windows or provider reports. **X** cancels
-tracking after confirmation. Running processes and worktrees remain under
-your control. After a restart, check any task still marked Dispatched before
-changing its status. **Delete** removes a finished, failed or cancelled task
-after confirmation once its terminal has closed and no tasks depend on it.
+Open Tasks or press **R** after an interruption. For manual tasks, team
+members and scheduled steps, rmux marks abandoned setup as failed only
+when it can confirm the provider could not have started. If the agent
+might have started, **Check result** leaves the decision to you. Refreshing
+never launches a replacement or approves work.
+
+**X** cancels tracking after confirmation. Cancellation recorded before
+provider startup prevents the launch. An agent that already started keeps
+running until you stop it. **Delete** removes a finished, failed or
+cancelled task after confirmation once its terminal has closed and no
+tasks depend on it.
 
 ### Save and reuse a workflow
 

@@ -37,6 +37,7 @@ struct LaunchSettings {
     palette: Option<[Color; 256]>,
 }
 impl LaunchSettings {
+    #[cfg(unix)]
     fn prepare(
         self,
         path: &Path,
@@ -1438,13 +1439,20 @@ impl Root {
                     }
                     if let Some(run) = &run {
                         git::verify_handoff(&run.item.spec)?;
-                        let board = agent_tasks::load(&run.path)?;
-                        ensure!(board.get(run.item.id) == Some(&run.item) && board.host_allows(&run.item),
-                            "Task changed or was cancelled before launch.");
+                        if let Some(checkout) = &run.item.checkout {
+                            ensure!(&git::task_checkout(&path)? == checkout, "Task checkout changed before launch.");
+                        }
                     }
-                    attachment.as_ref().map(|(note, permission)| {
+                    let note = attachment.as_ref().map(|(note, permission)| {
                         note.authorize(&dir, provider, permission)
-                    }).transpose()
+                    }).transpose()?;
+                    let board = run.as_mut().map(agent_tasks::Run::finish_setup).transpose()?;
+                    // Waiting for the board lock and persisting setup may take
+                    // time. A privacy change during that wait revokes sharing.
+                    if let Some((attachment, permission)) = &attachment {
+                        attachment.check_permission(permission)?;
+                    }
+                    Ok((note, board))
                 })?;
                 if let Some(capture) = &capture {
                     capture.protect_shutdown(&first.session, &executor);

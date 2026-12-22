@@ -137,15 +137,17 @@ impl Assignment {
                 None
             };
             let path = tree.path.clone();
-            #[cfg(unix)]
-            tree.verify_checkout()?;
-            git::verify_handoff(&spec)?;
-            ensure!(
-                Some(git::task_checkout(&path)?) == run.item.checkout,
-                "Worktree changed during checkout."
-            );
-            run.finish_team_setup()?;
-            let (first, second) = settings.prepare(&path, &command, &env, spec.split, false)?;
+            let (first, second) =
+                settings.prepare_checked(&path, &command, &env, spec.split, false, || {
+                    #[cfg(unix)]
+                    tree.verify_checkout()?;
+                    git::verify_handoff(&spec)?;
+                    ensure!(
+                        Some(git::task_checkout(&path)?) == run.item.checkout,
+                        "Worktree changed during checkout."
+                    );
+                    run.finish_setup()
+                })?;
             Ok((path, first, second, capture, usage))
         })();
         match start {
@@ -630,13 +632,13 @@ mod tests {
             })?
             .into_iter();
             let mut dispatched = assignments.next().unwrap().checkout()?;
-            dispatched.run.finish_team_setup()?;
+            drop(dispatched.run.finish_setup()?);
             let preparing = assignments.next().unwrap().checkout()?;
             assert!(preparing.run.report(Action::Submit).is_err());
             let pending = assignments.next().unwrap();
             let mut cancelled = assignments.next().unwrap().checkout()?;
             cancelled.run.report(Action::Cancel)?;
-            assert!(cancelled.run.finish_team_setup().is_err());
+            assert!(cancelled.run.finish_setup().is_err());
             fs::write(root.join("ready"), b"")?;
             let mut line = String::new();
             std::io::stdin().read_line(&mut line)?;
@@ -675,6 +677,8 @@ mod tests {
         assert_eq!(live.items[3].phase, Phase::Cancelled);
         let after = tasks::refresh(&path)?;
         assert_eq!(after.items[0], live.items[0]);
+        assert!(!live.needs_result_check(&live.items[0]));
+        assert!(after.needs_result_check(&after.items[0]));
         assert_eq!(after.items[3], live.items[3]);
         for i in [1, 2] {
             assert_eq!(after.items[i].phase, Phase::Failed);
