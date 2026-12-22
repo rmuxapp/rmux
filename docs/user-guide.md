@@ -1138,8 +1138,11 @@ step to start immediately. To finish review without automatic continuation,
 choose **Back** in the confirmation, then open **Schedules** with **L**
 and revoke auto-start on the relevant schedule before approving the task.
 
-The remaining approval expires at the next scheduled time or 24 hours
-after the start, whichever comes first. Press **A** on an approved schedule
+The first step must start during the scheduled minute. **Later steps
+before** shows when permission to start further steps expires. That
+cutoff is the next scheduled time or 24 hours after the start, whichever
+comes first. Both dates include the local equivalent when the computer's
+UTC offset differs from the schedule's. Press **A** on an approved schedule
 to revoke it. A failed, cancelled, retried or edited step ends automatic
 progression. Reversing a dependency edit still requires a new review.
 Open **H** to find the remaining work and continue manually.
@@ -1161,8 +1164,12 @@ a stop on its next check after wake. It checks every five seconds while the
 terminal is running. If the system cannot provide a sleep-aware clock at
 launch, the regular timer still runs but may miss time asleep.
 
-A missed start ends automatic approval for the remaining dates. Use **C**
-in Schedules to queue one missed run for manual review. CLI permissions,
+A missed start ends automatic approval for the remaining dates. For a
+missed occurrence, use **C** in Schedules to queue one copy for manual
+review. If rmux already created a task and its terminal, the launcher
+checks the approved time again before starting the provider. If the
+window has closed, the terminal explains why the agent didn't start.
+Check the existing task and worktree before retrying. CLI permissions,
 hooks and charges apply. rmux cannot enforce a spending limit. Only approve
 trusted repositories and provider installations.
 

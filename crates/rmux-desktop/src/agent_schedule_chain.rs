@@ -58,6 +58,23 @@ impl Review {
     pub(super) fn chain_editor(&self, t: &Tools, limits: Div, cx: &Cx) -> Div {
         let deadline = self.deadline.unwrap();
         let count = self.remaining();
+        let zone = &self.schedule.zone;
+        let labels = time::PreviewLabels::new(&self.schedule.expression, zone);
+        let timing = |label: &'static str, date: Div| {
+            row().child(muted(label).w(px(124.)).flex_none()).child(date)
+        };
+        // The 24-hour cutoff can be the second instant in a DST fold. Only
+        // the start is a cron occurrence, so omit the first-occurrence hint.
+        let mut cutoff = div()
+            .debug_selector(|| "workflow-cutoff".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(div().text_sm().child(time::display(zone, deadline)));
+        if let Some(local) = labels.as_ref().and_then(|l| l.local_date(deadline)) {
+            cutoff = cutoff.child(muted(local).text_xs());
+        }
         let policy = "Approve each result and close its terminal to continue. Each step starts from its own commit. Changes stay in the original worktree.";
         let costs =
             "Limit per terminal. Provider permissions, hooks and charges apply. No spending cap.";
@@ -78,14 +95,11 @@ impl Review {
                         .child(action("i", "Checked files", cx).ml_auto()),
                 )
                 .child(title(self.schedule.flow.name.clone()).text_base())
-                .child(muted(format!(
-                    "Start  ·  {}",
-                    time::display(&self.schedule.zone, self.schedule.next.unwrap())
-                )))
-                .child(muted(format!(
-                    "Launch by  ·  {}",
-                    time::display(&self.schedule.zone, deadline)
-                )))
+                .child(timing(
+                    "Start minute",
+                    run_date(zone, self.schedule.next.unwrap(), &labels, true),
+                ))
+                .child(timing("Later steps before", cutoff))
                 .child(muted(policy))
                 .child(limits)
                 .child(muted(costs)),

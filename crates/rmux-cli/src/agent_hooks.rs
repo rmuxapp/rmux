@@ -507,8 +507,24 @@ pub fn launch(provider: Provider, args: &[OsString]) -> Result<i32, String> {
 }
 
 #[cfg(unix)]
+fn scheduled_window(start: &OsString, end: &OsString) -> Result<std::ops::Range<u64>, String> {
+    let seconds = |value: &OsString| {
+        value
+            .to_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| "Invalid scheduled launch window.".to_owned())
+    };
+    let window = seconds(start)?..seconds(end)?;
+    // A workflow can advance at most 24 hours from its first due minute.
+    if window.is_empty() || window.end - window.start > 86_400 {
+        return Err("Invalid scheduled launch window.".into());
+    }
+    Ok(window)
+}
+
+#[cfg(unix)]
 pub fn scheduled(args: &[OsString]) -> Result<i32, String> {
-    let [name, path, expected, rest @ ..] = args else {
+    let [name, path, expected, start, end, rest @ ..] = args else {
         return Err("Missing scheduled provider details.".into());
     };
     let provider = match name.to_str() {
@@ -542,19 +558,20 @@ pub fn scheduled(args: &[OsString]) -> Result<i32, String> {
     let mut args = rest[..rest.len() - 1].to_vec();
     args.push("--".into());
     args.push(prompt.clone());
-    launch_at(provider, &args, path, Some(expected))
+    let window = scheduled_window(start, end)?;
+    launch_at(provider, &args, path, Some((expected, window)))
 }
 
 fn launch_at(
     provider: Provider,
     args: &[OsString],
     program: &Path,
-    expected: Option<&OsString>,
+    expected: Option<(&OsString, std::ops::Range<u64>)>,
 ) -> Result<i32, String> {
     let (id, _, channel) = provider.names();
     let verify = || -> Result<(), String> {
         #[cfg(unix)]
-        if let Some(expected) = expected {
+        if let Some((expected, window)) = &expected {
             use std::os::unix::fs::PermissionsExt;
             if !program.metadata().is_ok_and(|file| {
                 file.is_file()
@@ -567,6 +584,14 @@ fn launch_at(
                     "Scheduled provider changed or disappeared. Review the launch again.".into(),
                 );
             }
+            // Startup may have stalled or slept since the desktop committed
+            // the task. Recheck wall time here, after hook and file setup.
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_err(|_| "Could not verify scheduled launch time.")?;
+            if !window.contains(&now.as_secs()) {
+                return Err("Outside the approved launch window. No agent started. Review the task before retrying.".into());
+            }
         }
         #[cfg(not(unix))]
         let _ = expected;
@@ -577,8 +602,8 @@ fn launch_at(
     let mut command = std::process::Command::new(program);
     command.env_remove(channel);
     if !provider.enabled(args) {
-        verify()?;
         command.args(args);
+        verify()?;
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -618,12 +643,9 @@ fn launch_at(
     }
     #[cfg(any(unix, windows))]
     let _interrupts = InterruptGuard::new()?;
+    command.args(args).env(channel, directory.path());
     verify()?;
-    let mut child = command
-        .args(args)
-        .env(channel, directory.path())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
     let mut reports = Reports {
         provider,
         ..Default::default()

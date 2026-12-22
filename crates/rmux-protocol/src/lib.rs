@@ -113,7 +113,7 @@ pub fn valid_usage(packet: &UsagePacket) -> bool {
 
 /// Private desktop-to-rmuxctl argv protocol. An older launcher must reject
 /// this verb instead of passing an unrecognized option to the provider.
-pub const SCHEDULED_LAUNCH: &str = "__scheduled-v1";
+pub const SCHEDULED_LAUNCH: &str = "__scheduled-v2";
 
 /// A short-lived comparison of file metadata across the PTY handoff.
 /// This is neither a credential nor a substitute for reviewing file contents.

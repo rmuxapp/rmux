@@ -247,6 +247,15 @@ impl Review {
         );
         Ok(())
     }
+    fn launch_window(&self) -> Result<std::ops::Range<i64>> {
+        let at = self.schedule.next.context("No upcoming run.")?;
+        let end = if self.prior.is_empty() {
+            at + 60
+        } else {
+            self.deadline.context("Missing workflow deadline")?
+        };
+        Ok(at..end)
+    }
     fn command(&self, model: &str) -> Result<Vec<OsString>> {
         scheduled_command(
             &self.runtime.client,
@@ -254,6 +263,7 @@ impl Review {
             &self.spec().task,
             &self.runtime.program,
             &self.runtime.identity,
+            self.launch_window()?,
             model,
         )
     }
@@ -265,6 +275,7 @@ fn scheduled_command(
     task: &str,
     program: &Path,
     identity: &str,
+    window: std::ops::Range<i64>,
     model: &str,
 ) -> Result<Vec<OsString>> {
     Review::check_model(model)?;
@@ -275,6 +286,8 @@ fn scheduled_command(
         name,
         program.as_os_str().to_owned(),
         identity.into(),
+        window.start.to_string().into(),
+        window.end.to_string().into(),
     ];
     if !model.is_empty() {
         args.extend([OsString::from("--model"), model.into()]);
@@ -517,6 +530,9 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
                 .child(run_date(&r.schedule.zone, at, &labels, true)),
         );
     }
+    dates = dates.child(muted(
+        "Auto-start expires at the end of each scheduled minute.",
+    ));
     if r.repeat {
         dates = dates.child(muted(
             "Approve each result and close its terminal before the next run. A missed or blocked launch ends approval."
@@ -1090,13 +1106,8 @@ impl Review {
         executor: gpui::BackgroundExecutor,
         now: impl Fn() -> i64,
     ) -> Result<(PreparedLaunch, Option<Self>)> {
-        let at = self.schedule.next.unwrap();
-        let end = if self.prior.is_empty() {
-            at + 60
-        } else {
-            self.deadline.context("Missing workflow deadline")?
-        };
-        let allowed = || valid.load(Ordering::Acquire) && (at..end).contains(&now());
+        let window = self.launch_window()?;
+        let allowed = || valid.load(Ordering::Acquire) && window.contains(&now());
         ensure!(allowed(), "Approval expired.");
         if self.prior.is_empty() {
             scheduler::ensure_queued(path, now(), allowed)?;
@@ -1249,9 +1260,11 @@ mod tests {
         fs::write(
             &file,
             r#"#!/bin/sh
-[ "$1" = "__scheduled-v1" ] && [ "$3" = "/bin/cat" ] && [ -n "$4" ] || exit 2
+[ "$1" = "__scheduled-v2" ] && [ "$3" = "/bin/cat" ] && [ -n "$4" ] || exit 2
 provider=$2
-shift 4
+[ "$6" -gt "$5" ] || exit 3
+printf '%s\n' "$5" "$6" > window
+shift 6
 printf '%s\n' "$provider" "$@" > received
 exec /bin/cat
 "#,
@@ -1375,6 +1388,14 @@ exec /bin/cat
         .unwrap();
         cx.run_until_parked();
         cx.simulate_window_resize(h.into(), gpui::size(px(720.), px(640.)));
+        cx.run_until_parked();
+        {
+            let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+            let first = visual.debug_bounds("schedule-run-date").unwrap();
+            let cutoff = visual.debug_bounds("workflow-cutoff").unwrap();
+            assert_eq!(first.left(), cutoff.left());
+            assert!(first.bottom() <= cutoff.top() && cutoff.size.width > px(200.));
+        }
         keys(cx, "tab");
         keys(cx, "tab");
         h.update(cx, |r, w, cx| {
@@ -1434,6 +1455,7 @@ exec /bin/cat
         let at = schedule.next.unwrap();
         let clock = Arc::new(AtomicI64::new(at));
         let now = clock.clone();
+        let deadline = scheduler::workflow_deadline(&schedule).unwrap();
         let review = Review::build(schedule, fake)
             .unwrap()
             .plan_chain(fake)
@@ -1538,8 +1560,12 @@ exec /bin/cat
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
-            fs::read_to_string(received).unwrap(),
+            fs::read_to_string(&received).unwrap(),
             "codex\n--model\nsecond\nInspect $(false)\n"
+        );
+        assert_eq!(
+            fs::read_to_string(received.with_file_name("window")).unwrap(),
+            format!("{at}\n{deadline}\n")
         );
         second.request().unwrap();
     }
@@ -2318,6 +2344,10 @@ exec /bin/cat
             fs::read_to_string(review.tree.path.join("received")).unwrap(),
             "codex\n--model\ntest-1\nInspect $(false)\n"
         );
+        assert_eq!(
+            fs::read_to_string(review.tree.path.join("window")).unwrap(),
+            format!("{at}\n{}\n", at + 60)
+        );
         let h = cx.add_window(workspace);
         h.update(cx, |r, w, cx| {
             let previous = r.workspace_state.entries[r.workspace_state.active]
@@ -2705,11 +2735,12 @@ printf '%s\n' "$0" "$@" > received
                 "Review $(false)",
                 &alias,
                 &rmux_protocol::scheduled_identity(&alias.metadata()?),
+                time::now()..time::now() + 60,
                 "test-1",
             )?;
-            let run = || -> Result<String> {
+            let run = |args: &[OsString]| -> Result<String> {
                 let s = Session::command_in_with_environment(
-                    &args,
+                    args,
                     120,
                     24,
                     Some(root),
@@ -2728,16 +2759,30 @@ printf '%s\n' "$0" "$@" > received
                 }
                 anyhow::bail!("Provider fixture timed out")
             };
-            let log = run()?;
+            // A delayed PTY can reach rmuxctl after the desktop's last check.
+            let mut delayed = args.clone();
+            let end = time::now();
+            delayed[5] = (end - 60).to_string().into();
+            delayed[6] = end.to_string().into();
+            let error = run(&delayed)?;
+            ensure!(
+                error.contains("Outside the approved launch window"),
+                "{error}"
+            );
+            ensure!(!root.join("received").exists());
+            let log = run(&args)?;
             assert_eq!(
                 fs::read_to_string(root.join("received")).unwrap_or_default(),
-                format!("{}\n--model\ntest-1\n--\nReview $(false)\n", alias.display()),
+                format!(
+                    "{}\n--model\ntest-1\n--\nReview $(false)\n",
+                    alias.display()
+                ),
                 "{log}"
             );
             fs::remove_file(root.join("received"))?;
             fs::remove_file(&alias)?;
             symlink(&other, &alias)?;
-            let msg = run()?;
+            let msg = run(&args)?;
             assert!(msg.contains("Scheduled provider changed"), "{msg}");
             assert!(!root.join("fallback").exists());
         }

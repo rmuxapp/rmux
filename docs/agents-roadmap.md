@@ -1552,3 +1552,25 @@ macOS development build. A local PTY replay covered a completed native
 report, late hook, follow-up turn and a replacement program. Offscreen
 GPUI captures showed the guidance at 1190 × 820 dark and 720 × 650 light
 and the follow-up at 1190 × 820 light. These checks use synthetic reports.
+
+### Phase 5 · Recheck launch times at provider startup
+
+The desktop passes the reviewed start and exclusive cutoff to rmuxctl
+using the private v2 scheduled launch command. The launcher checks its
+wall clock after file verification and hook preparation. This covers a
+pause between desktop setup and CLI startup. The first step has the
+scheduled minute. Follow-up steps keep the original workflow cutoff.
+The approval screen shows both dates and their local equivalents when
+offsets differ. Expiry prevents starting a provider. It does not stop a
+running terminal, which has its own runtime limit.
+
+The macOS development build, three scheduled CLI tests and 48 desktop
+schedule tests passed. A real rmuxctl PTY with temporary Codex and Claude
+scripts rejected expired times without invoking the scripts. It launched
+during a valid window and rejected a replaced executable. The non-PTY
+tests also rejected future, reversed, empty and excessively long windows.
+After updating the date layout, four focused tests passed, including
+keyboard navigation and date alignment at 720 × 640. Offscreen workflow
+renders used synthetic tasks at 1160 × 880 dark and 770 × 870 light.
+Sleep was simulated with timestamps. Physical suspend during startup and
+live provider charges were not tested.
