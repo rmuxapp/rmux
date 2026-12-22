@@ -2,6 +2,7 @@
 mod agents;
 mod commands;
 mod channel;
+mod usage;
 mod agent_hooks;
 mod codex_hooks;
 use agent_hooks::Provider;
@@ -148,6 +149,8 @@ fn local_help(args: &[OsString]) -> Result<Option<String>, String> {
 
 fn run() -> Result<i32, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len()==1 && args[0]=="codex-usage" { return usage::run(false); }
+    if args.len()==1 && args[0]=="claude-usage" { return usage::run(true); }
     if args.first().is_some_and(|arg| arg == "codex-hook") { return agent_hooks::hook(Provider::Codex); }
     if args.first().is_some_and(|arg| arg == "codex") { return agent_hooks::launch(Provider::Codex, &args[1..]); }
     if args.first().is_some_and(|arg| arg == "codex-hooks")

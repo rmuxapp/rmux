@@ -13,12 +13,15 @@ enum Mode {
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<i32, String> {
-    let expected = super::agent_hooks::codex_hooks()?;
+    let usage = args.first().is_some_and(|a| a == "--usage");
+    let args = if usage { &args[1..] } else { args };
+    let expected = super::agent_hooks::codex_hooks(usage)?;
     if args.is_empty() {
         println!("{expected:#}");
         return Ok(0);
     }
-    let usage = "usage: rmuxctl codex-hooks [--check FILE | --merge FILE | --remove FILE]";
+    let usage =
+        "usage: rmuxctl codex-hooks [--usage] [--check FILE | --merge FILE | --remove FILE]";
     let [flag, path] = args else {
         return Err(usage.into());
     };
@@ -148,9 +151,10 @@ fn preview(mut input: Value, expected: &Value, mode: Mode) -> Result<(i32, Value
                 .as_array()
                 .ok_or_else(|| format!("expected a hooks array for {event}"))?;
             customized |= commands.iter().any(|hook| {
-                hook["command"]
-                    .as_str()
-                    .is_some_and(|text| text.split_whitespace().any(|part| part == "codex-hook"))
+                hook["command"].as_str().is_some_and(|text| {
+                    text.split_whitespace()
+                        .any(|part| matches!(part, "codex-hook" | "codex-usage"))
+                })
             });
         }
         if customized || count > 1 {

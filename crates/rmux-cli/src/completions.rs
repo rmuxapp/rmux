@@ -42,7 +42,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("channel", &[]),
     ("claude", &[]),
     ("codex", &[]),
-    ("codex-hooks", &["--check", "--merge", "--remove"]),
+    ("codex-hooks", &["--usage", "--check", "--merge", "--remove"]),
 ];
 
 pub fn script(shell: &str) -> Result<&'static str, String> {

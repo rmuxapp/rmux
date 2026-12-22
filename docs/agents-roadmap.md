@@ -127,3 +127,13 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   `mise exec -- cargo build --locked -p rmux-cli`, then run
   `mise exec -- env RMUX_TEST_CHANNEL_CLIENT="$PWD/target/debug/rmuxctl" cargo test --locked -p rmux-desktop --features ui-tests,gpui/runtime_shaders -- --include-ignored agent_channel_`.
   Live provider environment filtering and native layout remain unverified.
+
+- Opt-in launch usage supports Codex request counts and Claude Code
+  context and estimated session cost on Unix. The combined headless
+  run passed 106 tests. Five focused checks passed after extending the
+  virtual launcher fixture to verify default-off behavior, an expanded
+  dashboard card and privacy revocation. The receiver test used the
+  debug rmuxctl with synthetic input via RMUX_TEST_USAGE_CLIENT. It also
+  covered malformed packets, provider mismatch and cleanup. Live hook
+  delivery, Claude status line compatibility, keyboard access to launch
+  toggles and native layout still need verification.

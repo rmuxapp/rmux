@@ -55,6 +55,8 @@ struct Card {
     task: String,
     message: String,
     elapsed: u64,
+    usage: Option<crate::agent_usage::Reading>,
+    last_report: Option<u64>,
     review: bool,
     snoozed: bool,
 }
@@ -249,6 +251,12 @@ impl WorkspaceWindow {
                     badge,
                     state: record.state,
                     progress: record.progress,
+                    usage: if summary.count == 1 && crate::agent_usage::allowed(cx) {
+                        view.agent_usage.as_ref().and_then(|m| m.reading(&record.id))
+                    } else {
+                        None
+                    },
+                    last_report: view.agent_last_report.map(|at| at.elapsed().as_secs() / 60),
                     output: None,
                     lines: vec![],
                     terminal: terminal.downgrade(),
@@ -586,12 +594,14 @@ impl WorkspaceWindow {
             .filter(|c| !expanded || Some(c.id) == board.selected)
             .collect();
         let height = f32::from(window.viewport_size().height);
+        let show_usage = crate::agent_usage::allowed(cx);
+        let extra = if show_usage && cards.iter().any(|c| c.usage.is_some()) { 26. } else { 0. };
         let card_height = if expanded {
-            (height - 146.).max(280.)
+            (height - 146.).max(310. + extra)
         } else if !previews {
-            146.
+            146. + extra
         } else {
-            ((height - 162.) / 2.).clamp(220., 310.)
+            ((height - 162.) / 2.).clamp(220. + extra, 310. + extra)
         };
         let mut filters = div()
             .flex()
@@ -700,7 +710,13 @@ impl WorkspaceWindow {
                 } else {
                     c.badge.to_string()
                 };
-                let line_count = (((card_height - 165.) / 18.).floor() as usize).clamp(2, 14);
+                let usage = c.usage.filter(|_| show_usage);
+                let mut reserved = if usage.is_some() { 26. } else { 0. };
+                if expanded {
+                    reserved *= 2.;
+                    if c.last_report.is_some() { reserved += 26.; }
+                }
+                let line_count = (((card_height - 165. - reserved) / 18.).floor() as usize).clamp(2, 14);
                 let task = if previews && !c.task.is_empty() {
                     &c.task
                 } else {
@@ -784,6 +800,22 @@ impl WorkspaceWindow {
                                     .child(tools::duration(c.elapsed)),
                             ),
                     );
+                let metric = |text: String, warning: bool| {
+                    div().flex_shrink_0().truncate().text_xs().line_height(px(18.))
+                        .text_color(if warning { color::warning() } else { color::muted() })
+                        .child(text)
+                };
+                if let Some(reading) = usage {
+                    let (compact, detail) = reading.lines();
+                    pane = pane.child(metric(compact, reading.warning()));
+                    if expanded {
+                        pane = pane.child(metric(detail, false));
+                    }
+                }
+                if expanded && let Some(minutes) = c.last_report {
+                    let age = if minutes == 0 { "<1m".into() } else { format!("{minutes}m") };
+                    pane = pane.child(metric(format!("Last status report · {age} ago"), false));
+                }
                 if previews {
                     if !c.message.is_empty() && &c.message != task && !c.lines.contains(&c.message)
                     {

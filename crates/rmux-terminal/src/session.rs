@@ -611,6 +611,7 @@ impl Session {
         let mut command = CommandBuilder::new(&shell);
         // A nested rmux must not grant its parent's team access to unrelated
         // terminals. Only explicitly supplied launch settings can add it back.
+        command.env_remove("RMUX_AGENT_USAGE_CHANNEL");
         command.env_remove("RMUX_TEAM_SOCKET");
         command.env_remove("RMUX_TEAM_GRANT");
         if let Some(directory) = directory {
@@ -710,6 +711,7 @@ impl Session {
         let mut command = CommandBuilder::new(program);
         // A nested rmux must not grant its parent's team access to unrelated
         // terminals. Only explicitly supplied launch settings can add it back.
+        command.env_remove("RMUX_AGENT_USAGE_CHANNEL");
         command.env_remove("RMUX_TEAM_SOCKET");
         command.env_remove("RMUX_TEAM_GRANT");
         command.args(&argv[1..]);

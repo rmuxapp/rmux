@@ -249,14 +249,36 @@ fn settings(provider: Provider, executable: &Path) -> Result<Value, String> {
     Ok(json!({"hooks":hooks}))
 }
 
-pub fn codex_hooks() -> Result<Value, String> {
+fn usage_settings(
+    settings: &mut Value,
+    provider: Provider,
+    executable: &Path,
+) -> Result<(), String> {
+    let path = executable.to_str().ok_or("rmuxctl path must be UTF-8")?;
+    let command = format!(
+        "'{}' {}-usage",
+        path.replace('\'', "'\\''"),
+        provider.names().0
+    );
+    match provider {
+        Provider::Claude => settings["statusLine"] = json!({"type":"command","command":command}),
+        Provider::Codex => {
+            settings["hooks"]["PostModelRequest"] =
+                json!([{"hooks":[{"type":"command","command":command,"timeout":2}]}])
+        }
+    }
+    Ok(())
+}
+pub fn codex_hooks(usage: bool) -> Result<Value, String> {
     if !cfg!(unix) {
         return Err("Codex hook generation currently supports Unix shells".into());
     }
-    settings(
-        Provider::Codex,
-        &std::env::current_exe().map_err(|e| e.to_string())?,
-    )
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut config = settings(Provider::Codex, &executable)?;
+    if usage {
+        usage_settings(&mut config, Provider::Codex, &executable)?;
+    }
+    Ok(config)
 }
 
 pub fn hook(provider: Provider) -> Result<i32, String> {
@@ -286,6 +308,16 @@ fn publish(directory: &Path, input: impl Read, _provider: Provider) -> std::io::
     };
     if reader.limit() == 0 {
         return Ok(());
+    }
+    if event.hook_event_name == "SessionStart"
+        && std::env::var_os(rmux_protocol::USAGE_CHANNEL).is_some()
+    {
+        let source = if _provider == Provider::Codex {
+            rmux_protocol::USAGE_CODEX
+        } else {
+            rmux_protocol::USAGE_CLAUDE
+        };
+        super::usage::publish((source, None, None, None, None, None));
     }
     let Some(label) = label(&event) else {
         return Ok(());
@@ -498,10 +530,17 @@ pub fn launch(provider: Provider, args: &[OsString]) -> Result<i32, String> {
         .tempdir()
         .map_err(|e| e.to_string())?;
     if provider == Provider::Claude {
-        let hooks = settings(
+        let mut hooks = settings(
             provider,
             &std::env::current_exe().map_err(|e| e.to_string())?,
         )?;
+        if cfg!(unix) && std::env::var_os(rmux_protocol::USAGE_CHANNEL).is_some() {
+            usage_settings(
+                &mut hooks,
+                provider,
+                &std::env::current_exe().map_err(|e| e.to_string())?,
+            )?;
+        }
         command.arg("--settings").arg(hooks.to_string());
     }
     #[cfg(any(unix, windows))]
@@ -572,6 +611,26 @@ mod tests {
                 .and_then(|name| sequence(Provider::Claude, name))
                 .unwrap()
                 .contains("Waiting for input")
+        );
+    }
+    #[test]
+    fn agent_usage_settings_are_opt_in_and_preserve_hooks() {
+        let path = Path::new("/a b/it's/rmuxctl");
+        let mut claude = settings(Provider::Claude, path).unwrap();
+        let original = claude["hooks"].clone();
+        assert!(claude.get("statusLine").is_none());
+        usage_settings(&mut claude, Provider::Claude, path).unwrap();
+        assert_eq!(claude["hooks"], original);
+        assert_eq!(
+            claude["statusLine"]["command"],
+            r"'/a b/it'\''s/rmuxctl' claude-usage"
+        );
+        let mut codex = settings(Provider::Codex, path).unwrap();
+        assert!(codex["hooks"].get("PostModelRequest").is_none());
+        usage_settings(&mut codex, Provider::Codex, path).unwrap();
+        assert_eq!(
+            codex["hooks"]["PostModelRequest"][0]["hooks"][0]["command"],
+            r"'/a b/it'\''s/rmuxctl' codex-usage"
         );
     }
     #[test]

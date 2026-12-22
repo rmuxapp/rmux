@@ -9,6 +9,7 @@ pub(super) struct Team {
     pub selected: BTreeSet<u64>,
     pub review: Vec<Member>,
     pub messaging: bool,
+    pub usage: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +111,7 @@ impl Assignment {
         settings: LaunchSettings,
         remember: bool,
         membership: Option<channel::Membership>,
+        usage: Option<gpui::BackgroundExecutor>,
     ) -> Result<PreparedLaunch> {
         let Self { tree, command, run } = self;
         let spec = &run.item.spec;
@@ -119,6 +121,9 @@ impl Assignment {
             if let Some(member) = &membership {
                 member.grant(&mut env)?;
             }
+            let usage = usage
+                .map(|executor| crate::agent_usage::Monitor::bind(provider, &mut env, &executor))
+                .transpose()?;
             let capture = if remember {
                 Some(crate::agent_resume::Capture::bind(provider, &mut env)?)
             } else {
@@ -130,10 +135,11 @@ impl Assignment {
                 "Task changed during checkout."
             );
             let (first, second) = settings.prepare(&path, &command, &env, spec.split, false)?;
-            Ok((path, first, second, capture))
+            Ok((path, first, second, capture, usage))
         })();
         match start {
-            Ok((path, first, second, capture)) => Ok(PreparedLaunch {
+            Ok((path, first, second, capture, usage)) => Ok(PreparedLaunch {
+                usage,
                 membership,
                 path,
                 first,
@@ -178,6 +184,7 @@ impl Root {
         }
         t.busy = true;
         t.tasks.team.messaging = false;
+        t.tasks.team.usage = false;
         t.message = "Checking repositories…".into();
         let focus = self.dashboard.as_ref().unwrap().focus.clone();
         let job = cx
@@ -212,6 +219,7 @@ impl Root {
     ) {
         let Some(path) = tasks::path(cx) else { return };
         let members = self.tool().tasks.team.review.clone();
+        let usage = self.tool().tasks.team.usage;
         let messaging = self.tool().tasks.team.messaging;
         if members.len() < 2 {
             return;
@@ -225,8 +233,13 @@ impl Root {
         } else {
             "Team messaging is off."
         };
+        let usage_note = if usage {
+            "Usage reporting is on for this launch."
+        } else {
+            "Usage reporting is off."
+        };
         let detail = format!(
-            "Each agent receives its reviewed prompt as a command argument. Git creates a branch and worktree per task. Worktrees share repository settings and permissions. Successful launches stay open if another fails.\n\n{sharing}"
+            "Each agent receives its reviewed prompt as a command argument. Git creates a branch and worktree per task. Worktrees share repository settings and permissions. Successful launches stay open if another fails.\n\n{sharing}\n{usage_note}"
         );
         let answer = w.prompt(
             PromptLevel::Warning,
@@ -248,6 +261,7 @@ impl Root {
                         b.focus == focus
                             && b.tools.page == Page::Tasks
                             && !b.tools.busy
+                            && b.tools.tasks.team.usage == usage
                             && b.tools.tasks.team.messaging == messaging
                             && b.tools.tasks.team.review == members
                     }) && tasks::path(cx).as_ref() == Some(&path)
@@ -280,6 +294,7 @@ impl Root {
         cx: &mut Cx,
     ) {
         let count = members.len();
+        let usage = self.tool().tasks.team.usage;
         let messaging = self.tool().tasks.team.messaging;
         if self.command_launching
             || self.automation_available(cx).is_err()
@@ -382,6 +397,7 @@ impl Root {
                     .ok()
                     .and_then(Result::ok)
                     .unwrap_or(false);
+                let executor = usage.then(|| cx.background_executor().clone());
                 let prepared = cx
                     .background_executor()
                     .spawn(async move {
@@ -392,7 +408,7 @@ impl Root {
                                 assignment.tree.path.display()
                             );
                         }
-                        assignment.prepare(settings, remember, membership)
+                        assignment.prepare(settings, remember, membership, executor)
                     })
                     .await;
                 let launch = match prepared {
@@ -458,6 +474,18 @@ pub(super) fn review(team: &Team, cx: &Cx) -> Div {
     let mut body=div().flex().flex_col().gap_3()
         .child(title(format!("Review team · {} agents",team.review.len())))
         .child(muted("Each task runs in a new Git worktree. Only committed files from the shown revision are included. Check the prompts and paths before launching."));
+    if crate::agent_usage::allowed(cx) {
+        body = body.child(usage_control(
+            team.usage,
+            team.review.iter().any(|m| m.original.spec.provider == 1),
+            team.review.iter().any(|m| m.original.spec.provider == 0),
+            cx,
+            |r, _, _| {
+                let team = &mut r.tool().tasks.team;
+                team.usage = !team.usage;
+            },
+        ));
+    }
     if cfg!(unix) {
         let label = if team.messaging {
             "✓ Team channel on"

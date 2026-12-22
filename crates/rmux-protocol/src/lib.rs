@@ -62,3 +62,25 @@ pub fn valid_team_message(text: &str) -> bool {
                 || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
 }
+
+/// Opt-in, launch-local provider measurements. Numeric fields only, in order:
+/// provider, input tokens, output tokens, context basis points, context limit
+/// in tokens and estimated session cost in millionths of a US dollar.
+pub type UsagePacket = (u8, Option<u64>, Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+pub const USAGE_CHANNEL: &str = "RMUX_AGENT_USAGE_CHANNEL";
+pub const USAGE_PREFIX: &str = "rmux-usage-";
+pub const USAGE_CODEX: u8 = 0;
+pub const USAGE_CLAUDE: u8 = 1;
+
+pub fn valid_usage(packet: &UsagePacket) -> bool {
+    let (provider, input, output, percent, limit, cost) = *packet;
+    [input, output, limit].into_iter().flatten().all(|v| v <= 1_000_000_000_000)
+        && limit != Some(0)
+        && percent.is_none_or(|p| p <= 10_000)
+        && cost.is_none_or(|v| v <= 1_000_000_000_000)
+        && match provider {
+            USAGE_CODEX => percent.is_none() && limit.is_none() && cost.is_none(),
+            USAGE_CLAUDE => true,
+            _ => false,
+        }
+}

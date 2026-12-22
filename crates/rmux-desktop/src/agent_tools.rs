@@ -79,6 +79,7 @@ struct PreparedLaunch {
     second: Option<PreparedTerminal>,
     capture: Option<crate::agent_resume::Capture>,
     membership: Option<crate::agent_channel::Membership>,
+    usage: Option<crate::agent_usage::Monitor>,
     run: Option<agent_tasks::Run>,
     name: String,
     only: bool,
@@ -102,6 +103,7 @@ pub(super) struct Tools {
     history: history::History,
     tasks: task_view::Tasks,
     channel_revision: u64,
+    usage: bool,
     fields: Vec<Entity<TextField>>,
     provider: usize,
     isolated: bool,
@@ -431,6 +433,7 @@ impl Root {
         let t = &mut b.tools;
         b.feed = feed::Panel::default();
         t.tasks = task_view::Tasks::default();
+        t.usage = false;
         t.page = match key {
             "b" => Page::Tasks,
             "i" => Page::Inbox,
@@ -1028,6 +1031,8 @@ impl Root {
         } else {
             None
         };
+        let usage = (t.page == Page::Launch && t.usage && crate::agent_usage::allowed(cx))
+            .then(|| cx.background_executor().clone());
         let focus = b.focus.clone();
         self.command_launching = true;
         self.tool().busy = true;
@@ -1042,6 +1047,11 @@ impl Root {
             } else {
                 provider_environment()
             };
+            let usage = usage
+                .map(|executor| {
+                    crate::agent_usage::Monitor::bind(provider, &mut environment, &executor)
+                })
+                .transpose()?;
             let mut capture = if remember {
                 Some(crate::agent_resume::Capture::bind(
                     provider,
@@ -1086,7 +1096,7 @@ impl Root {
                     .context("Launch failed. Refresh Tasks to reconcile this attempt.")?;
             }
             let (path, first, second, capture) = attempt?;
-            Ok::<_, anyhow::Error>((path, first, second, capture, run))
+            Ok::<_, anyhow::Error>((path, first, second, capture, run, usage))
         });
         cx.spawn_in(w, async move |root, cx| {
             let result = job.await;
@@ -1098,10 +1108,11 @@ impl Root {
                         r.tool().busy = false;
                     }
                     let result = (|| -> Result<()> {
-                        let (path, first, second, capture, run) = result?;
+                        let (path, first, second, capture, run, usage) = result?;
                         let i = r.attach_launch(
                             PreparedLaunch {
                                 membership: None,
+                                usage,
                                 path,
                                 first,
                                 second,
@@ -1142,6 +1153,7 @@ impl Root {
         cx: &mut Cx,
     ) -> Result<usize> {
         let PreparedLaunch {
+            usage,
             membership,
             path,
             first,
@@ -1198,6 +1210,9 @@ impl Root {
                     v.agent_capture = capture;
                     if v.process_exit.is_none() {
                         v.team_membership = membership;
+                        if crate::agent_usage::allowed(cx) {
+                            v.agent_usage = usage;
+                        }
                     }
                     v.agent_directory = Some(path.clone());
                     v.agent_task = Some(summary);
@@ -1429,6 +1444,32 @@ impl Root {
             .into_any_element()
     }
 }
+fn usage_control(
+    enabled: bool,
+    claude: bool,
+    codex: bool,
+    cx: &Cx,
+    toggle: impl Fn(&mut Root, &mut Window, &mut Cx) + 'static,
+) -> Div {
+    let label = if enabled {
+        "✓  Usage on"
+    } else {
+        "+  Show usage"
+    };
+    let mut notes = vec![];
+    if claude {
+        notes.push(
+            "Replaces Claude Code’s status line for this launch with context and estimated cost.",
+        );
+    }
+    if codex {
+        notes.push("Codex needs the optional PostModelRequest hook for token counts.");
+    }
+    row()
+        .child(button("agent-usage", label, enabled, cx, toggle))
+        .child(muted(notes.join(" ")).text_xs().flex_1().min_w(px(180.)))
+}
+
 fn launch_view(t: &Tools, cx: &Cx) -> Div {
     let agent = t.page == Page::Launch;
     if (t.tasks.drafting || t.tasks.launch.is_some())
@@ -1546,6 +1587,18 @@ fn launch_view(t: &Tools, cx: &Cx) -> Div {
                     },
                 )),
         );
+    }
+    if agent && !t.tasks.drafting && crate::agent_usage::allowed(cx) {
+        form = form.child(usage_control(
+            t.usage,
+            t.provider == 1,
+            t.provider == 0,
+            cx,
+            |r, _, _| {
+                let t = r.tool();
+                t.usage = !t.usage;
+            },
+        ));
     }
     if t.isolated {
         form = form.child(
@@ -2241,6 +2294,8 @@ mod tests {
         h.update(cx, |root, w, cx| {
             let t = root.tool();
             assert!(t.dialog());
+            assert!(!t.usage);
+            t.usage = true;
             for (i, val) in [
                 (0, dir.path().to_str().unwrap()),
                 (3, task),
@@ -2263,6 +2318,36 @@ mod tests {
             assert!(root.dashboard.is_none());
         })
         .unwrap();
+        let terminal = h
+            .update(cx, |root, _, cx| {
+                use crate::window_view::agent_ui_tests::{pane, report};
+                let terminal = pane(root, root.workspace_state.active, cx);
+                assert!(terminal.read(cx).agent_usage.is_some());
+                report(
+                    terminal.clone(),
+                    "Codex",
+                    rmux_terminal::program_status::State::Working,
+                    cx,
+                );
+                terminal.update(cx, |v, _| {
+                    v.program_status.as_mut().unwrap().record.id = "rmux-codex".into();
+                });
+                terminal
+            })
+            .unwrap();
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a space");
+        cx.run_until_parked();
+        h.update(cx, |root, _, cx| {
+            let board = root.dashboard.as_ref().unwrap();
+            assert!(board.expanded);
+            assert!(board.cards.iter().any(|c| c.usage.is_some()));
+            let mut prefs = cx.global::<crate::Preferences>().clone();
+            prefs.agents_privacy = true;
+            cx.set_global(prefs);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| assert!(terminal.read(cx).agent_usage.is_none()));
         for _ in 0..100 {
             if std::fs::read_to_string(dir.path().join("received")).ok()
                 == Some(format!("codex\n{task}\n"))

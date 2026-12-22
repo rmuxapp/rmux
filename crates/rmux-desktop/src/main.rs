@@ -7,6 +7,7 @@ mod app_menu;
 mod agent_history;
 mod agent_resume;
 mod agent_tasks;
+mod agent_usage;
 mod agent_channel;
 mod native_quit;
 mod updater;
@@ -677,6 +678,8 @@ struct TerminalView {
     engine_notification_revision: u64,
     progress: Option<rmux_terminal::Progress>,
     agent_capture: Option<agent_resume::Capture>,
+    agent_usage: Option<agent_usage::Monitor>,
+    agent_last_report: Option<std::time::Instant>,
     agent_history: agent_history::Session,
     agent_task: Option<String>,
     task_run: Option<Arc<agent_tasks::Run>>,
@@ -906,6 +909,7 @@ impl TerminalView {
         let pane_focus_out =
             cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(TabMetadataChanged));
         let preferences = cx.observe_global::<Preferences>(|view, cx| {
+            if !agent_usage::allowed(cx) {view.agent_usage=None;}
             let settings = cx.global::<Preferences>();
             if settings.font_size != view.default_font_size || settings.font_family.as_str() != view.default_font_family.as_ref() {
                 let (size, family) = preferences::updated_font(view.cells.font_size, &view.font_family,
@@ -995,6 +999,7 @@ impl TerminalView {
                             if let Some(status) = view.session.exit_status() {
                                 view.process_exit = Some(status);
                                 view.team_membership = None;
+                                view.agent_usage = None;
                                 if view.agent_capture.is_some() {
                                     let shutdown = view.session.shutdown_handle();
                                     cx.spawn(async move |terminal, cx| {
@@ -1065,6 +1070,7 @@ impl TerminalView {
                             }
                             view.agent_review = false;
                             view.agent_snooze = None;
+                            view.agent_last_report = status.as_ref().map(|_| std::time::Instant::now());
                             view.program_status = status;
                             view.program_status_revision = revision;
                             events::publish("surface.status_changed", cx.entity_id(), None, cx);
@@ -1207,6 +1213,8 @@ impl TerminalView {
             engine_notification_revision: 0,
             progress: None,
             agent_capture: None,
+            agent_usage: None,
+            agent_last_report: None,
             agent_history: agent_history::Session::default(),
             agent_task: None,
             task_run: None,

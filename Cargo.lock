@@ -5499,6 +5499,7 @@ version = "0.1.35"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "async-io",
  "block2",
  "cc",
  "embed-resource",

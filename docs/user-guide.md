@@ -496,6 +496,36 @@ you enable privacy mode. Closing it clears the retained posts. An agent
 may already have copied a message into its conversation or terminal output.
 Resume and retry require a new team launch to share updates again.
 
+### Check usage for a launch
+
+On macOS and Linux, choose **Show usage** in the agent launch form or
+team review. It starts off for each launch. Each participating terminal
+gets its own local channel. The card shows the latest reading for a single
+matching agent. With previews enabled, press **Space** for the source,
+units and time since the last status report. A dash means unavailable.
+Context usage at 90% or above and readings at least two minutes old
+appear in the warning color. An old reading alone doesn't mean a task
+has stalled.
+
+- **Codex** shows input and output tokens for the most recent completed
+  model request reported by the [PostModelRequest hook](https://learn.chatgpt.com/docs/hooks).
+  This may include a subagent request. It is a single reading without
+  session totals, pricing or a context limit. For the optional extra hook,
+  preview `rmuxctl codex-hooks --usage` and review the additional
+  `codex-usage` command. Put `--usage` before `--check`, `--merge` or
+  `--remove` in the hook setup instructions to include that group.
+- **Claude Code** replaces the [status line](https://code.claude.com/docs/en/statusline)
+  for this launch. It can report context utilization, window capacity,
+  token counts and the provider's estimated session cost in USD.
+  Actual charges may differ. No global settings are edited.
+
+The usage channel accepts numeric values only. Processes inheriting the
+launch environment can report readings, so use them for orientation only.
+rmux keeps the latest reading in memory and discards it on exit, disabling
+Agents or enabling privacy mode. The running provider keeps its own
+launch settings, including Claude's status line. Start a new launch to
+enable collection again.
+
 ### Follow agent activity
 
 Click **Activity** on the dashboard, in Inbox, History, Worktrees or Review.
