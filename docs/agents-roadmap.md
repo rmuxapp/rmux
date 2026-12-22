@@ -551,3 +551,20 @@ folder, recovery with a fixture client succeeded. Offscreen GPUI used
 synthetic records at 1280 × 880 dark and 720 × 740 light. Live provider
 retention, native keyboard dispatch and changes after the final filesystem
 check remain unverified.
+
+### Phase 1 follow-up — concurrent recovery
+
+Desktop and reviewed mobile resumes now reserve the exact provider and
+case-normalized session ID before launch. Participating macOS and Linux
+processes sharing the same home directory use nonblocking open file
+description locks on a private, empty file. The reservation survives
+pane disposal until process exit and PTY output drain. A separate rmux
+process can refuse a duplicate without gaining control of the terminal.
+
+18 focused macOS tests and the desktop development build passed. A child
+process verified conflicts, independent providers and IDs, and cleanup
+on exit without destructors. Fixtures also checked symlink and hard-link
+rejection, shutdown of a real local cat PTY after dropping capture, team
+launch, Hibernate and reviewed mobile recovery. The lock cannot coordinate
+independent CLIs, older builds, distinct lock files or other machines.
+Linux runtime behavior and live Codex and Claude sessions remain unverified.

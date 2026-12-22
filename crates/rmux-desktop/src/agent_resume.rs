@@ -199,17 +199,102 @@ impl Target {
     }
 }
 
-// Reserve an exact provider session across all windows in this process.
+// Only this process can offer Hibernate for a terminal it owns.
 // The lease follows terminal ownership, including transfers between windows.
 type Key = (String, String);
 static LIVE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Key>>> =
     std::sync::LazyLock::new(Default::default);
-struct Lease(Key);
+struct Lease {
+    key: std::sync::OnceLock<Key>,
+    #[cfg(unix)]
+    file: std::fs::File,
+}
+
+impl Lease {
+    #[cfg(unix)]
+    fn open(root: &Path) -> Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        ensure!(root.is_absolute(), "Invalid recovery state directory");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(root.join("provider-sessions.lock"))?;
+        let meta = file.metadata()?;
+        // SAFETY: geteuid has no arguments or preconditions.
+        let owner = unsafe { libc::geteuid() };
+        ensure!(
+            meta.is_file()
+                && meta.uid() == owner
+                && meta.nlink() == 1
+                && meta.mode() & 0o077 == 0
+                && meta.len() == 0,
+            "Unsafe provider session lock file"
+        );
+        Ok(Self {
+            key: Default::default(),
+            file,
+        })
+    }
+
+    fn acquire(&self, target: &Target) -> Result<()> {
+        ensure!(self.key.get().is_none(), "Session already reserved");
+        let key = target.key();
+        let mut live = LIVE.lock().unwrap_or_else(|p| p.into_inner());
+        ensure!(
+            !live.contains(&key),
+            "This session is already open in rmux."
+        );
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::os::fd::AsRawFd;
+            // Each capture opens its own file description. Lock one byte past
+            // EOF without writing session IDs or extending the file. A hash
+            // collision safely refuses a launch. Closing unrelated fds cannot
+            // release an OFD lock, even in the same process.
+            let digest = ring::digest::digest(
+                &ring::digest::SHA256,
+                format!("{}\0{}", key.0, key.1).as_bytes(),
+            );
+            let offset = u64::from_be_bytes(digest.as_ref()[..8].try_into().unwrap()) >> 4;
+            // SAFETY: flock contains integer fields. Zero also sets l_pid to
+            // zero as required for OFD locks.
+            let mut range: libc::flock = unsafe { std::mem::zeroed() };
+            range.l_type = libc::F_WRLCK as _;
+            range.l_whence = libc::SEEK_SET as _;
+            range.l_start = offset as _;
+            range.l_len = 1;
+            // SAFETY: file remains open and range is valid for this nonblocking call.
+            if unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_OFD_SETLK, &range) } == -1 {
+                let error = std::io::Error::last_os_error();
+                if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) {
+                    anyhow::bail!(
+                        "This session is already open in another rmux process. Close it there before resuming."
+                    );
+                }
+                return Err(error).context("Could not reserve the provider session");
+            }
+        }
+        ensure!(
+            self.key.set(key.clone()).is_ok(),
+            "Session already reserved"
+        );
+        live.insert(key);
+        Ok(())
+    }
+}
 impl Drop for Lease {
     fn drop(&mut self) {
-        LIVE.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&self.0);
+        if let Some(key) = self.key.get() {
+            LIVE.lock().unwrap_or_else(|p| p.into_inner()).remove(key);
+        }
     }
 }
 impl Target {
@@ -220,16 +305,6 @@ impl Target {
         LIVE.lock()
             .unwrap_or_else(|p| p.into_inner())
             .contains(&self.key())
-    }
-    fn acquire(&self) -> Result<Lease> {
-        let key = self.key();
-        ensure!(
-            LIVE.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(key.clone()),
-            "This session is already open in rmux."
-        );
-        Ok(Lease(key))
     }
     pub fn argv(&self, mut command: Vec<OsString>) -> Result<Vec<OsString>> {
         ensure!(
@@ -250,7 +325,7 @@ impl Target {
 }
 
 pub struct Capture {
-    lease: Option<Lease>,
+    lease: Option<std::sync::Arc<Lease>>,
     #[cfg(unix)]
     socket: std::os::unix::net::UnixDatagram,
     #[cfg(unix)]
@@ -272,17 +347,24 @@ impl Capture {
             1 => "claude",
             _ => anyhow::bail!("Unsupported provider"),
         };
+        // Independent of the selected history profile and temporary directory.
+        #[cfg(not(test))]
+        let root = PathBuf::from(std::env::var_os("HOME").context("Missing home directory")?)
+            .join(".local/state/rmux");
         // A short private path also fits Darwin's sockaddr_un.
         let dir = tempfile::Builder::new()
             .prefix(rmux_protocol::RESUME_PREFIX)
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")?;
+        #[cfg(test)]
+        let root = dir.path();
+        let lease = Lease::open(root.as_ref()).context("Cannot open provider session lock")?;
         let path = dir.path().join("r");
         let socket = UnixDatagram::bind(&path)?;
         socket.set_nonblocking(true)?;
         env.push((rmux_protocol::RESUME_CHANNEL.into(), path.into_os_string()));
         Ok(Self {
-            lease: None,
+            lease: Some(std::sync::Arc::new(lease)),
             socket,
             _dir: dir,
             provider,
@@ -296,8 +378,26 @@ impl Capture {
     }
 
     pub fn reserve(&mut self, target: &Target) -> Result<()> {
-        self.lease = Some(target.acquire()?);
-        Ok(())
+        self.lease
+            .as_ref()
+            .context("Session capture ended")?
+            .acquire(target)
+    }
+
+    pub fn protect_shutdown(
+        &self,
+        session: &rmux_terminal::session::Session,
+        executor: &gpui::BackgroundExecutor,
+    ) {
+        let lease = self.lease.clone();
+        let shutdown = session.shutdown_handle();
+        executor
+            .spawn(async move {
+                shutdown.wait().await;
+                shutdown.wait_output_drained().await;
+                drop(lease);
+            })
+            .detach();
     }
 
     pub fn release(&mut self) {
@@ -344,10 +444,12 @@ impl Capture {
                             repository: None,
                         };
                         if self.target.as_ref().is_none_or(|t| t == &next) {
-                            if self.lease.is_none() && self.reserve(&next).is_err() {
+                            if self.lease.as_ref()?.key.get().is_none()
+                                && self.reserve(&next).is_err()
+                            {
                                 break;
                             }
-                            if self.lease.as_ref().is_none_or(|l| l.0 != next.key()) {
+                            if self.lease.as_ref()?.key.get() != Some(&next.key()) {
                                 break;
                             }
                             self.target = Some(next);
@@ -372,6 +474,97 @@ impl Capture {
 mod tests {
     use super::*;
     use std::{fs, os::unix::net::UnixDatagram};
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn agent_resume_process_exclusion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut target = Target {
+            provider: "codex".into(),
+            id: "019548e5-3344-7ed9-8912-aabbccddeefa".into(),
+            cwd: dir.path().into(),
+            transcript: dir.path().join("test"),
+            identity: None,
+            repository: None,
+        };
+        if let Some(root) = std::env::var_os("RMUX_TEST_LEASE_ROOT") {
+            let root = Path::new(&root);
+            target.id.make_ascii_uppercase();
+            assert!(!target.live());
+            let lease = Lease::open(root)?;
+            let err = lease.acquire(&target).unwrap_err();
+            assert!(err.to_string().contains("another rmux process"), "{err}");
+            target.provider = "claude".into();
+            lease.acquire(&target)?;
+            target.provider = "codex".into();
+            target.id.replace_range(..1, "1");
+            let other = Lease::open(root)?;
+            other.acquire(&target)?;
+            // Simulate abrupt exit without running either lease destructor.
+            std::mem::forget((lease, other));
+            return Ok(());
+        }
+        let root = dir.path();
+        let lease = Lease::open(root)?;
+        lease.acquire(&target)?;
+        drop(Lease::open(root)?);
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("RMUX_TEST_LEASE_ROOT", root)
+            .output()?;
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && log.contains("1 passed"),
+            "{log} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        target.provider = "claude".into();
+        Lease::open(root)?.acquire(&target)?;
+        drop(lease);
+        target.provider = "codex".into();
+        Lease::open(root)?.acquire(&target)?;
+        let file = root.join("provider-sessions.lock");
+        assert_eq!(fs::metadata(&file)?.len(), 0);
+        fs::hard_link(&file, root.join("alias"))?;
+        assert!(Lease::open(root).is_err());
+        fs::remove_file(&file)?;
+        std::os::unix::fs::symlink(root.join("alias"), file)?;
+        assert!(Lease::open(root).is_err());
+        Ok(())
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn agent_resume_protects_closing_terminal(cx: &mut gpui::TestAppContext) {
+        let session =
+            rmux_terminal::session::Session::command_in(&["/bin/cat".into()], 80, 24, None)
+                .unwrap();
+        let mut capture = Capture::bind(0, &mut vec![]).unwrap();
+        let target = Target {
+            provider: "codex".into(),
+            id: "019548e5-3344-7ed9-8912-aabbccddeefb".into(),
+            cwd: "/tmp".into(),
+            transcript: "/tmp/fixture".into(),
+            identity: None,
+            repository: None,
+        };
+        capture.reserve(&target).unwrap();
+        cx.update(|cx| capture.protect_shutdown(&session, cx.background_executor()));
+        drop(capture);
+        cx.run_until_parked();
+        assert!(target.live());
+        let shutdown = session.shutdown_handle();
+        shutdown.request().unwrap();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if !target.live() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(shutdown.is_finished() && shutdown.is_output_drained());
+        assert!(!target.live());
+    }
+
     #[test]
     fn agent_resume_worktree_and_detached_head_identity() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -430,7 +623,7 @@ mod tests {
             fs::rename(&transcript, profile.join("original"))?;
             fs::write(&transcript, b"replacement")?;
             assert_ne!(identity, t.check(&project, &profile)?);
-            assert!(t.live() && t.acquire().is_err());
+            assert!(t.live() && Capture::bind(index, &mut vec![])?.reserve(&t).is_err());
             let argv = t.argv(vec!["rmuxctl".into(), app.into(), id.into()])?;
             assert_eq!(argv[2], if app == "codex" { "resume" } else { "--resume" });
             assert_eq!(argv[3], id);

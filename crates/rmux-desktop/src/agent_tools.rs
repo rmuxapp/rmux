@@ -1295,6 +1295,7 @@ impl Root {
         focus.focus(w);
         self.tool().message = "Preparing workspace…".into();
         let remember = !only && crate::agent_resume::enabled(cx);
+        let executor = cx.background_executor().clone();
         let summary = task.chars().take(160).collect::<String>();
         let job = cx.background_executor().spawn(async move {
             ensure!(dir.is_dir(), "Folder does not exist");
@@ -1357,6 +1358,9 @@ impl Root {
                     palette,
                 }
                 .prepare(&path, &cmd, &environment, split, only)?;
+                if let Some(capture) = &capture {
+                    capture.protect_shutdown(&first.session, &executor);
+                }
                 Ok((path, first, second, capture))
             })();
             if attempt.is_err()

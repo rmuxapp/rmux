@@ -1121,9 +1121,18 @@ hook. Older history entries and arbitrary shell sessions cannot be recovered
 this way.
 
 Open **Agents → History**, select **Resume** and verify the folder, branch
-and session ID before confirming. Check that the conversation is closed in
-other apps or rmux processes. The current rmux process tracks its own open
-sessions. A new workspace opens the saved conversation using
+and session ID before confirming. Close any copies running outside rmux,
+including manually started CLIs, or on another machine. When another
+rmux window or process on this account holds the session, Resume stops
+before launching. Close the original session and wait for its terminal
+to finish before retrying. Use Hibernate in the rmux process that
+owns the terminal.
+
+With recovery enabled, rmux coordinates tracked sessions through an empty
+file at `~/.local/state/rmux/provider-sessions.lock`. Leave it in place
+while rmux is running. The file contains no session IDs or messages.
+
+A new workspace opens the saved conversation using
 [Codex resume](https://developers.openai.com/codex/cli/reference/) or
 [Claude Code resume](https://code.claude.com/docs/en/cli-reference).
 The original task is never submitted again. Terminal scrollback, unsent

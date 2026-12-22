@@ -398,7 +398,7 @@ impl Root {
                     .ok()
                     .and_then(Result::ok)
                     .unwrap_or(false);
-                let executor = usage.then(|| cx.background_executor().clone());
+                let executor = cx.background_executor().clone();
                 let prepared = cx
                     .background_executor()
                     .spawn(async move {
@@ -409,7 +409,13 @@ impl Root {
                                 assignment.tree.path.display()
                             );
                         }
-                        assignment.prepare(settings, remember, membership, executor)
+                        let launch = assignment.prepare(
+                            settings, remember, membership, usage.then(|| executor.clone()),
+                        )?;
+                        if let Some(capture) = &launch.capture {
+                            capture.protect_shutdown(&launch.first.session, &executor);
+                        }
+                        Ok::<_, anyhow::Error>(launch)
                     })
                     .await;
                 let launch = match prepared {
