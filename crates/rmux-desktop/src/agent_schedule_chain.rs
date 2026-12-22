@@ -61,7 +61,9 @@ impl Review {
         let zone = &self.schedule.zone;
         let labels = time::PreviewLabels::new(&self.schedule.expression, zone);
         let timing = |label: &'static str, date: Div| {
-            row().child(muted(label).w(px(124.)).flex_none()).child(date)
+            row()
+                .child(muted(label).w(px(124.)).flex_none())
+                .child(date)
         };
         // The 24-hour cutoff can be the second instant in a DST fold. Only
         // the start is a cron occurrence, so omit the first-occurrence hint.
@@ -139,29 +141,7 @@ impl Review {
                             runtime.resolved.display()
                         )))
                     })
-                    .child(
-                        field(t, i, "Model ID · Leave blank for provider default")
-                            .relative()
-                            .when_some(
-                                t.tasks
-                                    .schedules
-                                    .as_ref()
-                                    .and_then(|p| p.anchors.get(i).cloned()),
-                                |field, y| {
-                                    // Save the field position after layout, including wrapping prompts.
-                                    field.child(
-                                        gpui::canvas(
-                                            move |bounds, _, _| y.set(bounds.origin.y),
-                                            |_, _, _, _| {},
-                                        )
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .size(px(1.)),
-                                    )
-                                },
-                            ),
-                    )
+                    .child(model_field(t, i, cx))
                     .child(muted(format!(
                         "Source · {} · {}",
                         tree.source.display(),

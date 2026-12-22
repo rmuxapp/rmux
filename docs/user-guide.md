@@ -1265,6 +1265,10 @@ normally use an existing checkout. Uncommitted changes stay behind.
 The scheduled terminal opens in a background workspace without a shell split.
 
 Use **Tab** to enter a model ID or leave it blank for the provider default.
+Use up to 128 ASCII letters, digits, dots, underscores, dashes or slashes.
+The ID cannot start with a dash. Approval takes you to the first invalid
+field and waits for you to correct it and approve again. The provider
+determines whether a model is available to your account.
 Choose **1**, **2** or **3** for a 15, 30 or 60 minute limit. Press **Enter**
 outside the field and confirm **Approve once**. The limit includes time
 waiting for input and time asleep. If it expires during sleep, rmux requests

@@ -2039,3 +2039,21 @@ covered Schedules and Run history at 1150 × 880 dark and 740 × 860 light.
 All 60 focused scheduling tests passed on macOS, including the rmuxctl
 PTY fixture. The development build passed. These checks used local test
 boards and simulated dates.
+
+### Phase 5 · Schedule controls and model corrections
+
+The shared Agents primary style inherits button padding. GPUI checks at
+740 and 1150 points verify matching top and bottom edges, keycap alignment,
+right padding and the 8-point gap between New schedule and Refresh. The
+task and team checks compare adjacent primary and secondary actions.
+
+Single-run and workflow approval now focus the first invalid model ID and
+show the reason beside the field. Tests checked that no confirmation opens
+on invalid input, the error scrolls into view and correction permits normal
+approval. The workflow test uses reversed dependency order. Validation
+checks syntax only. Account access and model availability depend on the
+provider.
+
+63 focused tests and the macOS development build passed. Offscreen GPUI
+renders covered the toolbar at 1150 × 880 dark and 740 × 860 light and
+the invalid workflow field at 720 × 640 in both themes.

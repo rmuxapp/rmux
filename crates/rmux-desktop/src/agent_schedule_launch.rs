@@ -481,6 +481,78 @@ pub(super) fn controls(mut detail: Div, current: &Schedule, cx: &Cx) -> Div {
     }
     detail
 }
+fn model_field(t: &Tools, index: usize, cx: &Cx) -> Div {
+    let input = &t.fields[index];
+    let value = input.read(cx).value().trim();
+    let error = if Review::check_model(value).is_ok() {
+        None
+    } else if value.starts_with('-') {
+        Some("A model ID cannot start with a dash.")
+    } else if value.len() > 128 {
+        Some("Use a model ID of at most 128 ASCII characters.")
+    } else {
+        Some("Use letters, numbers, dots, dashes, underscores or slashes.")
+    };
+    let anchor = t
+        .tasks
+        .schedules
+        .as_ref()
+        .and_then(|p| p.anchors.get(index).cloned());
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w_0()
+        .child(muted("Model ID").text_size(px(13.)))
+        .child(
+            div()
+                .bg(color::elevated())
+                .border_1()
+                .border_color(if error.is_some() {
+                    color::warning()
+                } else {
+                    color::border()
+                })
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .debug_selector(move || format!("schedule-model-{index}"))
+                .child(input.clone()),
+        )
+        .child(
+            muted(error.unwrap_or("Leave blank for the provider default."))
+                .text_size(px(13.))
+                .when(error.is_some(), |d| {
+                    d.text_color(color::warning())
+                        .debug_selector(move || format!("schedule-model-error-{index}"))
+                }),
+        )
+        .when_some(anchor, |d, y| {
+            // Capture actual layout after wrapped prompts and provider paths.
+            d.child(
+                gpui::canvas(move |bounds, _, _| y.set(bounds.origin.y), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(1.)),
+            )
+        })
+}
+
+fn reveal_model(scroll: Option<&ScrollHandle>, y: Option<gpui::Pixels>) {
+    if let (Some(scroll), Some(y)) = (scroll, y) {
+        let bounds = scroll.bounds();
+        let mut offset = scroll.offset();
+        let top = y - bounds.origin.y;
+        if top < px(0.) || top + px(104.) > bounds.size.height {
+            offset.y = (offset.y + bounds.size.height * 0.35 - top)
+                .clamp(-scroll.max_offset().height, px(0.));
+            scroll.set_offset(offset);
+        }
+    }
+}
+
 pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
     let spec = r.spec();
     let mut limits = row().child(muted("Stop after").mr_2());
@@ -577,7 +649,7 @@ pub(super) fn editor(t: &Tools, r: &Review, cx: &Cx) -> Div {
                 r.runtime.resolved.display()
             )))
         })
-        .child(field(t, 0, "Model ID · Leave blank for provider default"));
+        .child(model_field(t, 0, cx));
     let mut tree = panel()
         .child(
             title(if r.repeat {
@@ -715,16 +787,10 @@ impl Root {
                         .position(|f| f.read(cx).focus.is_focused(w))
                         .map_or(0, |n| n + 1);
                     if let Some(f) = t.fields.get(next) {
-                        if let (Some(scroll), Some(y)) = (&s.review_scroll, s.anchors.get(next)) {
-                            let bounds = scroll.bounds();
-                            let mut offset = scroll.offset();
-                            let top = y.get() - bounds.origin.y;
-                            if top < px(0.) || top + px(72.) > bounds.size.height {
-                                offset.y = (offset.y + bounds.size.height * 0.4 - top)
-                                    .clamp(-scroll.max_offset().height, px(0.));
-                                scroll.set_offset(offset);
-                            }
-                        }
+                        reveal_model(
+                            s.review_scroll.as_ref(),
+                            s.anchors.get(next).map(|y| y.get()),
+                        );
                         f.read(cx).focus.focus(w)
                     } else {
                         if let Some(scroll) = &s.review_scroll {
@@ -741,11 +807,9 @@ impl Root {
                         .map(|f| f.read(cx).value().trim().to_string())
                         .collect();
                     let model = &models[0];
-                    if let Err(e) = models.iter().try_for_each(|v| Review::check_model(v)) {
-                        t.message = e.to_string();
-                        if let Some(scroll) = &s.review_scroll {
-                            scroll.set_offset(Default::default());
-                        }
+                    if let Some(i) = models.iter().position(|v| Review::check_model(v).is_err()) {
+                        reveal_model(s.review_scroll.as_ref(), s.anchors.get(i).map(|y| y.get()));
+                        t.fields[i].read(cx).focus.focus(w);
                         return true;
                     }
                     let Some(permit) = cx.global::<PromptGate>().acquire() else {
@@ -916,23 +980,21 @@ impl Root {
                         cx.subscribe_in(&f, w, |r, f, event: &EditEvent, w, cx| {
                             if let Some(b) = &r.dashboard
                                 && b.tools.fields.contains(f)
-                                && matches!(
+                            {
+                                if matches!(
                                     event,
                                     EditEvent::Submitted { .. } | EditEvent::Cancelled
-                                )
-                            {
-                                b.focus.focus(w);
+                                ) {
+                                    b.focus.focus(w);
+                                }
                                 cx.notify();
                             }
                         })
                         .detach();
                         t.fields.push(f);
                     }
-                    if whole {
-                        let handle = ScrollHandle::new();
-                        s.anchors = t.fields.iter().map(|_| Default::default()).collect();
-                        s.review_scroll = Some(handle);
-                    }
+                    s.anchors = t.fields.iter().map(|_| Default::default()).collect();
+                    s.review_scroll = Some(ScrollHandle::new());
                     s.launch = Some(review);
                     b.focus.focus(w);
                 })
@@ -1470,11 +1532,19 @@ exec /bin/cat
         })
         .unwrap();
         keys(cx, "enter");
-        h.update(cx, |r, _, cx| {
-            assert!(r.tool().message.contains("model ID"));
-            r.tool().fields[1].update(cx, |f, cx| f.replace_draft("test-model", cx));
+        assert!(cx.pending_prompt().is_none());
+        let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+        let error = visual.debug_bounds("schedule-model-error-1").unwrap();
+        let input = visual.debug_bounds("schedule-model-1").unwrap();
+        h.update(cx, |r, w, cx| {
+            let t = r.tool();
+            let bounds = t.tasks.review_scroll().unwrap().bounds();
+            assert!(t.fields[1].read(cx).focus.is_focused(w));
+            assert!(input.top() >= bounds.top() && error.bottom() <= bounds.bottom());
+            t.fields[1].update(cx, |f, cx| f.replace_draft("test-model", cx));
         })
         .unwrap();
+        keys(cx, "tab");
         keys(cx, "enter");
         cx.simulate_prompt_answer("Approve workflow");
         cx.run_until_parked();
@@ -1852,6 +1922,28 @@ exec /bin/cat
             })
             .unwrap();
             keys(cx, "escape");
+            if !privacy {
+                cx.simulate_window_resize(h.into(), gpui::size(px(740.), px(560.)));
+                h.update(cx, |r, _, cx| {
+                    r.tool().fields[0].update(cx, |f, cx| f.replace_draft("bad model", cx));
+                    cx.notify();
+                })
+                .unwrap();
+                cx.run_until_parked();
+                keys(cx, "enter");
+                assert!(cx.pending_prompt().is_none());
+                let mut visual = gpui::VisualTestContext::from_window(h.into(), cx);
+                let error = visual.debug_bounds("schedule-model-error-0").unwrap();
+                h.update(cx, |r, w, cx| {
+                    let t = r.tool();
+                    let bounds = t.tasks.review_scroll().unwrap().bounds();
+                    assert!(t.fields[0].read(cx).focus.is_focused(w));
+                    assert!(error.top() >= bounds.top() && error.bottom() <= bounds.bottom());
+                    t.fields[0].update(cx, |f, cx| f.replace_draft("", cx));
+                })
+                .unwrap();
+                keys(cx, "tab");
+            }
             keys(cx, if privacy { "1 r enter" } else { "1 enter" });
             cx.simulate_prompt_answer("Cancel");
             cx.run_until_parked();
