@@ -1,4 +1,6 @@
 //! Manually dispatched tasks. Editing a saved assignment never starts a process.
+#[path = "agent_team.rs"]
+mod team;
 use super::*;
 use crate::agent_tasks::{self as tasks, Action, Board, Change, Item, Phase, Spec};
 
@@ -8,11 +10,17 @@ pub(super) struct Tasks {
     pub launch: Option<Item>,
     pub drafting: bool,
     board: Board,
+    team: team::Team,
     selected: usize,
     dependency: Option<usize>,
     scroll: ScrollHandle,
 }
 
+impl Tasks {
+    pub(super) fn reviewing_team(&self) -> bool {
+        !self.team.review.is_empty()
+    }
+}
 impl Tools {
     pub(super) fn spec(&self, cx: &App) -> Spec {
         Spec {
@@ -199,6 +207,14 @@ impl Root {
         if t.busy {
             return false;
         }
+        if !t.tasks.team.review.is_empty() {
+            match key {
+                "escape" => t.tasks.team.review.clear(),
+                "enter" => self.confirm_team(w, cx, agent_command),
+                _ => return false,
+            }
+            return true;
+        }
         if key == "r" {
             self.task_request(None, w, cx);
             return true;
@@ -245,6 +261,12 @@ impl Root {
                 };
                 state.scroll.scroll_to_item(state.selected);
             }
+            "t" if state.board.ready(&item) => {
+                if !state.team.selected.remove(&item.id) {
+                    state.team.selected.insert(item.id);
+                }
+            }
+            "p" if state.team.selected.len() >= 2 => self.review_team(cx),
             "d" if item.phase == Queued && state.board.items.len() > 1 => {
                 state.dependency = Some(0)
             }
@@ -299,11 +321,21 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             r.task_key(key, w, cx);
         })
     };
+    if s.source.as_ref() == Some(&path) && !s.team.review.is_empty() {
+        return team::review(&s.team, cx);
+    }
     body = body.child(
         row()
             .child(primary(action("task-new", "+ New task", "n")))
             .child(action("task-refresh", "Refresh", "r"))
-            .child(muted("Local only · Launch each task manually")),
+            .when(s.team.selected.len() >= 2, |d| {
+                d.child(action("task-team", "Review team", "p").child(crate::keycap::cap("P")))
+            })
+            .child(muted(if s.team.selected.is_empty() {
+                "Local only · Manual launch".to_owned()
+            } else {
+                format!("{} selected for team", s.team.selected.len())
+            })),
     );
     if s.source.as_ref() != Some(&path) {
         return body;
@@ -346,7 +378,10 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
             .child(
                 row()
                     .child(badge(label, tint))
-                    .child(muted(format!("#{}", x.id))),
+                    .child(muted(format!("#{}", x.id)))
+                    .when(s.team.selected.contains(&x.id), |d| {
+                        d.child(badge("✓ Team", color::accent()))
+                    }),
             )
             .child(title(x.spec.workspace.clone()).text_base().line_clamp(1))
             .child(muted(x.spec.task.clone()).line_clamp(2).overflow_hidden()),
@@ -432,6 +467,20 @@ pub(super) fn view(t: &Tools, width: f32, cx: &Cx) -> Div {
         };
         if let Some(text) = primary_label {
             buttons = buttons.child(primary(action("task-act", text, "enter")));
+        }
+        if s.board.ready(item) {
+            buttons = buttons.child(
+                action(
+                    "task-team-toggle",
+                    if s.team.selected.contains(&item.id) {
+                        "Remove from team"
+                    } else {
+                        "Add to team"
+                    },
+                    "t",
+                )
+                .child(crate::keycap::cap("T")),
+            );
         }
         if item.phase == Queued && s.board.items.len() > 1 {
             buttons = buttons.child(action("task-deps", "Dependencies", "d"));

@@ -17,6 +17,73 @@ use text_field::{EditEvent, TextField};
 type Root = WorkspaceWindow;
 type Cx<'a> = Context<'a, Root>;
 
+#[derive(Clone, Copy)]
+struct LaunchSettings {
+    scroll: usize,
+    colors: [Option<Color>; 3],
+    palette: Option<[Color; 256]>,
+}
+impl LaunchSettings {
+    fn prepare(
+        self,
+        path: &Path,
+        cmd: &[std::ffi::OsString],
+        environment: &[(std::ffi::OsString, std::ffi::OsString)],
+        split: bool,
+        only: bool,
+    ) -> Result<(PreparedTerminal, Option<PreparedTerminal>)> {
+        let Self {
+            scroll,
+            colors,
+            palette,
+        } = self;
+        let prepare = || -> Result<_> {
+            let shell = || {
+                TerminalView::prepare(
+                    shell_history::shell(80, 24, Some(path), scroll, None)?,
+                    colors,
+                    palette,
+                )
+            };
+            let second = split.then(shell).transpose()?;
+            let first = if only {
+                shell()?
+            } else {
+                TerminalView::prepare(
+                    Session::command_in_with_environment(
+                        cmd,
+                        80,
+                        24,
+                        Some(path),
+                        scroll,
+                        environment,
+                    )?,
+                    colors,
+                    palette,
+                )?
+            };
+            Ok((first, second))
+        };
+        let (first, second) = prepare().with_context(|| {
+            format!(
+                "Could not launch in {}. Existing worktrees were kept.",
+                path.display()
+            )
+        })?;
+        Ok((first, second))
+    }
+}
+struct PreparedLaunch {
+    path: PathBuf,
+    first: PreparedTerminal,
+    second: Option<PreparedTerminal>,
+    capture: Option<crate::agent_resume::Capture>,
+    run: Option<agent_tasks::Run>,
+    name: String,
+    only: bool,
+    provider: usize,
+    summary: String,
+}
 #[derive(Default, PartialEq, Eq, Copy, Clone)]
 enum Page {
     #[default]
@@ -988,39 +1055,12 @@ impl Root {
                 } else {
                     dir
                 };
-                let prepare = || -> Result<_> {
-                    let shell = || {
-                        TerminalView::prepare(
-                            shell_history::shell(80, 24, Some(&path), scroll, None)?,
-                            colors,
-                            palette,
-                        )
-                    };
-                    let second = split.then(shell).transpose()?;
-                    let first = if only {
-                        shell()?
-                    } else {
-                        TerminalView::prepare(
-                            Session::command_in_with_environment(
-                                &cmd,
-                                80,
-                                24,
-                                Some(&path),
-                                scroll,
-                                &environment,
-                            )?,
-                            colors,
-                            palette,
-                        )?
-                    };
-                    Ok((first, second))
-                };
-                let (first, second) = prepare().with_context(|| {
-                    format!(
-                        "Could not launch in {}. Existing worktrees were kept.",
-                        path.display()
-                    )
-                })?;
+                let (first, second) = LaunchSettings {
+                    scroll,
+                    colors,
+                    palette,
+                }
+                .prepare(&path, &cmd, &environment, split, only)?;
                 Ok((path, first, second, capture))
             })();
             if attempt.is_err()
@@ -1043,70 +1083,21 @@ impl Root {
                     }
                     let result = (|| -> Result<()> {
                         let (path, first, second, capture, run) = result?;
-                        ensure!(
-                            !cx.global::<Shutdowns>().quitting
-                                && r.workspace_state.entries.len() < 64,
-                            "Window unavailable. Any created worktree is retained."
-                        );
-                        let prefs = cx.global::<Preferences>();
-                        let size = CellMetrics::new(prefs.font_size);
-                        let family: SharedString = prefs.font_family.clone().into();
-                        let label = (!only).then(|| {
-                            if provider == 0 {
-                                "Codex".to_owned()
-                            } else {
-                                "Claude Code".to_owned()
-                            }
-                        });
-                        let seed = TerminalSeed::Ready(first, size, family.clone());
-                        let i = r
-                            .add_configured(
-                                1,
-                                false,
-                                None,
-                                Some(path.clone()),
-                                false,
-                                Some((seed, label)),
-                                w,
-                                cx,
-                            )
-                            .context("Could not add workspace")?;
-                        let entry = &mut r.workspace_state.entries[i];
-                        entry.name = name;
-                        entry.project_directory = Some(path.clone());
-                        let tab = entry
-                            .workspace
-                            .read(cx)
-                            .active_tab()
-                            .cloned()
-                            .context("Workspace has no tab")?;
-                        if let Some(term) = tab.read(cx).active_terminal().cloned() {
-                            term.update(cx, |v, cx| {
-                                if !only {
-                                    if let Some(run) = run {
-                                        v.track_task(run, cx);
-                                    }
-                                    v.agent_capture = capture;
-                                    v.agent_directory = Some(path.clone());
-                                    v.agent_task = Some(summary);
-                                }
-                            });
-                        }
-                        if let Some(second) = second {
-                            let seed = TerminalSeed::Ready(second, size, family);
-                            tab.update(cx, |tab, cx| {
-                                tab.add_seed_at(
-                                    None,
-                                    SplitAxis::Columns,
-                                    false,
-                                    Some(path),
-                                    false,
-                                    Some((seed, None)),
-                                    w,
-                                    cx,
-                                )
-                            });
-                        }
+                        let i = r.attach_launch(
+                            PreparedLaunch {
+                                path,
+                                first,
+                                second,
+                                capture,
+                                run,
+                                name,
+                                only,
+                                provider,
+                                summary,
+                            },
+                            w,
+                            cx,
+                        )?;
                         if current && r.automation_available(cx).is_ok() {
                             r.select(i, w, cx);
                         } else if current {
@@ -1126,6 +1117,88 @@ impl Root {
             });
         })
         .detach();
+    }
+    fn attach_launch(
+        &mut self,
+        launch: PreparedLaunch,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Result<usize> {
+        let PreparedLaunch {
+            path,
+            first,
+            second,
+            capture,
+            run,
+            name,
+            only,
+            provider,
+            summary,
+        } = launch;
+        ensure!(
+            !cx.global::<Shutdowns>().quitting && self.workspace_state.entries.len() < 64,
+            "Window unavailable. Any created worktree is retained."
+        );
+        let prefs = cx.global::<Preferences>();
+        let size = CellMetrics::new(prefs.font_size);
+        let family: SharedString = prefs.font_family.clone().into();
+        let label = (!only).then(|| {
+            if provider == 0 {
+                "Codex".to_owned()
+            } else {
+                "Claude Code".to_owned()
+            }
+        });
+        let seed = TerminalSeed::Ready(first, size, family.clone());
+        let i = self
+            .add_configured(
+                1,
+                false,
+                None,
+                Some(path.clone()),
+                false,
+                Some((seed, label)),
+                w,
+                cx,
+            )
+            .context("Could not add workspace")?;
+        let entry = &mut self.workspace_state.entries[i];
+        entry.name = name;
+        entry.project_directory = Some(path.clone());
+        let tab = entry
+            .workspace
+            .read(cx)
+            .active_tab()
+            .cloned()
+            .context("Workspace has no tab")?;
+        if let Some(term) = tab.read(cx).active_terminal().cloned() {
+            term.update(cx, |v, cx| {
+                if !only {
+                    if let Some(run) = run {
+                        v.track_task(run, cx);
+                    }
+                    v.agent_capture = capture;
+                    v.agent_directory = Some(path.clone());
+                    v.agent_task = Some(summary);
+                }
+            });
+        }
+        if let Some(second) = second {
+            let seed = TerminalSeed::Ready(second, size, family);
+            tab.update(cx, |tab, cx| {
+                tab.add_seed_at(
+                    None,
+                    SplitAxis::Columns,
+                    false,
+                    Some(path),
+                    false,
+                    Some((seed, None)),
+                    w,
+                    cx,
+                )
+            });
+        }
+        Ok(i)
     }
     pub(super) fn agent_tool_view(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let b = self.dashboard.as_ref().unwrap();
@@ -1294,6 +1367,8 @@ impl Root {
                             ("R", "Refresh"),
                             ("Esc", "Worktrees"),
                         ]
+                    } else if t.tasks.reviewing_team() {
+                        &[("Enter", "Confirm team"), ("Esc", "Back")]
                     } else if t.page == Page::Tasks {
                         &[
                             ("↑↓", "Select"),

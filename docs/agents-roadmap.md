@@ -95,4 +95,15 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   and privacy mode. Storage tests covered cycle rejection, approval gates,
   duplicate claims, retries, stale writes, permissions and a corrupt file.
   Further checks include concurrent app instances, interrupted launches,
-  layout and accessibility. Team dispatch and workflow templates remain open.
+  layout and accessibility. Workflow templates remain open.
+
+- Team dispatch has a review screen, explicit confirmation, atomic task
+  claims, per-task process leases and separate Git worktrees. The combined
+  desktop, CLI and protocol run passed 90 tests. Six focused Git, board and
+  team checks passed after the retry and post-checkout checks were added.
+  The virtual three-member exercise cancelled the first confirmation,
+  then started two concurrent fixture processes around a failed middle
+  launch. It verified literal prompts, a clean original checkout, preserved
+  worktrees and a new retry destination. Additional tests checked collisions,
+  stale plans, atomic claims and duplicate dispatch. Real-provider behavior,
+  abrupt app termination during launch, and native layout remain unverified.

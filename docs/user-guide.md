@@ -425,6 +425,31 @@ your control. After a restart, check any task still marked Dispatched before
 changing its status. **Delete** removes a finished, failed or cancelled task
 after confirmation once its terminal has closed and no tasks depend on it.
 
+### Launch a team in parallel
+
+In **Agents → Tasks**, select a ready task and press **T** to add it to
+the team. Move with **↑↓**, then press **T** again on another ready task.
+Press **P** to review the team. Check every prompt, provider, repository,
+starting commit, destination and branch. **Esc** returns to the task list.
+**Enter** opens the final confirmation. Nothing starts until you choose
+**Launch team**.
+
+Each agent gets its own workspace and Git worktree, even for tasks originally
+saved without isolation. New worktrees start from committed files. Local
+uncommitted edits stay in the original checkout. A task with a requested
+worktree uses its chosen base and branch on the first attempt. Otherwise
+rmux uses HEAD and generates a branch such as `rmux/task-3-1`. Team retries
+get fresh branch names and retain the saved base. Worktrees share Git
+metadata and the user's access to the machine. Review provider permissions
+in each terminal.
+
+rmux checks all assignments before starting, prepares worktrees in sequence
+and lets the agents run concurrently. The board stays open. If one launch
+fails, check the summary and the affected branch in Worktrees. Successful
+agents continue running, and any created worktrees are kept. Requeue failed
+tasks individually. If startup is interrupted, check the terminal and Git
+state before marking a dispatched task failed or trying again.
+
 ### Follow agent activity
 
 Click **Activity** on the dashboard, in Inbox, History, Worktrees or Review.

@@ -206,10 +206,19 @@ fn run_lock(path: &Path, id: u64) -> Result<Arc<Lease>> {
 }
 
 fn apply(path: &Path, change: Change) -> Result<(Board, Option<Run>)> {
-    use Phase::*;
     let _lock = Lease::acquire(path.to_path_buf())
         .context("Another window is updating tasks. Refresh and retry.")?;
     let mut board = load(path)?;
+    let (run, _guard) = mutate(path, &mut board, change)?;
+    persist(path, &board)?;
+    Ok((board, run))
+}
+fn mutate(
+    path: &Path,
+    board: &mut Board,
+    change: Change,
+) -> Result<(Option<Run>, Option<Arc<Lease>>)> {
+    use Phase::*;
     let mut run = None;
     let mut guard = None;
     match change {
@@ -294,6 +303,9 @@ fn apply(path: &Path, change: Change) -> Result<(Board, Option<Run>)> {
             }
         }
     }
+    Ok((run, guard))
+}
+fn persist(path: &Path, board: &Board) -> Result<()> {
     board.validate()?;
     let data = serde_json::to_vec(&board)?;
     ensure!(
@@ -301,9 +313,28 @@ fn apply(path: &Path, change: Change) -> Result<(Board, Option<Run>)> {
         "Task board exceeds size limit."
     );
     crate::snapshot::atomic_save(path, &data)?;
-    drop(guard);
-    Ok((board, run))
+    Ok(())
 }
+
+/// Claim a reviewed set together. An outdated task or busy terminal aborts
+/// before any worktree is created, and drops every acquired lease.
+pub fn claim_team(path: &Path, members: Vec<(Item, Spec)>) -> Result<Vec<Run>> {
+    ensure!(members.len() >= 2, "Choose at least two tasks.");
+    let _lock = Lease::acquire(path.to_owned()).context("Board is busy. Refresh and retry.")?;
+    let mut board = load(path)?;
+    let mut runs = vec![];
+    for (item, spec) in members {
+        ensure!(
+            spec.isolated,
+            "Every team member needs its own Git worktree."
+        );
+        let (run, _) = mutate(path, &mut board, Change::Start(item, spec))?;
+        runs.push(run.context("Could not claim team member")?);
+    }
+    persist(path, &board)?;
+    Ok(runs)
+}
+
 pub fn change(path: &Path, change: Change) -> Result<Board> {
     ensure!(
         !matches!(change, Change::Start(..)),

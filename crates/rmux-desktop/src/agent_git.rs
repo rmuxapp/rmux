@@ -82,7 +82,17 @@ fn git_with_input(dir: &Path, args: &[&str], input: Stdio) -> Result<String> {
     Ok(data)
 }
 
-pub(super) fn create(dir: &Path, base: &str, branch: &str) -> Result<PathBuf> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WorktreePlan {
+    pub source: PathBuf,
+    pub common: PathBuf,
+    pub base: String,
+    pub branch: String,
+    pub commit: String,
+    pub path: PathBuf,
+}
+
+pub(super) fn plan(dir: &Path, base: &str, branch: &str) -> Result<WorktreePlan> {
     ensure!(
         dir.is_absolute()
             && !branch.is_empty()
@@ -106,19 +116,53 @@ pub(super) fn create(dir: &Path, base: &str, branch: &str) -> Result<PathBuf> {
             &format!("{base}^{{commit}}"),
         ],
     )?;
-    git(
+    ensure!(
+        git(dir, &["branch", "--list", "--format=%(refname)", branch])?.is_empty(),
+        "Branch already exists. Choose a new branch."
+    );
+    let common = git(
         dir,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            branch,
-            "--",
-            path.to_str().context("Invalid worktree path")?,
-            commit.trim(),
-        ],
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    Ok(path)
+    Ok(WorktreePlan {
+        source: dir.canonicalize()?,
+        common: PathBuf::from(common.trim_end_matches(['\r', '\n'])).canonicalize()?,
+        base: base.into(),
+        branch: branch.into(),
+        commit: commit.trim().into(),
+        path,
+    })
+}
+
+impl WorktreePlan {
+    pub fn check(&self) -> Result<()> {
+        ensure!(
+            &plan(&self.source, &self.base, &self.branch)? == self,
+            "Repository or base commit changed. Review the team again."
+        );
+        Ok(())
+    }
+
+    pub fn create(&self) -> Result<PathBuf> {
+        ensure!(!self.path.try_exists()?, "Worktree folder already exists");
+        git(
+            &self.source,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &self.branch,
+                "--",
+                self.path.to_str().context("Invalid worktree path")?,
+                &self.commit,
+            ],
+        )?;
+        Ok(self.path.clone())
+    }
+}
+
+pub(super) fn create(dir: &Path, base: &str, branch: &str) -> Result<PathBuf> {
+    plan(dir, base, branch)?.create()
 }
 pub(super) fn destination(root: &Path, branch: &str) -> Result<PathBuf> {
     let name = root
