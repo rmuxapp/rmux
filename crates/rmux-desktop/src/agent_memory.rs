@@ -229,10 +229,12 @@ impl Attachment {
             Repository::inspect(dir)? == self.repository,
             "Repository or branch changed. Review memory again."
         );
-        ensure!(
-            load(&self.file)?.contains(&self.note),
-            "Project memory changed or was deleted. Review it again."
-        );
+        let notes = load(&self.file)?;
+        let saved = notes
+            .iter()
+            .find(|note| note.folder == self.note.folder)
+            .context("The attached project note was deleted.")?;
+        ensure!(saved == &self.note, "The attached project note changed.");
         Ok(())
     }
     pub(super) fn check_permission(&self, permission: &Weak<PathBuf>) -> Result<()> {
@@ -298,7 +300,16 @@ impl Memory {
     pub(super) fn begin_share(&mut self, note: &Attachment) -> Weak<PathBuf> {
         self.begin(note.file.clone())
     }
-    pub(super) fn finish(&mut self) {
+    // One-shot consent was consumed even when preparation failed. Never
+    // let a second Enter silently retry without the reviewed note.
+    pub(super) fn finish_launch(&mut self, failed: bool) {
+        if let Some(file) = self.pending.take()
+            && failed
+        {
+            self.stale = Some((file.as_ref().clone(), "Review memory before retrying"));
+        }
+    }
+    fn finish(&mut self) {
         self.pending = None;
     }
 }
@@ -877,6 +888,9 @@ pub(super) fn preview(t: &Tools, cx: &Cx) -> Option<Div> {
                 .gap_3()
                 .debug_selector(|| "memory-stale".into())
                 .child(title(*reason))
+                .when(!t.message.is_empty(), |d| {
+                    d.child(muted(t.message.clone()).text_color(color::warning()))
+                })
                 .child(muted("Nothing is attached. Your task is unchanged."))
                 .child(
                     row()
@@ -1150,7 +1164,14 @@ mod tests {
         change(&file, path, Change::Delete(note.clone()))?;
         let recreated = change(&file, path, save())?.1.remove(0);
         assert_ne!(note.revision, recreated.revision);
-        assert!(attachment.authorize(path, 1, &permission).is_err());
+        assert_eq!(
+            attachment
+                .authorize(path, 1, &permission)
+                .err()
+                .unwrap()
+                .to_string(),
+            "The attached project note changed."
+        );
         assert!(change(&file, path, Change::Delete(note)).is_err());
         Ok(())
     }
@@ -1242,6 +1263,151 @@ mod tests {
             assert!(validate(text).is_err());
         }
         Ok(())
+    }
+
+    #[cfg(all(unix, feature = "ui-tests"))]
+    #[gpui::test]
+    fn agent_memory_peer_deletes_during_launch(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            Preferences,
+            preferences::AppearanceBaseline,
+            window_view::agent_ui_tests::{setup, workspace},
+        };
+        const PEER: &str = "RMUX_TEST_NOTE_PEER";
+        const TEXT: &str = "Check the retry policy in the sandbox.";
+        // A separate process uses the same store and lease, with no desktop
+        // app activation or provider credentials.
+        if let Some(mode) = std::env::var_os(PEER) {
+            let dir = std::env::current_dir().unwrap();
+            assert_eq!(
+                fs::read(dir.join("memory-test-only")).unwrap(),
+                b"temporary profile"
+            );
+            let file = Preferences::agent_test_profile(dir.join("config.json"))
+                .agent_memory_path()
+                .unwrap();
+            let notes = load(&file).unwrap();
+            assert_eq!(notes.len(), 1);
+            let note = &notes[0];
+            assert_eq!(note.folder, Folder::resolve(&dir).unwrap());
+            assert_eq!(note.text, TEXT);
+            let deletion = change(&file, &dir, Change::Delete(note.clone()));
+            if mode == "busy" {
+                assert!(deletion.err().unwrap().to_string().contains("busy"));
+            } else {
+                assert_eq!(mode, "delete");
+                deletion.unwrap();
+            }
+            println!("peer completed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        fs::write(dir.join("memory-test-only"), "temporary profile").unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.join("config.json"));
+        prefs.agents_enabled = true;
+        let file = prefs.agent_memory_path().unwrap();
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+        });
+        let save = || {
+            change(
+                &file,
+                &dir,
+                Change::Save(Folder::resolve(&dir).unwrap(), None, TEXT.into()),
+            )
+            .unwrap()
+        };
+        save();
+        let peer_dir = dir.clone();
+        let peer = move |mode: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "agent_memory_peer_deletes_during_launch",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(PEER, mode)
+                .current_dir(&peer_dir)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("peer completed"),
+                "{output:?}"
+            );
+        };
+        let h = cx.add_window(workspace);
+        let keys = |cx: &mut gpui::TestAppContext, key: &str| {
+            cx.simulate_keystrokes(h.into(), key);
+            cx.run_until_parked();
+        };
+        cx.run_until_parked();
+        keys(cx, "ctrl-alt-a n");
+        h.update(cx, |r, _, cx| {
+            for (i, text) in [
+                (0, dir.to_str().unwrap()),
+                (3, "Review checkout retries."),
+                (4, "Checkout"),
+            ] {
+                r.tool().fields[i].update(cx, |f, cx| f.replace_draft(text, cx));
+            }
+            r.tool().isolated = false;
+            r.tool().split = false;
+        })
+        .unwrap();
+        keys(cx, "enter m");
+        keys(cx, "a p");
+        peer("delete");
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        h.update(cx, |r, _, _| assert!(r.tool().memory.stale.is_some()))
+            .unwrap();
+        save();
+        keys(cx, "m");
+        keys(cx, "a");
+        let marker = dir.join("started");
+        let dest = marker.clone();
+        h.update(cx, |r, w, cx| {
+            let attachment = r.tool().attachment(cx).unwrap().unwrap();
+            let mut sharing = super::Memory::default();
+            let permission = sharing.begin_share(&attachment);
+            let guard = attachment.authorize(&dir, 0, &permission).unwrap();
+            peer("busy");
+            drop(guard);
+            assert_eq!(load(&file).unwrap().len(), 1);
+            r.launch_with(w, cx, None, move |_, prompt| {
+                assert!(prompt.ends_with(TEXT));
+                peer("delete");
+                Ok(vec!["/usr/bin/touch".into(), dest.into_os_string()])
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(load(&file).unwrap().is_empty());
+        assert!(!marker.exists());
+        h.update(cx, |r, _, _| {
+            let t = r.tool();
+            assert_eq!(t.message, "The attached project note was deleted.");
+            assert!(t.memory.stale.is_some());
+        })
+        .unwrap();
+        keys(cx, "enter");
+        h.update(cx, |r, w, cx| {
+            r.launch_with(w, cx, None, |_, _| panic!("retried without a note"));
+            assert!(!r.tool().busy);
+            assert_eq!(r.workspace_state.entries.len(), 2);
+        })
+        .unwrap();
+        keys(cx, "x");
+        h.update(cx, |r, _, cx| {
+            assert!(r.tool().attachment(cx).unwrap().is_none());
+            assert_eq!(r.tool().value(3, cx), "Review checkout retries.");
+        })
+        .unwrap();
     }
 
     #[cfg(all(unix, feature = "ui-tests"))]

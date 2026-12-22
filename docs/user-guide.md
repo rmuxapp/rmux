@@ -592,8 +592,10 @@ press **Enter** to leave a text field, then **M**.
   launcher with the note attached. If the prompt is too long, shorten
   the task or press **X** to detach the note without deleting it.
 - Opening the memory editor again clears the attachment. Review and
-  attach again after changing providers or folders, or if launch
-  preparation fails after the size check.
+  attach again after changing providers or folders. If launch preparation
+  fails after the size check, the one-time attachment is cleared. Press
+  **M** to review and attach again, or **X** to continue without it.
+  Pressing **Enter** on the warning cannot retry the launch.
 - While editing or holding an attachment, rmux checks the local memory
   file every two seconds. If the saved note changes or disappears,
   rmux keeps unsaved edits for comparison. Otherwise it closes the old

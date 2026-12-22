@@ -1711,3 +1711,19 @@ unrelated edits preserved the attachment, and competing drafts required
 review. Tests also covered same-size file replacement and peer release of
 a schedule using the shared file stamp. Offscreen renders covered 1160 × 800
 dark and 740 × 850 light. These were virtual windows in one process.
+
+### Phase 3 · Project memory across processes and launch retries
+
+After launch preparation consumes a one-time attachment, a failure now
+requires a choice before retry. M reopens memory. X returns to the task
+without a note. The notice distinguishes changed and deleted revisions.
+
+Nine focused memory, device launch and review handoff tests passed with
+the macOS development build. A separate test process deleted the note
+during preview and again between prompt assembly and final authorization.
+The first deletion cleared the preview on the next simulated tick. The
+second prevented a marker command from starting. Enter and a direct retry
+were blocked and X preserved the task. A peer deletion during the exclusive
+launch lease returned busy. Offscreen GPUI renders covered 1160 × 800 dark
+and 740 × 850 light. This used a temporary profile and local test processes,
+without live provider calls.

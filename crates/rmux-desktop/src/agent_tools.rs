@@ -1559,7 +1559,7 @@ impl Root {
                     if current {
                         r.tool().busy = false;
                         r.tool().recovery = None;
-                        r.tool().memory.finish();
+                        r.tool().memory.finish_launch(result.is_err());
                     }
                     let result = (|| -> Result<()> {
                         let (path, first, second, capture, run, usage) = result?;
@@ -1597,6 +1597,15 @@ impl Root {
                             r.tool().message = if resuming {
                                 // The outer launch context includes the project path.
                                 format!("Resume cancelled. {}", e.root_cause())
+                            } else if r.tool().memory.stale.is_some() {
+                                let mut reason = e.root_cause().to_string();
+                                if isolate {
+                                    reason.push_str(" Check Worktrees for any checkout created during setup.");
+                                }
+                                if r.tool().tasks.launch.is_some() {
+                                    reason.push_str(" Refresh Tasks to check the attempt.");
+                                }
+                                reason
                             } else {
                                 format!("{e:#}")
                             };
@@ -1762,7 +1771,7 @@ impl Root {
             .gap_3()
             .w_full()
             .when(split_trees, |d| d.h_full().min_h_0());
-        if !t.message.is_empty() {
+        if !t.message.is_empty() && (t.memory.stale.is_none() || t.busy) {
             content = content.child(
                 div()
                     .text_sm()
