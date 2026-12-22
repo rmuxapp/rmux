@@ -27,13 +27,19 @@ This repository contains an early working macOS prototype plus the cross-platfor
 
 ## Build from source
 
-Development tooling is managed through mise. Never install tools with Homebrew. Installations outside mise require explicit approval; the Apple Metal Toolchain was approved and installed for this machine's GPUI build.
+Development tooling is managed through mise. Never install tools with Homebrew. Installations outside mise require explicit approval.
 
 ```sh
 mise install
 mise run bootstrap
 mise run run
 ```
+
+For subsequent launches, use `mise run run` from the checkout. It builds the
+matching `rmuxctl` and runs the desktop debug build. On macOS this task
+uses GPUI runtime shaders, so the separate Metal compiler is unnecessary.
+To build both binaries without opening a window, use
+`mise exec -- cargo build --locked -p rmux-desktop -p rmux-cli --features gpui/runtime_shaders`.
 
 `mise run bundle` creates `target/debug/rmux.app` on macOS. `mise run test` runs workspace tests; `mise run check` checks the workspace. Cmd+D splits the focused pane right; Cmd+Shift+D splits below. Linux/Windows use Ctrl+Shift+D and Ctrl+Shift+E. Splits can nest in either direction. Cmd+V pastes and Cmd+Q quits.
 Interactive New Workspace, sidebar/group plus buttons and New Workspace in Directory

@@ -84,7 +84,11 @@ description = "Check shell integration with an existing Bash, without user start
 run = "python3 scripts/test-bash-integration.py"
 
 [tasks.run]
-run = "cargo run -p rmux-desktop"
+description = "Build rmuxctl and run the desktop app with runtime shaders"
+run = [
+  "cargo build --locked -p rmux-cli",
+  "cargo run --locked -p rmux-desktop --features gpui/runtime_shaders --bin rmux",
+]
 
 [tasks.bundle]
 run = "sh scripts/bundle-macos.sh"
