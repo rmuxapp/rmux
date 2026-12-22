@@ -2,6 +2,7 @@ use super::*;
 
 #[path = "agent_dashboard.rs"]
 mod agent_dashboard;
+pub(crate) use agent_dashboard::feed::record as record_agent_activity;
 #[path = "mission_control.rs"]
 mod mission_control;
 #[path = "agent_invitation.rs"]
@@ -201,7 +202,10 @@ pub(super) struct WorkspaceWindow {
 }
 impl WorkspaceWindow {
     fn observe_settings(cx: &mut Context<Self>) {
-        cx.observe_global::<Preferences>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Preferences>(|_, cx| {
+            agent_dashboard::feed::clear_if_disabled(cx);
+            cx.notify();
+        }).detach();
         cx.observe_global::<preferences::AppearanceBaseline>(|this, cx| {
             if this.settings_state.is_some() { cx.notify(); }
         }).detach();

@@ -1122,6 +1122,7 @@ impl TerminalView {
                             }
                         }
                         if status_changed {
+                            window_view::record_agent_activity(view,cx);
                             view.record_agent_history(cx);
                         }
                         if directory_changed {

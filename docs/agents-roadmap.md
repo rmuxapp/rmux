@@ -61,3 +61,7 @@ Use the mise tasks for focused coverage. Check real desktop layouts at narrow an
   The last path-label layout change still needs visual verification.
 - The combined Agents, Mission Control and settings filters passed 68 tests
   with runtime shaders and virtual GPUI windows.
+- Activity Feed records up to 128 status transitions in memory. Three virtual
+  tests cover window scope, replacement sessions, navigation, retention,
+  filtering and both close controls across 760×520 and 1420×720 layouts.
+  A real desktop visual check is deferred to avoid interrupting the user.

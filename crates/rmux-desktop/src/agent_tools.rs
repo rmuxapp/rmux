@@ -103,7 +103,7 @@ impl Tools {
         !self.clean_only || (i > 0 && t.clean && t.merged && !t.locked)
     }
 }
-fn button(
+pub(super) fn button(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
     active: bool,
@@ -251,10 +251,10 @@ fn panel() -> Div {
 fn row() -> Div {
     div().flex().items_center().gap_2().flex_wrap()
 }
-fn muted(s: impl Into<SharedString>) -> Div {
+pub(super) fn muted(s: impl Into<SharedString>) -> Div {
     div().text_sm().text_color(color::muted()).child(s.into())
 }
-fn title(s: impl Into<SharedString>) -> Div {
+pub(super) fn title(s: impl Into<SharedString>) -> Div {
     div()
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
@@ -342,6 +342,7 @@ impl Root {
         let b = self.dashboard.as_mut().unwrap();
         b.focus.focus(w);
         let t = &mut b.tools;
+        b.feed = feed::Panel::default();
         t.page = match key {
             "i" => Page::Inbox,
             "h" => Page::History,
@@ -1018,8 +1019,9 @@ impl Root {
     pub(super) fn agent_tool_view(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let b = self.dashboard.as_ref().unwrap();
         let t = &b.tools;
-        let width =
+        let available =
             f32::from(w.viewport_size().width) - if self.sidebar { self.sidebar_width } else { 0. };
+        let width = b.feed.width(available);
         let heading = match t.page {
             Page::Inbox => "Inbox",
             Page::History => "History",
@@ -1106,6 +1108,7 @@ impl Root {
                             ))
                             .child(title(heading)),
                     )
+                    .when(!t.busy, |d| d.child(feed::toggle(b, cx)))
                     .when(t.patch.is_some() && !t.busy, |d| {
                         d.child(
                             button("review-refresh", "Refresh", false, cx, |r, w, cx| {
@@ -1138,7 +1141,9 @@ impl Root {
                         )
                     }),
             )
-            .child(
+            .child(feed::body(
+                b,
+                available,
                 div()
                     .id("tool-body")
                     .flex_1()
@@ -1147,14 +1152,21 @@ impl Root {
                     .px_4()
                     .pb_4()
                     .child(div().mx_auto().child(content)),
-            )
+                cx,
+            ))
             .child(
                 div()
                     .border_t_1()
                     .border_color(color::border())
                     .px_4()
                     .py_2()
-                    .child(crate::keycap::guide(if t.inbox() {
+                    .child(crate::keycap::guide(if b.feed.open() {
+                        &[
+                            ("↑↓", "Activity"),
+                            ("Enter", "Open terminal"),
+                            ("Esc", "Close feed"),
+                        ]
+                    } else if t.inbox() {
                         &[
                             ("↑↓", "Select"),
                             ("Tab", "Filter"),

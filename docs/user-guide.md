@@ -394,6 +394,25 @@ and preserves your working copy. Refresh if the file or branch changed.
 For locked or detached worktrees, binary files, clipped lines and
 untracked files, use Git directly.
 
+### Follow agent activity
+
+Click **Activity** on the dashboard, in Inbox, History, Worktrees or Review.
+Press **F** when the dashboard has keyboard focus. In a narrow window the
+feed temporarily fills the content area. **Esc** closes the feed and returns
+to the previous view. The shortcut leaves text fields and launch dialogs
+alone.
+
+Use **↑↓** to select a report, **Home** or **End** to jump to the newest
+or oldest, and **Enter** to open the original session if available.
+**W** switches the window scope. This window includes sessions still
+reporting there. All windows can also show unavailable sessions. Opening
+an earlier event takes you to the live terminal in its current state.
+
+The feed keeps the last 128 observed status changes in memory while Agents
+is enabled. It skips progress-only updates. Privacy mode hides workspace
+and pane labels. Disabling Agents or quitting rmux clears the feed.
+Saving history is optional and separate.
+
 ### Search agent history
 
 History starts off. To keep local session summaries after closing a

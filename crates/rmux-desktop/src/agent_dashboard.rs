@@ -1,4 +1,6 @@
 //! The overview never sends input to a reporting terminal.
+#[path = "agent_feed.rs"]
+pub(crate) mod feed;
 #[path = "agent_git.rs"]
 mod git;
 #[path = "agent_tools.rs"]
@@ -59,6 +61,7 @@ struct Card {
 
 pub(super) struct Dashboard {
     tools: tools::Tools,
+    feed: feed::Panel,
     cards: Vec<Card>,
     selected: Option<EntityId>,
     stale: bool,
@@ -178,6 +181,7 @@ impl WorkspaceWindow {
         });
         self.dashboard = Some(Dashboard {
             tools: tools::Tools::default(),
+            feed: feed::Panel::default(),
             cards: Vec::new(),
             selected: None,
             stale: false,
@@ -311,7 +315,8 @@ impl WorkspaceWindow {
             cx.notify();
         }
         board.tools.sync_inbox(&cards, board.local);
-        if board.reconcile(cards) {
+        let activity_changed = board.feed.changed(cx);
+        if board.reconcile(cards) || activity_changed {
             cx.notify();
         }
         self.update_agent_stats(cx);
@@ -349,11 +354,19 @@ impl WorkspaceWindow {
     }
 
     fn dashboard_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if !key.modifiers.modified() && self.activity_key(&key.key, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let Some(board) = self.dashboard.as_mut() else {
             return;
         };
-        let key = &event.keystroke;
         let m = key.modifiers;
+        if board.feed.open() && board.focus.is_focused(window) && !board.tools.dialog() && m.shift {
+            return;
+        }
         if board.tools.active()
             || (!m.modified() && matches!(key.key.as_str(), "i" | "n" | "g" | "h"))
         {
@@ -555,11 +568,12 @@ impl WorkspaceWindow {
         }
         let width =
             f32::from(window.viewport_size().width) - if self.sidebar { sidebar_width } else { 0. };
-        board.columns = if width < 640. {
+        let grid_width = board.feed.width(width);
+        board.columns = if grid_width < 640. {
             1
-        } else if width < 1120. {
+        } else if grid_width < 1120. {
             2
-        } else if width < 1480. {
+        } else if grid_width < 1480. {
             3
         } else {
             4
@@ -632,6 +646,7 @@ impl WorkspaceWindow {
                     .child(crate::keycap::cap((index + 1).to_string())),
             );
         }
+        filters = filters.child(feed::toggle(board, cx).ml_auto());
         let mut grid = div()
             .id("agent-grid")
             .flex_1()
@@ -964,7 +979,7 @@ impl WorkspaceWindow {
                 d.child(div().px_3().pb_2().child(tools::actions(board, width, cx)))
             })
             .child(filters)
-            .child(grid)
+            .child(feed::body(board, width, grid, cx))
             .child(
                 div()
                     .px_3()
@@ -979,7 +994,13 @@ impl WorkspaceWindow {
                     .border_t_1()
                     .border_color(color::border())
                     .child(
-                        crate::keycap::guide(if board.stale {
+                        crate::keycap::guide(if board.feed.open() {
+                            &[
+                                ("↑↓", "Activity"),
+                                ("Enter", "Open terminal"),
+                                ("Esc", "Close feed"),
+                            ]
+                        } else if board.stale {
                             &[
                                 ("", "Selection changed"),
                                 ("Enter", "Confirm highlighted card"),
