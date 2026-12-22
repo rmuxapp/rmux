@@ -1,11 +1,12 @@
 "use strict";
 const el = id => document.getElementById(id);
-let session, timer;
+let session, timer, alertError = "";
 const tail = location.protocol === "https:";
 let invitation = location.hash.slice(1);
 if (location.hash) history.replaceState(null, "", "/");
-async function request(path, key) {
+async function request(path, key, endpoint) {
     const headers = { "X-rmux": "1" };
+    if (endpoint) headers["X-Rmux-Push"] = endpoint;
     if (key) headers.Authorization = "Bearer " + key;
     return fetch(path, {
         method: "POST", headers, redirect: "error", cache: "no-store",
@@ -13,6 +14,7 @@ async function request(path, key) {
     });
 }
 function clearView(message) {
+    el("alerts").hidden = true;
     el("status").textContent = message;
     el("agents").replaceChildren();
     el("code").hidden = true;
@@ -21,8 +23,10 @@ function clearView(message) {
 function reset(message) {
     clearTimeout(timer);
     session = undefined;
+    alertError = "";
     clearView(message);
     el("host").textContent = "Devices";
+    el("invite").hidden = !tail;
     el("pairing").hidden = tail;
     el("leave").hidden = true;
 }
@@ -69,6 +73,7 @@ async function poll(peer) {
             if (peer !== session || document.hidden) return;
             if (peer.host !== data.host) return reset("Host changed. Pair again.");
             render(data.reports);
+            showAlerts(data.alerts);
         }
     } catch {
         if (peer !== session || document.hidden) return;
@@ -79,6 +84,7 @@ async function poll(peer) {
     if (peer === session && !document.hidden) timer = setTimeout(() => poll(peer), 2000);
 }
 async function pair(secret) {
+    el("invite").hidden = true;
     el("pair").disabled = true;
     try {
         const response = await request(tail ? "/claim" : "/pair", secret);
@@ -96,6 +102,15 @@ async function pair(secret) {
 }
 if (tail) {
     reset("Scan a new code from Agents → Devices.");
+    el("invite").onsubmit = event => {
+        event.preventDefault();
+        const value = el("link").value.trim();
+        el("link").value = "";
+        const prefix = location.origin + "/#";
+        if (value.startsWith(prefix) && /^[a-f0-9]{64}$/.test(value.slice(prefix.length))) {
+            pair(value.slice(prefix.length));
+        } else reset("Use a new invitation for this exact host and port.");
+    };
     if (/^[a-f0-9]{64}$/.test(invitation)) {
         clearView("Connecting over Tailscale…");
         pair(invitation);
@@ -120,3 +135,62 @@ document.addEventListener("visibilitychange", () => {
         poll(session);
     }
 });
+
+function showAlerts(info) {
+    if (!tail || !info) return;
+    el("alerts").hidden = false;
+    const supported = "Notification" in window && "serviceWorker" in navigator && "PushManager" in window;
+    el("toggle").hidden = !supported && !info.active;
+    el("toggle").textContent = info.active ? "Turn off alerts" : "Enable alerts";
+    el("notice").textContent = alertError || (info.active
+        ? "On for this device until sharing ends. Closing this tab leaves alerts on."
+        : !supported ? "Use a Web Push browser. On iPhone, add this page to the Home Screen, open it there and paste a fresh invitation."
+        : info.failed ? "Delivery failed. Enable alerts again to retry."
+        : "Get a generic notification for blocked, quiet or failed agents. Your browser’s push service sees the timing and host IP. No agent details are sent.");
+    el("toggle").onclick = () => toggleAlerts(info);
+}
+async function toggleAlerts(info) {
+    const key = session?.key;
+    if (!key || el("toggle").disabled) return;
+    el("toggle").disabled = true;
+    alertError = "";
+    let created;
+    try {
+        if (info.active) {
+            if (!(await request("/mute", key)).ok) throw Error();
+            info.active = false;
+            info.failed = false;
+            const registration = await navigator.serviceWorker?.getRegistration().catch(() => null);
+            const subscription = await registration?.pushManager?.getSubscription().catch(() => null);
+            if (subscription?.options?.applicationServerKey &&
+                btoa(String.fromCharCode(...new Uint8Array(subscription.options.applicationServerKey))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") === info.public) {
+                await subscription.unsubscribe().catch(() => {});
+            }
+        } else {
+            if (await Notification.requestPermission() !== "granted") {
+                alertError = "Notifications are off. Check this site’s browser permissions.";
+                return;
+            }
+            await navigator.serviceWorker.register("/worker.js");
+            const registration = await navigator.serviceWorker.ready;
+            if (session?.key !== key) return;
+            const old = await registration.pushManager.getSubscription();
+            if (session?.key !== key) return;
+            if (old && !window.confirm("Replace the existing push subscription for this address? Other tabs using it will stop receiving alerts.")) return;
+            if (old && !(await old.unsubscribe())) throw Error();
+            const bytes = atob(info.public.replace(/-/g, "+").replace(/_/g, "/") + "=");
+            created = await registration.pushManager.subscribe({
+                userVisibleOnly: true, applicationServerKey: Uint8Array.from(bytes, c => c.charCodeAt(0))
+            });
+            if (session?.key !== key || !(await request("/alerts", key, created.endpoint)).ok) throw Error();
+            info.active = true;
+            info.failed = false;
+        }
+    } catch {
+        if (created) await created.unsubscribe().catch(() => {});
+        alertError = "Could not change alerts. Check your connection and browser support.";
+    } finally {
+        el("toggle").disabled = false;
+        if (session?.key === key && !document.hidden) showAlerts(info);
+    }
+}

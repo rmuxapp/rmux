@@ -18,3 +18,6 @@ button:focus-visible {outline:3px solid #b7a6fa; outline-offset:3px}
 [data-state=Error] span {color:#ff949c}
 [data-state=Done] span {color:#96d8a5}
 progress {display:block; width:100%; height:.55rem; margin-top:.8rem; accent-color:#b7a6fa}
+#notice, label {font-size:.9rem; color:#b6b6c4}
+#link {width:100%; margin:.6rem 0; color:inherit; background:#1b1e26; padding:.8rem; border:1px solid #555566; border-radius:.65rem; font:inherit}
+#toggle {color:#c7bbff}

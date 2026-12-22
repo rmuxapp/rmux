@@ -81,7 +81,14 @@ simulated tailnet requests. A headless phone page at 390 × 780 with mocked
 HTTPS responses verified fragment removal, layout, revocation and reload.
 Live Serve, certificate issuance, scanning with a phone and actual process
 teardown on a real tailnet remain unverified.
-Push delivery, terminal access, launch and resume remain open.
+Web Push for attention transitions has per-device desktop permission and
+browser opt-in. Eleven focused tests passed, including provider URL checks,
+signature verification, empty content, rate limiting, mute and revocation.
+A 390 × 780 headless browser fixture with mocked push APIs covered enabling
+and muting alerts and removing the dashboard after revocation. Offscreen
+GPUI covered the paired device row. Live delivery, browser subscriptions,
+Home Screen installation and physical background wake remain unverified.
+Remote terminal access, launch and resume remain open.
 
 GitHub in Worktrees previews origin locally, then requests an explicit read
 of open issues, pull requests and combined check states. Fixture tests cover

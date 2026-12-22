@@ -30,6 +30,7 @@ impl Root {
                     }
                     let record = &status.record;
                     reports.push(Report {
+                        terminal: pane.entity_id().as_u64(),
                         workspace: index + 1,
                         tab: tab_no + 1,
                         pane: pane_no + 1,
@@ -126,6 +127,53 @@ impl Root {
         if let Some(host) = &self.remote {
             let info = host.info();
             match key {
+                "b" if info.tail.is_some() => {
+                    let Some((code, _, alerts)) = info
+                        .devices
+                        .get(self.dashboard.as_ref().unwrap().tools.index)
+                    else {
+                        return;
+                    };
+                    if alerts.is_some() {
+                        let _ = host.alerts(code, false);
+                        return;
+                    }
+                    let code = code.clone();
+                    let Some(permit) = cx.global::<PromptGate>().acquire() else {
+                        return;
+                    };
+                    let msg = format!(
+                        "Device {code} can opt in to generic attention alerts until sharing ends. Your computer will contact the browser’s push service, which can see your IP and alert timing. No agent content is sent. Already queued alerts can still arrive after revocation."
+                    );
+                    let answer = w.prompt(
+                        PromptLevel::Warning,
+                        "Allow phone alerts?",
+                        Some(&msg),
+                        &["Cancel", "Allow alerts"],
+                        cx,
+                    );
+                    cx.spawn_in(w, async move |root, cx| {
+                        let ok = matches!(answer.await, Ok(1));
+                        drop(permit);
+                        if ok {
+                            let _ = root.update(cx, |r, cx| {
+                                if agent_tasks::path(cx).as_ref() == Some(&profile)
+                                    && r.dashboard
+                                        .as_ref()
+                                        .is_some_and(|b| b.tools.page == Page::Devices)
+                                    && let Some(h) = &r.remote
+                                    && h.info().host == info.host
+                                    && h.alerts(&code, true).is_err()
+                                {
+                                    r.tool().message =
+                                        "Cannot enable alerts. Check the paired device.".into();
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 "p" => host.invite(),
                 "n" => {
                     if let Some(code) = info.pending {
@@ -185,7 +233,7 @@ impl Root {
                     };
                 }
                 "delete" | "backspace" => {
-                    if let Some((code, _)) = info
+                    if let Some((code, _, _)) = info
                         .devices
                         .get(self.dashboard.as_ref().unwrap().tools.index)
                     {
@@ -351,7 +399,7 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
     if info.devices.is_empty() {
         body = body.child(muted("No devices have access."))
     }
-    for (i, (code, online)) in info.devices.into_iter().enumerate() {
+    for (i, (code, online, alerts)) in info.devices.into_iter().enumerate() {
         let revoke = code.clone();
         body = body.child(
             row()
@@ -363,9 +411,26 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
                     move |r, _, _| r.tool().index = i,
                 ))
                 .child(if online {
-                    badge("Connected", color::success())
+                    badge("Connected", color::success()).ml_2().mr_2()
                 } else {
-                    badge("Offline", color::muted())
+                    badge("Offline", color::muted()).ml_2().mr_2()
+                })
+                .when(info.tail.is_some(), |d| {
+                    let label = alerts.map_or("Allow alerts", |_| "Disable alerts");
+                    d.when_some(alerts, |d, s| d.child(muted(s).mr_2())).child(
+                        button(("device-alerts", i), label, false, cx, move |r, w, cx| {
+                            if r.remote
+                                .as_ref()
+                                .and_then(|h| h.info().devices.get(i).cloned())
+                                .is_some_and(|d| d.0 == code)
+                            {
+                                r.tool().index = i;
+                                r.device_key("b", w, cx)
+                            }
+                        })
+                        .mr_2()
+                        .when(t.index == i, |d| d.child(crate::keycap::cap("B"))),
+                    )
                 })
                 .child(
                     button(("revoke", i), "Revoke", false, cx, move |r, _, _| {

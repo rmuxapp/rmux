@@ -1,4 +1,6 @@
 //! Window-scoped read-only status over loopback or an explicit Serve session.
+#[path = "agent_push.rs"]
+mod push;
 #[cfg(unix)]
 #[path = "agent_serve.rs"]
 pub(crate) mod serve_proxy;
@@ -26,6 +28,8 @@ fn random<const N: usize>() -> Result<String> {
 }
 #[derive(serde::Serialize)]
 pub struct Report {
+    #[serde(skip)]
+    pub terminal: u64,
     pub workspace: usize,
     pub tab: usize,
     pub pane: usize,
@@ -34,6 +38,7 @@ pub struct Report {
     pub progress: Option<u8>,
 }
 struct Grant {
+    alerts: Option<push::Alerts>,
     key: String,
     code: String,
     expires: Instant,
@@ -146,6 +151,7 @@ impl State {
         let json = serde_json::json!({"key":key,"code":code,"host":self.host}).to_string();
         self.invite = None;
         self.pending = Some(Grant {
+            alerts: None,
             code,
             key,
             expires,
@@ -170,7 +176,7 @@ impl State {
         peer.last = now;
         (
             200,
-            serde_json::json!({"host":self.host,"reports":self.reports}).to_string(),
+            serde_json::json!({"host":self.host,"reports":self.reports,"alerts":peer.alerts.as_ref().map(push::Alerts::status)}).to_string(),
         )
     }
 }
@@ -189,7 +195,7 @@ pub struct Info {
     pub minutes: u64,
     pub inviting: bool,
     pub pending: Option<String>,
-    pub devices: Vec<(String, bool)>,
+    pub devices: Vec<(String, bool, Option<&'static str>)>,
 }
 impl Host {
     pub fn start(profile: PathBuf) -> Result<Self> {
@@ -263,6 +269,7 @@ impl Host {
         {
             return false;
         }
+        push::schedule(&mut state, &reports);
         state.reports = reports;
         state.updated = now;
         true
@@ -295,6 +302,7 @@ impl Host {
                     (
                         g.code.clone(),
                         now.duration_since(g.last) < Duration::from_secs(10),
+                        g.alerts.as_ref().map(push::Alerts::label),
                     )
                 })
                 .collect(),
@@ -305,6 +313,22 @@ impl Host {
     }
     pub fn approve(&self, code: &str) -> bool {
         self.lock().approve(code, Instant::now())
+    }
+    pub fn alerts(&self, code: &str, enabled: bool) -> Result<()> {
+        let mut s = self.lock();
+        s.prune(Instant::now());
+        ensure!(s.tail.is_some());
+        let device = s
+            .devices
+            .iter_mut()
+            .find(|d| d.code == code)
+            .context("Device expired")?;
+        if !enabled {
+            device.alerts = None;
+        } else if device.alerts.is_none() {
+            device.alerts = Some(push::Alerts::new()?);
+        }
+        Ok(())
     }
     pub fn revoke(&self, code: &str) {
         let mut state = self.lock();
@@ -323,6 +347,7 @@ impl Drop for Host {
     }
 }
 async fn serve(listener: tokio::net::TcpListener, port: u16, state: Shared) {
+    let _alerts = tokio::spawn(push::worker(state.clone()));
     let mut jobs = tokio::task::JoinSet::new();
     while let Ok((stream, addr)) = listener.accept().await {
         while jobs.try_join_next().is_some() {}
@@ -346,7 +371,7 @@ type Reply = Response<Full<Bytes>>;
 fn respond(status: u16, mime: &str, body: impl Into<Bytes>) -> Reply {
     Response::builder().status(status)
       .header("Content-Type",mime).header("Cache-Control","no-store")
-      .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+      .header("Content-Security-Policy","default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
       .header("Referrer-Policy","no-referrer").header("Cross-Origin-Resource-Policy","same-origin")
       .header("Cross-Origin-Opener-Policy","same-origin").header("X-Content-Type-Options","nosniff")
       .body(Full::new(body.into())).unwrap()
@@ -379,6 +404,16 @@ fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
                 200,
                 "text/html; charset=utf-8",
                 include_str!("remote/index.html"),
+            ),
+            "/worker.js" if state.tail.is_some() => respond(
+                200,
+                "text/javascript; charset=utf-8",
+                include_str!("remote/worker.js"),
+            ),
+            "/manifest.webmanifest" => respond(
+                200,
+                "application/manifest+json",
+                include_str!("remote/manifest.webmanifest"),
             ),
             "/app.js" => respond(
                 200,
@@ -418,6 +453,23 @@ fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
         "/status" => {
             let (code, data) = state.status(key, now);
             respond(code, "application/json", data)
+        }
+        "/alerts" | "/mute" if state.tail.is_some() => {
+            state.prune(now);
+            let Some(a) = state
+                .devices
+                .iter_mut()
+                .find(|d| d.matches(key))
+                .and_then(|d| d.alerts.as_mut())
+            else {
+                return deny();
+            };
+            if path == "/mute" {
+                a.unsubscribe();
+            } else if !header("x-rmux-push").is_some_and(|v| a.subscribe(v).is_ok()) {
+                return deny();
+            }
+            respond(204, "text/plain", "")
         }
         "/disconnect" => {
             state.devices.retain(|p| !p.matches(key));
@@ -558,6 +610,7 @@ mod tests {
         assert!(call("POST", "/status", key).starts_with("HTTP/1.1 202"));
         assert!(host.approve(code));
         assert!(host.update(vec![Report {
+            terminal: 98231,
             workspace: 1,
             tab: 1,
             pane: 2,

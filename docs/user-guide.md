@@ -349,6 +349,30 @@ starts off. Opening Devices alone starts nothing. Choose one method per window.
 4. Keep the tab open. If Serve stops, check Tailscale sign-in, HTTPS and
    permissions on the host before trying again.
 
+**Optional attention alerts over Tailscale**
+
+Select a paired device with **↑↓**, press **B** and confirm **Allow alerts**.
+On that phone, choose **Enable alerts** and grant the browser permission.
+On an iPhone, add the dashboard to the Home Screen, open it there, paste
+a fresh invitation for the same address, then allow alerts for the new
+device ID. Keep the invitation private and clear the clipboard after use.
+Only replace a subscription if other tabs at that address can stop receiving
+alerts.
+
+New Blocked, Error and Quiet states can trigger a generic notification.
+The host sends an empty Web Push request directly to a supported Apple,
+Google or Mozilla service. That service sees connection metadata including
+the host IP, subscription and timing. No terminal output, provider, agent
+name, task or device grant is included. The browser can show the site name
+on the lock screen. Delivery depends on browser and OS policy. Alerts within
+30 seconds are grouped, and a delivery failure requires enabling alerts again.
+
+Closing the tab leaves alerts enabled until sharing ends. The tab keeps its
+access key in memory only, so reopening the page requires pairing again.
+Choose **Turn off alerts** on the phone, press **B** again on the desktop
+to remove permission, or revoke the device. Already submitted alerts may
+still arrive. Remove browser notification permissions in site settings.
+
 **SSH**
 
 Press **P** and confirm **Start pairing** to listen on a random IPv4
