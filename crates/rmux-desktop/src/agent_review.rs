@@ -22,6 +22,7 @@ pub(super) struct Review {
     file_row: Option<usize>,
     layout: std::cell::Cell<Option<(f32, gpui::Pixels)>>,
     diff_scroll: ScrollHandle,
+    warning_jump: std::cell::Cell<Option<usize>>,
     page: usize,
     lines: usize,
     action: Option<&'static str>,
@@ -52,7 +53,7 @@ impl Review {
                 row += 1;
             }
         }
-        let lines = data.diff.as_ref().map_or(0, |text| text.lines().count());
+        let lines = data.preview.lines;
         Self {
             draft: None,
             check: Default::default(),
@@ -63,6 +64,7 @@ impl Review {
             file_row,
             layout: Default::default(),
             diff_scroll: ScrollHandle::new(),
+            warning_jump: Default::default(),
             page: 0,
             lines,
         }
@@ -87,6 +89,13 @@ impl Review {
         if self.page != target {
             self.page = target;
             self.diff_scroll = ScrollHandle::new();
+        }
+    }
+    fn jump_to_warning(&mut self) {
+        if let Some(line) = self.data.preview.first_warning {
+            self.page = line / LINES;
+            self.diff_scroll = ScrollHandle::new();
+            self.warning_jump.set(Some(line % LINES));
         }
     }
     fn file_page(&self, next: bool) -> Option<String> {
@@ -205,6 +214,7 @@ impl Root {
                     .clamp(-scroll.max_offset().height, px(0.));
                 scroll.set_offset(offset);
             }
+            "j" => review.jump_to_warning(),
             "s" => self.confirm_index(w, cx),
             "t" => self.open_check(w, cx),
             "h" => self.begin_handoff(w, cx),
@@ -244,6 +254,14 @@ pub(super) fn view(
         let scroll = review.scroll.clone();
         cx.defer_in(w, move |_, _, cx| {
             scroll.scroll_to_item(row);
+            cx.notify();
+        });
+    }
+    if let Some(line) = review.warning_jump.take() {
+        // The new page has no viewport bounds until the first prepaint.
+        let scroll = review.diff_scroll.clone();
+        cx.defer_in(w, move |_, _, cx| {
+            scroll.scroll_to_top_of_item(line);
             cx.notify();
         });
     }
@@ -417,6 +435,44 @@ pub(super) fn view(
                 .child(muted("Entire file")),
         );
     }
+    if let Some(line) = data.preview.first_warning {
+        let mut reasons = Vec::new();
+        if data.preview.clipped > 0 {
+            reasons.push(format!("{} clipped", data.preview.clipped));
+        }
+        if data.preview.controls > 0 {
+            reasons.push(format!("{} with escaped controls", data.preview.controls));
+        }
+        log = log.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .border_l_2()
+                .border_color(color::warning())
+                .pl_2()
+                .child(
+                    row().child(badge("Read only", color::warning())).child(
+                        button(
+                            "review-warning",
+                            format!("Jump to line {}", line + 1),
+                            false,
+                            cx,
+                            |r, _, _| {
+                                if let Some(v) = &mut r.tool().patch {
+                                    v.jump_to_warning();
+                                }
+                            },
+                        )
+                        .child(crate::keycap::cap("J")),
+                    ),
+                )
+                .child(muted(format!(
+                    "Diff lines · {}. Verify in Git.",
+                    reasons.join(" · ")
+                ))),
+        );
+    }
     if review.pages() > 1 {
         let mut nav = row().child(muted(format!(
             "Lines {}–{} of {}",
@@ -430,17 +486,24 @@ pub(super) fn view(
             } else {
                 review.page > 0
             } {
-                nav = nav.child(button(
-                    ("diff-page", i),
-                    if next { "Next" } else { "Previous" },
-                    false,
-                    cx,
-                    move |r, _, _| {
-                        if let Some(v) = &mut r.tool().patch {
-                            v.move_page(next);
-                        }
-                    },
-                ));
+                nav = nav.child(
+                    button(
+                        ("diff-page", i),
+                        if next { "Next" } else { "Previous" },
+                        false,
+                        cx,
+                        move |r, _, _| {
+                            if let Some(v) = &mut r.tool().patch {
+                                v.move_page(next);
+                            }
+                        },
+                    )
+                    .child(crate::keycap::cap(if next {
+                        "→"
+                    } else {
+                        "←"
+                    })),
+                );
             }
         }
         log = log.child(nav);
@@ -525,10 +588,7 @@ pub(super) fn view(
 }
 
 fn display_path(path: &str) -> String {
-    if path
-        .chars()
-        .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-    {
+    if path.chars().any(|c| c == '\t' || git::review_control(c)) {
         format!("{path:?}")
     } else {
         path.to_owned()
@@ -548,6 +608,23 @@ fn short_index(line: &str) -> Option<String> {
     Some(format!("index {}..{} {mode}", &before[..10], &after[..10]))
 }
 
+fn preview_text(line: &str) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    let (visible, _) = git::preview_line(line);
+    for c in visible.chars() {
+        if git::review_control(c) {
+            write!(text, "[U+{:04X}]", c as u32).unwrap();
+        } else {
+            text.push(c);
+        }
+    }
+    if visible.len() != line.len() {
+        text.push_str(" … [line clipped]");
+    }
+    text
+}
+
 fn diff_line(line: &str) -> Div {
     let index = short_index(line);
     let line = index.as_deref().unwrap_or(line);
@@ -562,18 +639,18 @@ fn diff_line(line: &str) -> Div {
         Some(b'-') => color::danger(),
         _ => color::foreground(),
     };
-    let mut text: String = line.chars().take(2048).collect();
-    if text.len() < line.len() {
-        text.push_str(" … [line clipped]");
-    }
-    let spans = if !header && text.starts_with([' ', '+', '-']) {
+    let text = preview_text(line);
+    let escaped = line.chars().any(git::review_control);
+    let spans = if escaped {
+        Vec::new()
+    } else if !header && text.starts_with([' ', '+', '-']) {
         tokens(&text)
     } else {
         vec![]
     };
     div()
         .whitespace_nowrap()
-        .text_color(tint)
+        .text_color(if escaped { color::warning() } else { tint })
         .child(gpui::StyledText::new(text).with_highlights(spans))
 }
 
@@ -676,6 +753,27 @@ fn tokens(line: &str) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
 mod tests {
     use super::{Branch, Review, display_path, git, short_index, tokens};
     #[test]
+    fn agent_review_visible_control_limits() {
+        let plain = "名".repeat(2048);
+        let ordinary = git::Preview::inspect(&format!("+\tlet café = 1;\r\n{plain}\n"));
+        assert_eq!(ordinary.first_warning, None);
+        assert_eq!(super::preview_text(&plain), plain);
+        assert_eq!(
+            super::preview_text("+\u{202e}text\r\u{1b}\u{2069}"),
+            "+[U+202E]text[U+000D][U+001B][U+2069]"
+        );
+        let many = "\u{200e}".repeat(257);
+        assert_eq!(
+            super::preview_text(&many),
+            format!("{} … [line clipped]", "[U+200E]".repeat(256))
+        );
+        let stats = git::Preview::inspect(&format!("ok\n{plain}a\u{2067}\n{many}\n"));
+        assert_eq!(
+            (stats.first_warning, stats.controls, stats.clipped),
+            (Some(1), 2, 2)
+        );
+    }
+    #[test]
     fn agent_review_navigation_and_unicode() {
         let mut r = Review::new(git::Review {
             scope: Branch,
@@ -689,6 +787,7 @@ mod tests {
             },
             paths: (0..18).map(|n| format!("src/{n}")).collect(),
             selected: Some(17),
+            preview: git::Preview::inspect(&"x\n".repeat(501)),
             diff: Ok("x\n".repeat(501)),
         });
         assert_eq!(r.files, 1);
@@ -811,6 +910,53 @@ mod keyboard {
         assert!(!staged.paths.contains(&name(14)));
         assert!(staged.paths.contains(&name(13)) && staged.paths.contains(&name(15)));
         assert!(path.join(name(14)).is_file());
+    }
+
+    #[gpui::test]
+    fn agent_review_jump_to_hidden_changes(cx: &mut gpui::TestAppContext) {
+        use crate::window_view::agent_ui_tests::{setup, workspace};
+        let (_dir, path) = git::fixture().unwrap();
+        let file = "checkout.ts";
+        let mut code = (1..=152)
+            .map(|i| format!("export const item{i} = {i};\n"))
+            .collect::<String>();
+        code.push_str("// Check \u{202e}price\u{202c} before payment\n");
+        code.push_str(&format!("const label = '{}';\n", "x".repeat(2050)));
+        code.push_str(&"validateTotal(cart);\n".repeat(32));
+        std::fs::write(path.join(file), &code).unwrap();
+        git::git(&path, &["add", file]).unwrap();
+        setup(cx);
+        let h = cx.add_window(workspace);
+        cx.simulate_window_resize(h.into(), gpui::size(gpui::px(1280.), gpui::px(880.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(h.into(), "ctrl-alt-a");
+        h.update(cx, |r, w, cx| {
+            r.show_agent_tools("g", Some(path.clone()), w, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for key in ["enter", "2", "down", "s", "j"] {
+            cx.simulate_keystrokes(h.into(), key);
+            cx.run_until_parked();
+        }
+        assert!(cx.pending_prompt().is_none());
+        h.update(cx, |r, _, _| {
+            let review = r.tool().patch.as_ref().unwrap();
+            assert_eq!(review.data.file(), Some(file));
+            assert_eq!(review.page, 1);
+            let warning = &review.data.preview;
+            assert_eq!((warning.controls, warning.clipped), (1, 1));
+            assert!(review.data.index_change().is_none());
+            let scroll = &review.diff_scroll;
+            let bounds = scroll
+                .bounds_for_item(warning.first_warning.unwrap() % super::LINES)
+                .unwrap();
+            assert!(
+                (bounds.top() + scroll.offset().y - scroll.bounds().top()).abs() <= gpui::px(1.)
+            );
+        })
+        .unwrap();
+        assert_eq!(git::git(&path, &["show", ":checkout.ts"]).unwrap(), code);
     }
 
     #[gpui::test]

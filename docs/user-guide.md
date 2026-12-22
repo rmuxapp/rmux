@@ -724,7 +724,15 @@ Use **Page Up** and **Page Down** to scroll within a diff page and
 **←→** to switch between pages of 120 lines. Press **R** to refresh
 or **Esc** to return to Worktrees. If a combined diff exceeds
 4 MiB, choose an individual file. Binary files have no text preview.
-Lines longer than 2,048 characters are clipped. Where available, test
+Review shows up to 2,048 characters per diff line. It displays embedded
+control characters and bidirectional formatting marks as Unicode codes
+such as `[U+202E]`. Tabs and ordinary line endings are preserved. If any
+line is clipped or contains these controls, a warning appears above the
+diff on every page. Press **J** to jump to the first affected diff line.
+The number counts from the start of the displayed patch, including Git
+headers. Select an individual file to check it separately.
+
+Where available, test
 summaries come from visible agent terminal output in the same directory.
 They can predate the current changes. Privacy mode hides these summaries.
 
@@ -736,8 +744,8 @@ and preserves your working copy. If the selected change disappears,
 checkout changes, press **Esc**, refresh Worktrees and review again.
 On Unix, rmux also compares the Git directory's filesystem identity to
 detect a replacement clone at the same path.
-For locked or detached worktrees, binary files, clipped lines and
-untracked files, use Git directly.
+For locked or detached worktrees, binary files, files with preview
+warnings and untracked files, use Git directly.
 
 #### Run a test from Review
 

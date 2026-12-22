@@ -315,8 +315,8 @@ pub(super) fn verify_handoff(spec: &crate::agent_tasks::Spec) -> Result<()> {
     let Some(source) = &spec.review_source else {
         return Ok(());
     };
-    let current = task_checkout(&spec.directory)
-        .context("Review checkout unavailable. Reopen Worktrees.")?;
+    let current =
+        task_checkout(&spec.directory).context("Review checkout unavailable. Reopen Worktrees.")?;
     ensure!(
         &current == source && !current.git_dir.join("locked").try_exists()?,
         "Review checkout changed or locked. Restore the original branch and checkout or create a new handoff."
@@ -421,6 +421,60 @@ pub(super) enum ReviewScope {
     Unstaged,
 }
 
+const REVIEW_LINE_LIMIT: usize = 2048;
+
+// A patch is untrusted text. Keep ordinary tabs and CRLF line endings, but
+// never let terminal controls or bidi overrides affect the displayed code.
+pub(super) fn review_control(c: char) -> bool {
+    (c.is_control() && c != '\t')
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+// Count the eight visible characters of each [U+XXXX] escape against
+// the same budget as ordinary text. Check controls beyond the cutoff too.
+pub(super) fn preview_line(line: &str) -> (&str, bool) {
+    let mut remaining = REVIEW_LINE_LIMIT;
+    let mut controls = false;
+    for (offset, c) in line.char_indices() {
+        let escape = review_control(c);
+        controls |= escape;
+        let cost = if escape { 8 } else { 1 };
+        if remaining < cost {
+            return (
+                &line[..offset],
+                controls || line[offset..].chars().any(review_control),
+            );
+        }
+        remaining -= cost;
+    }
+    (line, controls)
+}
+
+#[derive(Default)]
+pub(super) struct Preview {
+    pub lines: usize,
+    pub first_warning: Option<usize>,
+    pub clipped: usize,
+    pub controls: usize,
+}
+
+impl Preview {
+    pub fn inspect(diff: &str) -> Self {
+        let mut preview = Self::default();
+        for (i, line) in diff.lines().enumerate() {
+            preview.lines += 1;
+            let (visible, controls) = preview_line(line);
+            let clipped = visible.len() != line.len();
+            if controls || clipped {
+                preview.first_warning.get_or_insert(i);
+                preview.controls += usize::from(controls);
+                preview.clipped += usize::from(clipped);
+            }
+        }
+        preview
+    }
+}
+
 pub(super) struct Review {
     pub checkout: Checkout,
     pub locked: bool,
@@ -428,6 +482,7 @@ pub(super) struct Review {
     pub paths: Vec<String>,
     pub selected: Option<usize>,
     pub diff: Result<String>,
+    pub preview: Preview,
     pub head: String,
 }
 
@@ -510,6 +565,7 @@ pub(super) fn read_review(
         scope,
         paths,
         selected,
+        preview: diff.as_deref().map(Preview::inspect).unwrap_or_default(),
         diff,
         head,
     })
@@ -539,7 +595,7 @@ impl Review {
             || !diff.starts_with("diff --git ")
             || self.binary_file()
             || diff.contains("\ndiff --git ")
-            || diff.lines().any(|l| l.chars().nth(2048).is_some())
+            || self.preview.first_warning.is_some()
         {
             return None;
         }
@@ -638,6 +694,33 @@ pub(super) fn replace_fixture(dir: &Path, repo: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_git_review_index_preview_guards() -> Result<()> {
+        let (_dir, repo) = fixture()?;
+        let name = "shared file";
+        let read = || review(&repo, &repo, ReviewScope::Unstaged, Some(name));
+        let write = |content: &str| std::fs::write(repo.join(name), content);
+        write("ordinary\ttext\n")?;
+        let pending = read()?.index_change().unwrap();
+        write("cost\u{202e}only\u{202c}\n")?;
+        let controls = read()?;
+        assert_eq!(
+            (controls.preview.controls, controls.preview.clipped),
+            (1, 0)
+        );
+        assert!(controls.index_change().is_none());
+        assert!(pending.apply(&repo, "main").is_err());
+        write(&"名".repeat(REVIEW_LINE_LIMIT))?;
+        let clipped = read()?;
+        assert_eq!((clipped.preview.controls, clipped.preview.clipped), (0, 1));
+        assert!(clipped.index_change().is_none());
+        // The leading plus is part of the displayed line.
+        write(&"名".repeat(REVIEW_LINE_LIMIT - 1))?;
+        assert_eq!(read()?.action(), Some("Stage"));
+        assert!(git(&repo, &["diff", "--cached"])?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn agent_git_review_locked_and_removed_file() -> Result<()> {
         let (_dir, repo) = fixture()?;

@@ -1415,3 +1415,18 @@ covered bursts, resizing, switching privacy while reading, a picker already
 open and the menu snapshot. Offscreen dark (1260 × 780) and light (740 ×
 850) renders used synthetic reports. The native menu popover and physical
 trackpad were not exercised.
+
+### Phase 1 follow-up — Review preview warnings
+
+Review counts clipped lines and lines with escaped controls across the
+entire patch. J jumps to the first affected diff line across pages.
+Embedded control characters and directional formatting marks are displayed
+as Unicode codes. Affected files have no Stage or Unstage action.
+
+All 22 focused Git, Review and handoff tests and the macOS development
+build passed. Temporary repositories covered a pending index change after
+a new edit, ordinary tabs, both sides of the 2,048-character limit and
+the absence of an index prompt for a staged fixture. Offscreen GPUI
+renders at 1280 × 880 dark and 740 × 850 light showed the jump to line
+159 of 192. The fixture's staged bytes were unchanged. This check covers
+specific controls and clipping, not all visually similar Unicode text.
