@@ -30,6 +30,8 @@ impl Provider {
         {
             return false;
         }
+        // Tokens after the options terminator are literal prompt text.
+        let args = args.split(|arg| arg == "--").next().unwrap_or_default();
         match self {
             Self::Claude => {
                 std::env::var("RMUX_CLAUDE_INTEGRATION").as_deref() != Ok("0")
@@ -535,7 +537,12 @@ pub fn scheduled(args: &[OsString]) -> Result<i32, String> {
     }) {
         return Err("Invalid scheduled prompt.".into());
     }
-    launch_at(provider, rest, path, Some(expected))
+    // The private schedule protocol carries a validated prompt separately
+    // from any reviewed options. Keep it positional at the provider boundary.
+    let mut args = rest[..rest.len() - 1].to_vec();
+    args.push("--".into());
+    args.push(prompt.clone());
+    launch_at(provider, &args, path, Some(expected))
 }
 
 fn launch_at(

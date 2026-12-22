@@ -1101,7 +1101,7 @@ mod tests {
         cx.simulate_keystrokes(h.into(), "e x shift-enter y enter s");
         cx.run_until_parked();
         cx.simulate_keystrokes(h.into(), "a");
-        let expected = format!("codex\n{task}\n\nProject notes supplied by the user:\nx\ny\n");
+        let expected = format!("codex\n--\n{task}\n\nProject notes supplied by the user:\nx\ny\n");
         let client = dir.path().join("client");
         fs::write(
             &client,

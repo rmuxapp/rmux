@@ -1516,3 +1516,23 @@ Offscreen GPUI used a background test terminal on the dashboard and in
 the wide agent view at 1190 × 820 dark. The narrow 760 × 780 light view
 showed the Summary tab after pressing Shift-Command-J. The replay used
 sample output and usage values from the offline test.
+
+### Literal prompts and provider isolation
+
+Manual tasks, team members, device-approved tasks and scheduled launches
+separate the prompt from provider options with `--`. Resume replaces that
+separator with the provider's explicit resume argument after validating
+the session ID. Hook selection ignores command names after the separator.
+
+The macOS offline test verified that Claude Code 2.1.263 received
+`resume` and Codex CLI 0.179.0 received `review` as the final user message.
+Both sent the earlier assistant answer before the next user message.
+The development build, 12 CLI tests, 11 dashboard and recovery tests,
+the scheduled launcher PTY and both provider integration scripts passed.
+
+A separate Codex server in a temporary profile accepted an authenticated
+loopback connection and completed a synthetic request. It emitted native
+terminal status but no rmux hook events, usage or recovery identity.
+This server did not inherit the launching terminal's environment. The
+macOS sandbox blocked automatic daemon management at the process check,
+so default daemon behavior is still unverified.

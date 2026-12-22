@@ -3048,6 +3048,12 @@ fn agent_command(provider: usize, task: &str) -> Result<Vec<std::ffi::OsString>>
     Ok(argv)
 }
 fn client_command(client: PathBuf, provider: usize, task: &str) -> Result<Vec<std::ffi::OsString>> {
+    let [client, name] = client_prefix(client, provider)?;
+    // Both CLIs also accept subcommands such as "resume". A task is
+    // always one positional prompt, including when it names a command.
+    Ok(vec![client, name, "--".into(), task.into()])
+}
+fn client_prefix(client: PathBuf, provider: usize) -> Result<[std::ffi::OsString; 2]> {
     ensure!(
         client.is_file(),
         "Install rmuxctl beside rmux to launch agents"
@@ -3059,7 +3065,7 @@ fn client_command(client: PathBuf, provider: usize, task: &str) -> Result<Vec<st
         1 => "claude",
         _ => anyhow::bail!("Unknown provider"),
     };
-    Ok(vec![client.into_os_string(), name.into(), task.into()])
+    Ok([client.into_os_string(), name.into()])
 }
 
 #[cfg(test)]
@@ -3172,7 +3178,7 @@ mod tests {
         cx.update(|cx| assert!(terminal.read(cx).agent_usage.is_none()));
         for _ in 0..100 {
             if std::fs::read_to_string(dir.path().join("received")).ok()
-                == Some(format!("codex\n{task}\n"))
+                == Some(format!("codex\n--\n{task}\n"))
             {
                 return;
             }

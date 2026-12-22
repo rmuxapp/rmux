@@ -271,9 +271,10 @@ impl Target {
     }
     pub fn argv(&self, mut command: Vec<OsString>) -> Result<Vec<OsString>> {
         ensure!(
-            command.len() == 3
+            command.len() == 4
                 && command[1].to_str() == Some(&self.provider)
-                && command[2].to_str() == Some(&self.id)
+                && command[2] == "--"
+                && command[3].to_str() == Some(&self.id)
                 && rmux_protocol::valid_session_id(&self.id),
             "Unexpected resume arguments"
         );
@@ -282,7 +283,7 @@ impl Target {
             "claude" => "--resume",
             _ => anyhow::bail!("Unsupported provider"),
         };
-        command.insert(2, flag.into());
+        command[2] = flag.into();
         Ok(command)
     }
 }
@@ -587,11 +588,11 @@ mod tests {
             fs::write(&transcript, b"replacement")?;
             assert_ne!(identity, t.check(&project, &profile)?);
             assert!(t.live() && Capture::bind(index, &mut vec![])?.reserve(&t).is_err());
-            let argv = t.argv(vec!["rmuxctl".into(), app.into(), id.into()])?;
+            let argv = t.argv(vec!["rmuxctl".into(), app.into(), "--".into(), id.into()])?;
             assert_eq!(argv[2], if app == "codex" { "resume" } else { "--resume" });
             assert_eq!(argv[3], id);
             assert!(
-                t.argv(vec!["rmuxctl".into(), app.into(), "--last".into()])
+                t.argv(vec!["rmuxctl".into(), app.into(), "--".into(), "--last".into()])
                     .is_err()
             );
             assert!(t.check(root.path(), &profile).is_err());

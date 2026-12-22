@@ -25,7 +25,7 @@ fn scheduled_provider_uses_reviewed_alias_and_never_falls_back() {
         symlink(&target, &alias).unwrap();
         let id = scheduled_identity(&alias.metadata().unwrap());
         executable(&root.join(provider), "echo unexpected > fallback");
-        let invoke = || {
+        let invoke = |args: &[&str]| {
             Command::new(env!("CARGO_BIN_EXE_rmuxctl"))
                 .env_clear()
                 .env("PATH", root)
@@ -33,21 +33,28 @@ fn scheduled_provider_uses_reviewed_alias_and_never_falls_back() {
                 .args([SCHEDULED_LAUNCH, provider])
                 .arg(&alias)
                 .arg(&id)
-                .args(["--model", "test-1", "Review $(false) and 'quotes'"])
+                .args(args)
                 .output()
                 .unwrap()
         };
-        let ok = invoke();
+        let literal = invoke(&["resume"]);
+        assert!(literal.status.success(), "{literal:?}");
+        assert_eq!(
+            String::from_utf8(literal.stdout).unwrap(),
+            format!("{}\n--\nresume\n", alias.display())
+        );
+        let reviewed_args = ["--model", "test-1", "Review $(false) and 'quotes'"];
+        let ok = invoke(&reviewed_args);
         assert!(ok.status.success(), "{ok:?}");
         assert_eq!(
             String::from_utf8(ok.stdout).unwrap(),
             format!(
-                "{}\n--model\ntest-1\nReview $(false) and 'quotes'\n",
+                "{}\n--model\ntest-1\n--\nReview $(false) and 'quotes'\n",
                 alias.display()
             )
         );
         let reject = || {
-            let out = invoke();
+            let out = invoke(&reviewed_args);
             assert_eq!(out.status.code(), Some(2), "{out:?}");
             assert!(String::from_utf8_lossy(&out.stderr).contains("changed"));
             assert!(!root.join("fallback").exists());

@@ -268,12 +268,18 @@ fn scheduled_command(
     model: &str,
 ) -> Result<Vec<OsString>> {
     Review::check_model(model)?;
-    let mut args = client_command(client.to_owned(), provider, task)?;
-    args.insert(1, rmux_protocol::SCHEDULED_LAUNCH.into());
-    args.splice(3..3, [program.as_os_str().to_owned(), identity.into()]);
+    let [client, name] = client_prefix(client.to_owned(), provider)?;
+    let mut args = vec![
+        client,
+        rmux_protocol::SCHEDULED_LAUNCH.into(),
+        name,
+        program.as_os_str().to_owned(),
+        identity.into(),
+    ];
     if !model.is_empty() {
-        args.splice(5..5, ["--model".into(), model.into()]);
+        args.extend([OsString::from("--model"), model.into()]);
     }
+    args.push(task.into());
     Ok(args)
 }
 
@@ -2725,7 +2731,7 @@ printf '%s\n' "$0" "$@" > received
             let log = run()?;
             assert_eq!(
                 fs::read_to_string(root.join("received")).unwrap_or_default(),
-                format!("{}\n--model\ntest-1\nReview $(false)\n", alias.display()),
+                format!("{}\n--model\ntest-1\n--\nReview $(false)\n", alias.display()),
                 "{log}"
             );
             fs::remove_file(root.join("received"))?;

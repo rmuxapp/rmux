@@ -851,7 +851,7 @@ mod tests {
             assert_eq!(
                 fs::read_to_string(file).unwrap(),
                 format!(
-                    "codex\n{}\n\n{}\n",
+                    "codex\n--\n{}\n\n{}\n",
                     m.original.spec.task,
                     crate::agent_channel::INSTRUCTIONS
                 )
@@ -913,7 +913,7 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         let output = retry[0].tree.path.join("received");
-        let expected = format!("claude\n{}\n", board.items[1].spec.task);
+        let expected = format!("claude\n--\n{}\n", board.items[1].spec.task);
         for _ in 0..100 {
             if fs::read_to_string(&output).is_ok_and(|text| text == expected) {
                 break;

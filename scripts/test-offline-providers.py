@@ -22,6 +22,20 @@ import uuid
 
 CLIENT = Path(__file__).resolve().parents[1] / "target/debug/rmuxctl"
 ANSWER = "Local fixture completed."
+PROMPTS = {"claude": "resume", "codex": "review"}
+
+
+def conversation(request):
+    for message in request.get("messages", request.get("input", [])):
+        if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
+            continue
+        content = message.get("content", [])
+        if isinstance(content, str):
+            yield message["role"], content
+        else:
+            for block in content:
+                if isinstance(block, dict) and "text" in block:
+                    yield message["role"], block["text"]
 
 
 def events(path, model):
@@ -60,10 +74,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path not in ("/v1/messages", "/responses") or not 0 < length < 2**20:
             self.send_error(404)
             return
-        body = self.rfile.read(length)
-        if ANSWER.encode() in body and b"Continue." in body:
-            self.server.continued.set()
-        model = json.loads(body)["model"]
+        request = json.loads(self.rfile.read(length))
+        messages = list(conversation(request))
+        if messages and messages[-1] == ("user", self.server.prompt):
+            self.server.literal.set()
+        if messages and messages[-1] == ("user", "Continue."):
+            if ("assistant", ANSWER) in messages[:-1]:
+                self.server.continued.set()
+        model = request["model"]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -86,6 +104,8 @@ def run(provider, root, server, env, profile, args, session=None):
                           ["sandbox-exec", "-p", profile, str(CLIENT), provider, *args], env)
             finally:
                 os._exit(127)
+        server.prompt = PROMPTS[provider]
+        server.literal = threading.Event()
         server.continued = threading.Event()
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
@@ -128,12 +148,15 @@ def run(provider, root, server, env, profile, args, session=None):
                     assert transcript.is_relative_to(root / ("." + provider)) and sid in transcript.name
                     captured = sid
                 if captured and restored and transcript.is_file() and b"idle" in states:
+                    if not session and not server.literal.is_set():
+                        continue
                     if session and (captured != session or not server.continued.is_set()):
                         continue
                     if metered and b"idle working done" in b" ".join(states):
                         return captured
             raise RuntimeError(f"{provider} resume={bool(session)} states={states} "
-                               f"continued={server.continued.is_set()} metered={metered} captured={bool(captured)} restored={restored}")
+                               f"literal={server.literal.is_set()} continued={server.continued.is_set()} "
+                               f"metered={metered} captured={bool(captured)} restored={restored}")
         finally:
             if os.waitpid(pid, os.WNOHANG)[0] == 0:
                 try:
@@ -201,8 +224,8 @@ trust_level="trusted"
             args = ["--no-daemon", "--no-alt-screen", "--sandbox", "read-only"]
             flag = "resume"
         context = provider, root, server, env, profile
-        sid = run(*context, [*args, "Reply only with OK."])
-        print(provider, "lifecycle, usage and session capture passed", flush=True)
+        sid = run(*context, [*args, "--", PROMPTS[provider]])
+        print(provider, "literal prompt, lifecycle, usage and session capture passed", flush=True)
         run(*context, [*args, flag, sid, "Continue."], sid)
         print(provider, "continued the same session with prior context", flush=True)
 
