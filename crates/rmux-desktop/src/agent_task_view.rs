@@ -13,6 +13,24 @@ use super::*;
 use crate::agent_tasks::{self as tasks, Action, Board, Change, Item, Phase, Spec};
 use tasks::workflows::Operation;
 
+fn scroll_page(scroll: &ScrollHandle, key: &str) -> bool {
+    if !matches!(key, "pageup" | "pagedown" | "home" | "end") {
+        return false;
+    }
+    let mut offset = scroll.offset();
+    let page = scroll.bounds().size.height * 0.85;
+    let bottom = -scroll.max_offset().height;
+    offset.y = match key {
+        "home" => px(0.),
+        "end" => bottom,
+        "pageup" => offset.y + page,
+        _ => offset.y - page,
+    }
+    .clamp(bottom, px(0.));
+    scroll.set_offset(offset);
+    true
+}
+
 pub(super) struct ReturnTo {
     file: PathBuf,
     id: u64,
@@ -178,10 +196,16 @@ impl Tasks {
             || self.dependency.is_some()
             || !self.trail.is_empty()
     }
+    pub(super) fn channel_guide(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        self.channel.as_ref().map(channels::Reader::guide)
+    }
     pub(super) fn reading_channel(&self) -> bool {
         self.channel.is_some()
     }
     pub(super) fn review_scroll(&self) -> Option<&ScrollHandle> {
+        if let Some(channel) = &self.channel {
+            return Some(channel.scroll());
+        }
         let panel = self.schedules.as_ref()?;
         Some(panel.review_scroll.as_ref().unwrap_or(&panel.page_scroll))
     }

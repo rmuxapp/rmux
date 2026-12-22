@@ -1835,13 +1835,8 @@ impl Root {
                         ]
                     } else if let Some(guide) = t.tasks.workflow_guide(cx) {
                         guide
-                    } else if t.tasks.reading_channel() {
-                        &[
-                            ("↑↓", "Member"),
-                            ("X", "Revoke"),
-                            ("Delete", "Close channel"),
-                            ("Esc", "Back"),
-                        ]
+                    } else if let Some(guide) = t.tasks.channel_guide() {
+                        guide
                     } else if t.tasks.reviewing_team() {
                         &[("Enter", "Confirm team"), ("Esc", "Back")]
                     } else if t.page == Page::Tasks {

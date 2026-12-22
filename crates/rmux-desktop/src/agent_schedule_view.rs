@@ -172,19 +172,7 @@ impl Root {
         let Some(s) = &mut t.tasks.schedules else {
             return false;
         };
-        if matches!(key, "pageup" | "pagedown" | "home" | "end") {
-            let scroll = s.review_scroll.as_ref().unwrap_or(&s.page_scroll);
-            let mut offset = scroll.offset();
-            let page = scroll.bounds().size.height * 0.85;
-            let bottom = -scroll.max_offset().height;
-            offset.y = match key {
-                "home" => px(0.),
-                "end" => bottom,
-                "pageup" => offset.y + page,
-                _ => offset.y - page,
-            }
-            .clamp(bottom, px(0.));
-            scroll.set_offset(offset);
+        if scroll_page(s.review_scroll.as_ref().unwrap_or(&s.page_scroll), key) {
             return true;
         }
         let board = &t.tasks.board;

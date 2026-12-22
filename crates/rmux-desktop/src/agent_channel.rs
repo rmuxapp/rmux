@@ -516,6 +516,13 @@ mod tests {
         io::{Read, Write},
         os::unix::{fs::PermissionsExt, net::UnixStream},
     };
+    #[cfg(feature = "ui-tests")]
+    impl Membership {
+        pub(crate) fn test_request(&self, operation: Value) -> Value {
+            let grant = self.room.lock().grants[&self.task].clone();
+            exchange(&self.room, json!({"grant":grant, "operation":operation})).unwrap()
+        }
+    }
     fn exchange(room: &Room, request: Value) -> Result<Value> {
         let mut stream = UnixStream::connect(&room.socket)?;
         stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;

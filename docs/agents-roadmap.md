@@ -1023,3 +1023,22 @@ response did not restore the old screen. A backward jump cleared it
 without user input. Screenshots used synthetic reports at 390 × 740 dark
 and 320 × 740 light. Both listeners were local. Physical sleep, mobile
 OS suspension, a real tailnet and Linux runtime remain unverified.
+
+### Phase 2 follow-up — inspecting matched posts
+
+In Team channel, select a member and press Enter to inspect the post
+that satisfied their latest wait. The reader shows the sender, every
+member whose latest wait matched that post and previews of the previous
+and next messages. Matching a sender and sequence does not establish that
+the message answers the question. Use the arrow keys to check context,
+M for the newest post and Esc to return to the same list position.
+
+The reader tracks the channel and post number. New arrivals cannot move
+the selection. When a post leaves the 64-message buffer or the channel
+closes, the reader drops the content from view. The selection stores no
+message body.
+
+macOS coverage includes a local rmuxctl client and a GPUI fixture with
+two waits matching one post, keyboard navigation, long-message scrolling,
+buffer rollover and closure. Offscreen dark and narrow light renders use
+synthetic messages. Live provider conversations remain unverified.

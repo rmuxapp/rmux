@@ -6,6 +6,10 @@ use std::sync::{Arc, Weak};
 pub(super) struct Reader {
     room: Weak<Room>,
     selected: Option<u64>,
+    // Keep only a sequence. An open post must expire with the channel buffer.
+    post: Option<u64>,
+    list_scroll: ScrollHandle,
+    post_scroll: ScrollHandle,
 }
 
 impl Reader {
@@ -13,6 +17,39 @@ impl Reader {
         Self {
             room: Arc::downgrade(room),
             selected: room.members().first().copied(),
+            post: None,
+            list_scroll: ScrollHandle::new(),
+            post_scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub(super) fn scroll(&self) -> &ScrollHandle {
+        if self.post.is_some() {
+            &self.post_scroll
+        } else {
+            &self.list_scroll
+        }
+    }
+    fn inspect(&mut self, sequence: u64) {
+        self.post = Some(sequence);
+        self.post_scroll.set_offset(Default::default());
+    }
+    pub(super) fn guide(&self) -> &'static [(&'static str, &'static str)] {
+        if self.post.is_some() {
+            &[
+                ("←→", "Post"),
+                ("M", "Latest"),
+                ("PgUp/PgDn", "Scroll"),
+                ("Esc", "Channel"),
+            ]
+        } else {
+            &[
+                ("↑↓", "Member"),
+                ("Enter", "Match"),
+                ("M", "Latest"),
+                ("X", "Revoke"),
+                ("Esc", "Back"),
+            ]
         }
     }
 }
@@ -21,6 +58,14 @@ impl Root {
         let rooms = channel::active(cx);
         let t = self.tool();
         if key == "escape" {
+            if let Some(reader) = &mut t.tasks.channel
+                && reader.post.take().is_some()
+                && rooms
+                    .iter()
+                    .any(|room| reader.room.ptr_eq(&Arc::downgrade(room)))
+            {
+                return true;
+            }
             t.tasks.channel = None;
             return true;
         }
@@ -49,6 +94,28 @@ impl Root {
         else {
             return false;
         };
+        if scroll_page(reader.scroll(), key) {
+            return true;
+        }
+        if key == "m" {
+            if let Some(latest) = room.snapshot().messages.first() {
+                reader.inspect(latest.sequence);
+            }
+            return true;
+        }
+        if let Some(sequence) = reader.post {
+            let next = match key {
+                "left" => sequence.checked_sub(1),
+                "right" => sequence.checked_add(1),
+                _ => return false,
+            };
+            if let Some(next) = next
+                && room.snapshot().messages.iter().any(|m| m.sequence == next)
+            {
+                reader.inspect(next);
+            }
+            return true;
+        }
         let ids = room.members();
         let current = ids.iter().position(|id| Some(*id) == reader.selected);
         match key {
@@ -59,6 +126,14 @@ impl Root {
                     None => 0,
                 };
                 reader.selected = ids.get(index).copied();
+            }
+            "enter" => {
+                if let Some(id) = reader.selected
+                    && let Some(WaitStatus::Matched { sequence, .. }) =
+                        room.snapshot().waits.get(&id)
+                {
+                    reader.inspect(*sequence);
+                }
             }
             "x" if current.is_some() => {
                 let id = reader.selected;
@@ -128,6 +203,130 @@ impl Root {
         .detach();
     }
 }
+fn inspect_button(reader: &Reader, sequence: u64, waiter: Option<u64>, cx: &Cx) -> Stateful<Div> {
+    let weak = reader.room.clone();
+    let id = match waiter {
+        Some(id) => format!("channel-match-{id}-{sequence}"),
+        None => format!("channel-post-{sequence}"),
+    };
+    button(
+        SharedString::from(id.clone()),
+        if waiter.is_some() {
+            "View match"
+        } else {
+            "Inspect"
+        },
+        false,
+        cx,
+        move |r, _, _| {
+            if let Some(active) = &mut r.tool().tasks.channel
+                && active.room.ptr_eq(&weak)
+            {
+                active.inspect(sequence);
+            }
+        },
+    )
+    .debug_selector(move || id.clone().into())
+    .ml_auto()
+}
+
+fn post_view(reader: &Reader, snapshot: &channel::Snapshot, sequence: u64, cx: &Cx) -> Div {
+    let control = |key: &'static str, label, cap| {
+        button(key, label, false, cx, move |r, w, cx| {
+            r.channel_key(key, w, cx);
+        })
+        .child(crate::keycap::cap(cap))
+    };
+    let nav = row()
+        .child(control("escape", "‹ Channel", "Esc").mr_2())
+        .child(title(format!("Post {sequence}")));
+    let mut body = div().w_full().flex().flex_col().gap_3();
+    let Some(message) = snapshot.messages.iter().find(|m| m.sequence == sequence) else {
+        return body.child(nav).child(
+            panel()
+                .debug_selector(|| "channel-expired".into())
+                .child(title("Post expired").text_base())
+                .child(muted("Only the latest 64 posts are kept."))
+                .child(row().child(control("m", "Latest post", "M"))),
+        );
+    };
+    let older = snapshot
+        .messages
+        .last()
+        .is_some_and(|m| m.sequence < sequence);
+    let newer = snapshot
+        .messages
+        .first()
+        .is_some_and(|m| m.sequence > sequence);
+    body = body.child(
+        nav.when(older, |d| d.child(control("left", "Older", "←").ml_auto()))
+            .when(newer, |d| {
+                d.child(control("right", "Newer", "→").when(!older, |b| b.ml_auto()))
+            }),
+    );
+    let mut header = row().child(badge(format!("Task #{}", message.task), color::accent()));
+    if !snapshot.members.contains(&message.task) {
+        header = header.child(muted("Left channel"));
+    }
+    for (id, wait) in &snapshot.waits {
+        if matches!(wait, WaitStatus::Matched {sequence: n, ..} if *n == sequence) {
+            header = header.child(badge(format!("Matched for Task #{id}"), color::success()));
+        }
+    }
+    body = body
+        .child(
+            panel()
+                .p_4()
+                .gap_3()
+                .debug_selector(|| "channel-inspected-post".into())
+                .child(header)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(color::foreground())
+                        .child(message.text.clone()),
+                ),
+        )
+        .child(muted(
+            "Check the content before acting. A matching post may be unrelated to the request.",
+        ));
+    if older || newer {
+        body = body.child(title("Nearby posts").text_base());
+        for adjacent in snapshot
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.sequence.abs_diff(sequence) == 1)
+        {
+            let label = if adjacent.sequence < sequence {
+                "Earlier"
+            } else {
+                "Later"
+            };
+            let mut chars = adjacent.text.chars();
+            let mut preview = chars.by_ref().take(140).collect::<String>();
+            if chars.next().is_some() {
+                preview.push('…');
+            }
+            body = body.child(
+                panel()
+                    .child(
+                        row()
+                            .child(
+                                badge(format!("Task #{}", adjacent.task), color::accent()).mr_2(),
+                            )
+                            .child(muted(format!("{label} · Post {}", adjacent.sequence)))
+                            .child(inspect_button(reader, adjacent.sequence, None, cx)),
+                    )
+                    .child(muted(
+                        preview.split_whitespace().collect::<Vec<_>>().join(" "),
+                    )),
+            );
+        }
+    }
+    body
+}
+
 pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
     let rooms = channel::active(cx);
     let mut body = div().flex().flex_col().gap_3();
@@ -155,8 +354,13 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
             },
         );
     let Some(room) = current else {
-        return body.child(nav).child(muted("This channel has closed."));
+        return body
+            .child(nav)
+            .child(muted("This channel has closed.").debug_selector(|| "channel-closed".into()));
     };
+    if let Some(sequence) = reader.post {
+        return post_view(reader, &room.snapshot(), sequence, cx);
+    }
     let channel::Snapshot {
         members: ids,
         messages,
@@ -247,8 +451,26 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
             status = status.child(
                 row()
                     .child(title(format!("Task #{id}")).text_sm().min_w(px(72.)))
-                    .child(badge(label, tint).min_w(px(120.)))
-                    .child(muted(detail)),
+                    .child(badge(label, tint).min_w(px(100.)))
+                    .child(muted(detail))
+                    .when_some(
+                        match wait {
+                            WaitStatus::Matched { sequence, .. }
+                                if messages.iter().any(|m| m.sequence == sequence) =>
+                            {
+                                Some(sequence)
+                            }
+                            _ => None,
+                        },
+                        |d, sequence| {
+                            d.child(
+                                inspect_button(reader, sequence, Some(id), cx)
+                                    .when(reader.selected == Some(id), |button| {
+                                        button.child(crate::keycap::cap("Enter"))
+                                    }),
+                            )
+                        },
+                    ),
             );
         }
         body = body.child(status);
@@ -266,13 +488,20 @@ pub(super) fn view(reader: &Reader, cx: &Cx) -> Div {
             "Agents can post updates, read the conversation or wait for a reply. Posts do not start new turns.",
         )));
     }
+    let latest = messages.first().map(|m| m.sequence);
     for m in messages {
         body = body.child(
             panel()
                 .child(
                     row()
                         .child(badge(format!("Task #{}", m.task), color::accent()).mr_2())
-                        .child(muted(format!("Post {}", m.sequence))),
+                        .child(muted(format!("Post {}", m.sequence)))
+                        .child(
+                            inspect_button(reader, m.sequence, None, cx)
+                                .when(Some(m.sequence) == latest, |d| {
+                                    d.child(crate::keycap::cap("M"))
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -319,6 +548,110 @@ mod ui_tests {
             cx.set_global(prefs);
             assert!(crate::agent_channel::active(cx).is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn agent_channel_inspect_matched_post(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        setup(cx);
+        let mut prefs = Preferences::agent_test_profile(dir.path().join("config.json"));
+        prefs.agents_enabled = true;
+        let path = cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            cx.set_global(AppearanceBaseline(prefs));
+            crate::agent_tasks::path(cx).unwrap()
+        });
+        let members = crate::agent_channel::open(&path, &[12, 15, 18]).unwrap();
+        let room = &members[0].room;
+        let post = |i: usize, text: &str| members[i].test_request(json!({"post":text}));
+        post(0, "Can you check whether the checkout retry is safe?");
+        post(
+            1,
+            "The retry keeps the same payment ID. Both duplicate request tests passed. I’m checking the timeout path next.",
+        );
+        post(
+            2,
+            "Updated the checkout copy and verified the narrow layout.",
+        );
+        for i in [0, 2] {
+            assert_eq!(
+                members[i].test_request(json!({"wait":{"from":15,"after":1,"seconds":2}}))["matched_sequence"],
+                2
+            );
+        }
+        let (root, cx) = cx.add_window_view(workspace);
+        cx.update(|_, cx| crate::agent_channel::register(room, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-a b");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("c");
+        cx.run_until_parked();
+        let matched = cx.debug_bounds("channel-match-12-2").unwrap();
+        cx.simulate_click(matched.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("channel-inspected-post").is_some());
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                root.read(cx)
+                    .dashboard
+                    .as_ref()
+                    .unwrap()
+                    .tools
+                    .tasks
+                    .channel
+                    .as_ref()
+                    .unwrap()
+                    .post
+            })
+        };
+        for (key, expected) in [
+            ("escape", None),
+            ("enter", Some(2)),
+            ("right", Some(3)),
+            ("left", Some(2)),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(selected(cx), expected);
+        }
+        post(1, "Newer status");
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        assert_eq!(selected(cx), Some(2));
+        cx.simulate_keystrokes("delete x");
+        assert!(cx.pending_prompt().is_none());
+        for _ in 0..62 {
+            post(0, "Later");
+        }
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("channel-expired").is_some());
+        assert!(room.snapshot().messages.iter().all(|m| m.sequence > 2));
+        post(0, &"Detail line\n".repeat(130));
+        cx.simulate_keystrokes("m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let reader = root
+                .read(cx)
+                .dashboard
+                .as_ref()
+                .unwrap()
+                .tools
+                .tasks
+                .channel
+                .as_ref()
+                .unwrap();
+            assert_eq!(reader.post, Some(67));
+            assert!(reader.scroll().offset().y < gpui::px(0.));
+            room.close();
+            w.refresh();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("channel-closed").is_some());
+        assert!(room.snapshot().messages.is_empty());
     }
 
     #[gpui::test]

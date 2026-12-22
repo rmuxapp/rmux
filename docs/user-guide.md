@@ -1132,8 +1132,15 @@ without sending keystrokes. An idle agent must start another turn to read update
 
 **Latest wait per member** shows who is waiting for whom and how each
 member’s last wait ended. **Matched** identifies the post and sender.
-Check the text to see whether it answers the question. Other results flag a
-timeout, an unavailable teammate, missing context or a disconnected client.
+Select a member with **↑↓** and press **Enter** or click **View match**.
+The reader shows the exact post, which members matched it in their latest
+waits and the neighboring posts. Check whether the message answers the
+question before acting. **M** opens the latest post. Use **←→** for older
+and newer posts, **Page Up/Down** to scroll, **Home/End** to jump to the
+top or bottom and **Esc** to return to the channel.
+
+Other results flag a timeout, an unavailable teammate, missing context
+or a disconnected client.
 Each new wait replaces the previous result. Leaving the channel removes
 that member’s result. An expired match keeps its post number and sender
 without retaining the message text.
