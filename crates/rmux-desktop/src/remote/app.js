@@ -4,23 +4,84 @@ let session, timer, alertError = "";
 const tail = location.protocol === "https:";
 let invitation = location.hash.slice(1);
 if (location.hash) history.replaceState(null, "", "/");
-async function request(path, key, endpoint, view) {
+async function request(path, key, endpoint, view, ticket, body) {
     const headers = { "X-rmux": "1" };
+    if (ticket) headers["X-Rmux-Ticket"] = ticket;
     if (view) headers["X-Rmux-View"] = view;
     if (endpoint) headers["X-Rmux-Push"] = endpoint;
     if (key) headers.Authorization = "Bearer " + key;
     return fetch(path, {
-        method: "POST", headers, redirect: "error", cache: "no-store",
+        method: "POST", headers, body, redirect: "error", cache: "no-store",
         credentials: "omit", signal: AbortSignal.timeout(5000)
     });
 }
 // Terminal text is fetched only after an explicit tap. A new grant or a
 // reconnect always needs a fresh tap, even for the same numbered pane.
 let screenGrant, reading = false, screenEpoch = 0, expiryTimer, fetchingScreen = false;
+let draftId, sending = false;
+function replyPanel(info) {
+    const visible = reading && info && !el("output").hidden;
+    if (!visible || info.id !== draftId) {
+        el("answer").value = "";
+        el("replyError").hidden = true;
+        draftId = visible ? info.id : undefined;
+        sending = false;
+    }
+    el("reply").hidden = !visible;
+    if (!visible) return;
+    const messages = {
+        open: "Someone at the desktop must approve your reply. Never send secrets.",
+        pending: "Waiting for desktop review. You can withdraw before approval.",
+        expired: "The reply request expired.",
+        cancelled: "Reply cancelled.",
+        changed: "The terminal changed. Nothing was pasted.",
+        queued: "Paste queued on the desktop. No Enter key was sent."
+    };
+    el("replyTime").textContent = info.id ? info.seconds + "s left" : "";
+    const message = messages[info.state] || "";
+    if (el("replyState").textContent !== message) el("replyState").textContent = message;
+    el("compose").hidden = info.state !== "open";
+    el("withdraw").hidden = info.state !== "pending";
+    if (info.state !== "open") el("answer").value = "";
+    el("sendDraft").disabled = el("withdraw").disabled = sending;
+}
+async function propose(withdraw) {
+    const peer = session, id = draftId;
+    if (!peer || !id || sending || document.hidden || !reading) return;
+    const text = withdraw ? "" : el("answer").value;
+    if (!withdraw && (!text || text.trim() !== text || new TextEncoder().encode(text).length > 512 ||
+        /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(text))) {
+        el("replyError").textContent = text.trim() !== text
+            ? "Remove spaces at the start or end."
+            : "Use one plain text line up to 512 bytes.";
+        el("replyError").hidden = false;
+        return;
+    }
+    sending = true;
+    el("sendDraft").disabled = el("withdraw").disabled = true;
+    try {
+        const result = await request("/draft", peer.key, null, null, id, text);
+        if (!result.ok) throw Error();
+        if (peer !== session || draftId !== id) return;
+        el("answer").value = "";
+        el("replyState").textContent = withdraw ? "Reply withdrawn." : "Sent for desktop review.";
+    } catch {
+        if (peer === session && draftId === id) {
+            el("replyState").textContent = "Unable to confirm. Check the status before trying again.";
+        }
+    } finally {
+        if (peer === session && draftId === id) sending = false;
+    }
+}
+el("answer").oninput = () => { el("replyError").hidden = true; };
+el("sendDraft").onclick = () => propose(false);
+el("withdraw").onclick = () => propose(true);
+
 function clearScreen() {
     clearTimeout(expiryTimer);
     screenEpoch++;
     reading = false;
+    replyPanel(null);
     fetchingScreen = false;
     screenGrant = undefined;
     el("screen").hidden = true;
@@ -57,9 +118,10 @@ async function readScreen() {
         const output = el("output");
         output.hidden = result.status === 204;
         if (output.textContent !== text) output.textContent = text;
+        replyPanel(screenGrant.reply);
         el("screenHint").textContent = output.hidden
             ? "Paused · Waiting for the live screen"
-            : "Live · Read only · Swipe to inspect";
+            : "Live · Swipe to inspect";
     } catch {
         if (current()) clearScreen();
     } finally {

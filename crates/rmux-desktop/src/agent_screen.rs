@@ -1,5 +1,8 @@
 //! Short-lived permission for one device to read one live terminal viewport.
 use super::*;
+#[path = "agent_device_reply.rs"]
+mod reply;
+use reply::Exchange;
 
 const VIEW: Duration = Duration::from_secs(600);
 const OFFLINE: Duration = Duration::from_secs(10);
@@ -23,6 +26,7 @@ impl Target {
     }
 }
 pub(super) struct View {
+    exchange: Exchange,
     target: Target,
     id: String,
     until: Instant,
@@ -30,12 +34,15 @@ pub(super) struct View {
 }
 impl View {
     pub(super) fn status(&self, now: Instant) -> serde_json::Value {
-        serde_json::json!({"id":self.id,"label":self.target.label(),"seconds":self.until.saturating_duration_since(now).as_secs()})
+        serde_json::json!({"reply":self.exchange.status(now),"id":self.id,"label":self.target.label(),"seconds":self.until.saturating_duration_since(now).as_secs()})
     }
 }
 impl State {
     pub(super) fn expire_views(&mut self, now: Instant) {
         for g in &mut self.devices {
+            if let Some(v) = &mut g.view {
+                v.exchange.expire(now);
+            }
             if g.view.as_ref().is_some_and(|v| {
                 now >= v.until
                     || now.duration_since(g.last) >= OFFLINE
@@ -55,6 +62,7 @@ impl State {
             .context("Device removed")?;
         ensure!(g.view.is_none() && now.duration_since(g.last) < OFFLINE);
         g.view = Some(View {
+            exchange: Default::default(),
             target,
             id: random::<16>()?,
             until: (now + VIEW).min(g.expires),

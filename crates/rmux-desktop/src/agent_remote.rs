@@ -365,8 +365,30 @@ async fn serve(listener: tokio::net::TcpListener, port: u16, state: Shared) {
         }
         let state = state.clone();
         jobs.spawn(async move {
-            let service = service_fn(move |req| {
-                std::future::ready(Ok::<_, Infallible>(route(req, port, &state)))
+            let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                let state = state.clone();
+                async move {
+                    use http_body_util::{BodyExt, Limited};
+                    let (parts, body) = req.into_parts();
+                    let data = if parts.uri.path() == "/draft" && parts.method == "POST" {
+                        let Ok(data) = Limited::new(body, 512).collect().await else {
+                            return Ok::<_, Infallible>(respond(
+                                413,
+                                "text/plain",
+                                "Invalid draft",
+                            ));
+                        };
+                        data.to_bytes()
+                    } else {
+                        Bytes::new()
+                    };
+                    Ok(route_body(
+                        Request::from_parts(parts, ()),
+                        port,
+                        &state,
+                        &data,
+                    ))
+                }
             });
             let conn = http1::Builder::new()
                 .keep_alive(false)
@@ -385,7 +407,11 @@ fn respond(status: u16, mime: &str, body: impl Into<Bytes>) -> Reply {
       .header("Cross-Origin-Opener-Policy","same-origin").header("X-Content-Type-Options","nosniff")
       .body(Full::new(body.into())).unwrap()
 }
+#[cfg(test)]
 fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
+    route_body(req, port, shared, &[])
+}
+fn route_body<B>(req: Request<B>, port: u16, shared: &Shared, body: &[u8]) -> Reply {
     let header = |key: &str| {
         let mut values = req.headers().get_all(key).iter();
         let value = values.next()?.to_str().ok()?;
@@ -462,6 +488,9 @@ fn route<B>(req: Request<B>, port: u16, shared: &Shared) -> Reply {
         "/status" => {
             let (code, data) = state.status(key, now);
             respond(code, "application/json", data)
+        }
+        "/draft" if header("x-rmux-ticket").is_some_and(|id| state.propose(key, id, body, now)) => {
+            respond(204, "text/plain", "")
         }
         "/screen" => header("x-rmux-view")
             .and_then(|id| state.screen(key, id, now))

@@ -130,9 +130,18 @@ fixture paired with an offscreen GPUI host over actual loopback HTTP.
 It opened and hid the synthetic PTY output, reopened it, and cleared the
 text after desktop revocation while keeping status available. Dark and
 light screenshots used synthetic reports. Foreground process groups are
-sampled where available and are not proof of provider identity. Live
-devices, independent review, remote input ownership, launch and resume
-remain open.
+sampled where available and are not proof of provider identity.
+
+A desktop invitation lets one device draft one answer to a directly
+launched local agent question for up to 90 seconds. Desktop review is
+required for each paste. Nineteen focused tests passed, including PTY
+checks for exact bracketed bytes without Enter, local input, wrong
+question, permission and authentication prompts, invalid text, a second
+device, replay, withdrawal, expiry, paused screens and revocation during
+review. A headless phone browser and offscreen desktop exercised the
+loopback request, review and paste flow with a synthetic question.
+Live devices and providers, independent review, interactive terminal
+ownership across reconnects, launch and resume remain open.
 
 GitHub in Worktrees previews origin locally, then requests an explicit read
 of open issues, pull requests and combined check states. Fixture tests cover

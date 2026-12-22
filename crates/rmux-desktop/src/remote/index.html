@@ -24,6 +24,17 @@
 <p id="screenTarget"></p>
 <pre id="output" tabindex="0" aria-label="Live terminal text" dir="ltr" translate="no" hidden></pre>
 <p id="screenHint"></p>
+<div id="reply" hidden>
+<div class="row"><strong>Reply request</strong><small id="replyTime"></small></div>
+<p id="replyState" role="status"></p>
+<div id="compose">
+<label for="answer">Draft for desktop review</label>
+<input id="answer" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="512" aria-describedby="replyError">
+<p id="replyError" role="alert" hidden></p>
+<button id="sendDraft" type="button">Send for review</button>
+</div>
+<button id="withdraw" type="button" hidden>Withdraw draft</button>
+</div>
 <button id="read" aria-controls="output" aria-expanded="false">View terminal</button>
 </section>
 <div id="agents"></div>

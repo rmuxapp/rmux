@@ -44,3 +44,14 @@ progress {display:block; width:100%; height:.55rem; margin-top:.8rem; accent-col
   output {color:#0757a7}
   button:focus-visible {outline-color:#0757a7}
 }
+#reply {border-top:1px solid #8886; margin:1rem 0; padding-top:1rem}
+#replyState {font-size:.9rem; margin:.45rem 0 .8rem}
+#answer {display:block; width:100%; margin:.4rem 0 .75rem; background:#10131a; color:inherit; font:inherit; border:1px solid #595f71; border-radius:.6rem; min-height:46px; padding:.65rem}
+#answer:focus-visible {outline:2px solid #aa9bf3; outline-offset:2px}
+#sendDraft {background:#b7a6fa;color:#14131b}
+button:disabled {opacity:.65}
+@media (prefers-color-scheme:light) {
+  #answer {background:#fff;border-color:#a5b2c2}
+  #answer:focus-visible {outline-color:#0757a7}
+  #sendDraft {background:#0757a7;color:white}
+}

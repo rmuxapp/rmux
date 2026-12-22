@@ -57,6 +57,98 @@ impl Root {
         let (target, _) = self.view_target(c.id.as_u64(), cx)?;
         (target.started == c.started).then_some(target)
     }
+    fn question(&self, target: Target, cx: &App) -> Option<rmux_terminal::session::QuestionStamp> {
+        let (current, pane) = self.view_target(target.terminal, cx)?;
+        let v = pane.read(cx);
+        if current != target || v.input_focused || v.session.paste_pending() {
+            return None;
+        }
+        v.session.question_stamp(
+            &v.program_status.as_ref()?.record.id,
+            v.program_status_revision,
+        )
+    }
+    fn review_reply(&mut self, code: String, cancel: bool, w: &mut Window, cx: &mut Cx) {
+        let Some(host) = &self.remote else { return };
+        let Some(ticket) = host.ticket(&code) else {
+            if cancel {
+                return;
+            }
+            let Some(target) = host.reply_target(&code) else {
+                return;
+            };
+            let Some(stamp) = self.question(target, cx) else {
+                self.tool().message = "Replies require a direct local agent question, bracketed paste and no new input.".into();
+                return;
+            };
+            if let Err(e) = host.invite_reply(&code, target, stamp) {
+                self.tool().message = e.to_string();
+            }
+            return;
+        };
+        if cancel {
+            host.cancel_reply(&code, &ticket);
+            return;
+        }
+        let Some(text) = &ticket.draft else {
+            return;
+        };
+        if self.question(ticket.target, cx) != Some(ticket.stamp) {
+            host.cancel_reply(&code, &ticket);
+            self.tool().message = "Terminal changed. Request a new reply.".into();
+            return;
+        }
+        let Some(permit) = cx.global::<PromptGate>().acquire() else {
+            return;
+        };
+        let msg = format!(
+            "Device {code} proposes this text for {}. Verify the entire line and the receiving program. A paste may trigger actions. rmux will not press Enter.\n\n{text}",
+            ticket.target.label()
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            "Paste this device reply?",
+            Some(&msg),
+            &["Reject", "Paste once"],
+            cx,
+        );
+        cx.spawn_in(w, async move |root, cx| {
+            let ok = matches!(answer.await, Ok(1));
+            drop(permit);
+            let _ = root.update(cx, |r, cx| {
+                r.enforce_device_settings(cx);
+                let Some(h) = &r.remote else { return };
+                if !ok
+                    || !r
+                        .dashboard
+                        .as_ref()
+                        .is_some_and(|b| b.tools.page == Page::Devices)
+                {
+                    h.cancel_reply(&code, &ticket);
+                    cx.notify();
+                    return;
+                }
+                let pane = r.view_target(ticket.target.terminal, cx);
+                let result = h.consume_reply(&code, &ticket, |text| {
+                    let (target, pane) = pane.context("Terminal unavailable.")?;
+                    let v = pane.read(cx);
+                    ensure!(
+                        target == ticket.target && !v.input_focused,
+                        "Target or input focus changed."
+                    );
+                    let status = v.program_status.as_ref().context("Question ended.")?;
+                    v.session
+                        .paste_reviewed_answer(&status.record.id, ticket.stamp, text)
+                });
+                r.tool().message = match result {
+                    Ok(()) => "Paste queued. Check the terminal before submitting.".into(),
+                    Err(e) => format!("Nothing pasted. {e}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     fn review_screen(&mut self, code: String, host_id: String, w: &mut Window, cx: &mut Cx) {
         let Some(target) = self.selected_screen(cx) else {
             self.tool().message="Select a working or blocked Codex or Claude agent in this window with previews enabled.".into();
@@ -175,6 +267,7 @@ impl Root {
                 .and_then(|f| viewport(&f));
             (target.foreground == view.session.foreground_process_id()).then_some(text)
         });
+        host.check_replies(|target| self.question(target, cx));
         if !host.update(reports) {
             if host.proxy_failed()
                 && let Some(b) = &mut self.dashboard
@@ -251,6 +344,14 @@ impl Root {
         if let Some(host) = &self.remote {
             let info = host.info();
             match key {
+                "r" | "c" => {
+                    if let Some((code, _, _)) = info
+                        .devices
+                        .get(self.dashboard.as_ref().unwrap().tools.index)
+                    {
+                        self.review_reply(code.clone(), key == "c", w, cx);
+                    }
+                }
                 "v" => {
                     let Some((code, online, _)) = info
                         .devices
@@ -557,6 +658,7 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
     }
     for (i, (code, online, alerts)) in info.devices.into_iter().enumerate() {
         let sharing = info.views.iter().find(|v| v.0 == code);
+        let reply_code = code.clone();
         let device = code.clone();
         let revoke = code.clone();
         body = body.child(
@@ -630,6 +732,35 @@ pub(super) fn view(root: &Root, t: &Tools, cx: &Cx) -> Div {
             body = body.child(
                 muted(format!("Sharing {label} · {minutes} min left")).text_color(color::warning()),
             );
+            if t.index == i {
+                if let Some(ticket) = host.ticket(&reply_code) {
+                    let mut line = row().child(
+                        badge(
+                            if ticket.draft.is_some() {
+                                "Reply ready"
+                            } else {
+                                "Waiting for device"
+                            },
+                            color::accent(),
+                        )
+                        .mr_2(),
+                    );
+                    if ticket.draft.is_some() {
+                        line = line.child(action("r", "Review reply", cx));
+                    }
+                    body = body.child(line.child(action("c", "Cancel reply", cx)));
+                } else if host
+                    .reply_target(&reply_code)
+                    .and_then(|target| root.question(target, cx))
+                    .is_some()
+                {
+                    body = body.child(
+                        row()
+                            .child(action("r", "Request reply", cx))
+                            .child(muted("One draft · 90s · Review before pasting")),
+                    );
+                }
+            }
         }
     }
     body.child(muted(

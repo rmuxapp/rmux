@@ -77,6 +77,25 @@ struct AgentActivity {
     received: AtomicU64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct QuestionStamp {
+    revision: u64,
+    input: u64,
+    output: u64,
+}
+
+pub fn valid_answer(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 512
+        && text.trim() == text
+        && !text.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' |
+            '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+}
+
 pub struct Session {
     initial_directory: Option<std::path::PathBuf>,
     shell_history_id: Option<String>,
@@ -1269,6 +1288,90 @@ impl Session {
             Err(std::sync::TryLockError::WouldBlock) => true,
         }
     }
+    /// A local UI may offer one reviewed paste for a single reported question.
+    /// Bind the approval to the actual parser state and both PTY directions.
+    pub fn question_stamp(&self, provider: &str, revision: u64) -> Option<QuestionStamp> {
+        let terminal = self.terminal.try_lock().ok()?;
+        self.check_question(&terminal, provider, revision)
+    }
+
+    fn check_question(
+        &self,
+        terminal: &Terminal,
+        provider: &str,
+        revision: u64,
+    ) -> Option<QuestionStamp> {
+        use crate::program_status::{Kind, State};
+        if !self.direct_command
+            || self.remote_destination.is_some()
+            || self.process_exited()
+            || self.shutdown.closing.load(Ordering::Acquire)
+            || !matches!(provider, "rmux-codex" | "rmux-claude")
+            || !terminal.bracketed_paste().ok()?
+        {
+            return None;
+        }
+        let mode = self.local_input_mode()?;
+        if mode.canonical && !mode.echo {
+            return None;
+        }
+        let records = terminal.program_status();
+        let mut all = records.iter();
+        let record = all.next()?;
+        let input = self.activity.input.load(Ordering::Acquire);
+        let output = self.output_bytes();
+        (records.revision() == revision
+            && all.next().is_none()
+            && record.id == provider
+            && record.state == State::Blocked
+            && record.kind == Kind::Question
+            && input == self.activity.reported_input.load(Ordering::Acquire)
+            && output == self.activity.received.load(Ordering::Acquire))
+        .then_some(QuestionStamp {
+            revision,
+            input,
+            output,
+        })
+    }
+
+    /// No key events, control bytes or implicit submission. Admission consumes
+    /// this turn's input position even if the writer subsequently fails.
+    pub fn paste_reviewed_answer(
+        &self,
+        provider: &str,
+        stamp: QuestionStamp,
+        text: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(valid_answer(text), "Use a single line of plain text.");
+        let permit = PastePermit::acquire(&self.paste_pending, &self.paste_generation)?;
+        let terminal = self
+            .terminal
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Terminal busy."))?;
+        anyhow::ensure!(
+            self.check_question(&terminal, provider, stamp.revision) == Some(stamp),
+            "The question or terminal changed."
+        );
+        self.activity
+            .input
+            .compare_exchange(
+                stamp.input,
+                stamp.input.wrapping_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| anyhow::anyhow!("New local input."))?;
+        self.writer
+            .try_send(InputMessage {
+                payload: InputPayload::Paste {
+                    text: text.to_owned(),
+                    bracketed: true,
+                },
+                _paste: Some(permit),
+            })
+            .map_err(|_| anyhow::anyhow!("Terminal input queue unavailable."))
+    }
+
     /// Last check after a user-confirmed hibernation. Never relax the ordinary
     /// close warning for a running direct command. Hold the parser guard through
     /// shutdown admission so a newer report cannot be mistaken for this one.

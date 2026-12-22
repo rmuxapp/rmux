@@ -395,7 +395,8 @@ loopback port for this window.
 Pairing shares status, progress, a generic provider label and numbered
 locations for this window, including future sessions. Programs supply their
 own status. The default view omits names, paths, prompts and terminal text.
-Devices cannot type, launch commands or resume sessions.
+Pairing alone gives no terminal access. A device can propose a reply only
+when invited. It cannot send keystrokes, launch commands or resume sessions.
 
 A host session lasts up to eight hours. Up to four browser tabs can pair.
 Repeat on another host with a different port and use a separate tab.
@@ -435,6 +436,27 @@ ends screen sharing. Turning off previews ends all screen grants. Losing
 contact for ten seconds or an expired host snapshot also ends the grant.
 A hidden browser tab clears the text. Returning to it requires a new tap,
 and a lost grant requires new desktop approval.
+
+#### Review a reply from a device
+
+1. Share a screen as above. When a directly launched local Codex or Claude
+   session reports a question, select the device and press **R** for
+   **Request reply**. The terminal must have bracketed paste enabled.
+   Permission and sign-in prompts are ineligible.
+2. In **View terminal**, enter one line of plain text (up to 512 UTF-8
+   bytes) and tap **Send for review**. Never send secrets. One device at
+   a time can propose a reply for that pane. The request expires after
+   90 seconds or when sharing ends, whichever comes first.
+3. Press **R** on the desktop to review the draft. Verify the receiving
+   program and the entire line before choosing **Paste once**. Programs
+   supply their own status and can act immediately on pasted text. rmux
+   queues the paste without pressing Enter. Check the terminal before
+   submitting.
+
+Use **C** on the desktop to cancel or **Withdraw draft** on the device
+before approval. Hiding the screen alone does not withdraw a sent draft.
+Input or output after the request can invalidate it, even a terminal
+redraw. If the question is still current, request another reply.
 
 ### Launch an agent
 
