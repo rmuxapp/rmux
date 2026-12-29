@@ -3,36 +3,23 @@
     <channel>
         <title>rmux</title>
         <item>
-            <title>0.1.36</title>
-            <pubDate>Tue, 22 Dec 2026 18:52:22 +0000</pubDate>
+            <title>0.1.37</title>
+            <pubDate>Tue, 29 Dec 2026 21:16:47 +0000</pubDate>
             <link>https://github.com/rmuxapp/rmux</link>
-            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.36</sparkle:fullReleaseNotesLink>
-            <sparkle:version>0.1.36</sparkle:version>
-            <sparkle:shortVersionString>0.1.36</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/rmuxapp/rmux/releases/tag/v0.1.37</sparkle:fullReleaseNotesLink>
+            <sparkle:version>0.1.37</sparkle:version>
+            <sparkle:shortVersionString>0.1.37</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.36
+            <description sparkle:format="markdown"><![CDATA[# rmux 0.1.37
 
-## Take agent work from task to review
+## Full screen on macOS
 
-Enable **Settings → Agents**, then press **⇧⌘A** on macOS or **Ctrl+Alt+A** on Linux and Windows.
+Press **Control+Command+F** or **Fn+F** (Globe+F) to enter or exit full screen with the terminal focused. **Command+F** still opens Find.
 
-- **Tasks** lets you queue work, set prerequisites, save workflows and run teams in separate Git worktrees. If one launch fails, retry it without restarting completed work.
-- **Review** lets you inspect diffs and test results, recover a draft and hand a follow-up to another agent. You can queue the handoff behind a prerequisite while keeping the original session open.
-- **History** lets you search saved sessions and resume supported Codex and Claude Code sessions in their original folders. History and recovery are opt-in.
-- **Summary** brings together task progress, Git changes and GitHub status. Usage and cost estimates appear when the provider reports them.
-
-## Schedule work on macOS and Linux
-
-Open **Agents → Tasks → Schedules** to schedule a task or workflow. Runs queue for review by default. Automatic starts require explicit approval and remain subject to provider permissions. Review Claude’s folder trust prompt before relying on unattended starts. For Codex versions that support it, start rmux with `RMUX_CODEX_NO_DAEMON=1` if a shared server misses usage or recovery reports.
-
-## Experimental remote supervision
-
-**Agents → Devices** supports opt-in pairing, status checks and separately approved terminal actions. Physical phone and tailnet testing, background push delivery and scheduling across separate computers remain in progress. Use one authoritative board with shared file locks. Avoid sharing a board between macOS and Linux through an OrbStack Mac folder.
-
-See the [Agents guide](https://github.com/rmuxapp/rmux/blob/v0.1.36/docs/user-guide.md#agents-dashboard) for setup, keyboard controls and privacy settings.
+You can also search for **Toggle Full Screen** in the command palette or see both shortcuts under **View → Keyboard Shortcuts**. This addresses [#22](https://github.com/rmuxapp/rmux/issues/22).
 ]]></description>
-            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.36/rmux-0.1.36-macos-arm64.zip" length="12618289" type="application/octet-stream" sparkle:edSignature="awj3dj5960xO/Xb+/9UvpAv/cSzTo1ZYK6k2uHcZA+ewRpq97ea7bUHeMFG3m5IJUdYzIxpaO5Q5DccpXW1HDg=="/>
+            <enclosure url="https://github.com/rmuxapp/rmux/releases/download/v0.1.37/rmux-0.1.37-macos-arm64.zip" length="12619531" type="application/octet-stream" sparkle:edSignature="cqiDq5JgPC6KhYT3R5t+K8lOpoL4JGidlkuqUN08I4joo1NnrwANtdPczRJu5Z0deF7cqMCWpoNR01NIIQncBw=="/>
         </item>
     </channel>
 </rss>
