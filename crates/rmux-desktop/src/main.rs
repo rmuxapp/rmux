@@ -461,6 +461,7 @@ actions!(
         OpenWebsite,
         NewWindow,
         MinimizeWindow,
+        ToggleFullScreen,
         CloseWindow,
         CloseWorkspace,
         Split,
@@ -6062,11 +6063,17 @@ fn main() {
         #[cfg(all(target_os = "macos", feature = "browser"))]
         browser_window::initialize(cx);
         #[cfg(target_os = "macos")]
-        cx.bind_keys([KeyBinding::new("cmd-m", MinimizeWindow, None)]);
+        cx.bind_keys(shortcuts::mac_window_defaults());
         shortcuts::initialize(cx);
         cx.on_action(|_: &Quit, cx| request_quit(cx));
         #[cfg(target_os = "macos")]
         {
+            // AppKit already supplies the View menu item.
+            cx.on_action(|_: &ToggleFullScreen, cx| {
+                if let Some(handle) = cx.active_window() {
+                    let _ = handle.update(cx, |_, window, _| window.toggle_fullscreen());
+                }
+            });
             cx.on_action(|_: &MinimizeWindow, cx| {
                 if let Some(handle) = cx.active_window() {
                     let _ = handle.update(cx, |_, window, _| window.minimize_window());

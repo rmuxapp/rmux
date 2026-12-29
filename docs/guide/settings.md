@@ -454,7 +454,7 @@ save behavior. Diagnostics actions include `terminal_memory`,
 Use `"context":"window"` for a binding that should also work while a window panel
 has focus; bindings otherwise require terminal context. No new defaults are added.
 
-Supported action names: `new_workspace`, `new_window`, `new_tab`, `new_local_tab`, `split_right`,
+Supported action names: `new_workspace`, `new_window`, `toggle_full_screen` (macOS), `new_tab`, `new_local_tab`, `split_right`,
 `split_down`, `split_left`, `split_up`, `focus_left`, `focus_right`, `focus_up`, `focus_down`,
 `next_workspace`, `previous_workspace`, `last_workspace`, `last_terminal`,
 `next_pane`, `previous_pane`, `next_tab`, `previous_tab`, `tab_picker`,

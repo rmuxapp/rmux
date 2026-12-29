@@ -1,6 +1,15 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 
+#[cfg(target_os = "macos")]
+pub(super) fn mac_window_defaults() -> [KeyBinding; 3] {
+    [
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        KeyBinding::new("fn-f", ToggleFullScreen, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+    ]
+}
+
 /// macOS reports shifted punctuation as its resulting character (`{` / `}`),
 /// without the Shift modifier. Keep explicit Shift bindings for other layouts.
 #[cfg(target_os = "macos")]
@@ -66,6 +75,8 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         }
     }
     Some(match name {
+        #[cfg(target_os = "macos")]
+        "toggle_full_screen" => Box::new(ToggleFullScreen),
         "new_workspace" => Box::new(NewWorkspace), "new_window" => Box::new(NewWindow),
         "copy" => Box::new(CopySelection), "paste" => Box::new(Paste),
         "select_all" => Box::new(EditorSelectAll), "clear_scrollback" => Box::new(ClearScrollback),
@@ -359,6 +370,26 @@ mod tests {
     use crate::{preferences::Preferences, ShowCommandPalette, ToggleSettings};
     use gpui::{KeyBinding, KeyContext, Keymap, Keystroke};
     fn settings(value: serde_json::Value) -> Preferences { serde_json::from_value(value).unwrap() }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn full_screen_shortcuts_work_with_terminal_focus() {
+        use gpui::Action;
+        let mut defaults = super::mac_window_defaults().to_vec();
+        defaults.extend(crate::find_presentation::bindings(true));
+        let map = Keymap::new(defaults);
+        let terminal = [KeyContext::parse("Terminal").unwrap()];
+        for (key, expected) in [
+            ("fn-f", crate::ToggleFullScreen.name()),
+            ("ctrl-cmd-f", crate::ToggleFullScreen.name()),
+            ("cmd-f", crate::Find.name()),
+        ] {
+            let stroke = [Keystroke::parse(key).unwrap()];
+            let (matches, _) = map.bindings_for_input(&stroke, &terminal);
+            assert_eq!(matches.len(), 1, "{key}");
+            assert_eq!(matches[0].action().name(), expected, "{key}");
+        }
+    }
+
     #[test]
     fn rename_shortcuts_are_distinct_and_terminal_only() {
         for (mac, tab, pane) in [(true, "cmd-r", "cmd-alt-r"), (false, "ctrl-f2", "ctrl-shift-f2")] {

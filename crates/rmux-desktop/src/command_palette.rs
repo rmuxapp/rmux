@@ -631,6 +631,8 @@ impl CommandPalette {
         if pending.paste { command!(CancelQueuedPaste); }
         if pending.split { command!(CancelSplit); }
         command!(NewWindow);
+        #[cfg(target_os = "macos")]
+        command!(ToggleFullScreen);
         command!(SplitLeft);
         command!(SplitAbove);
         command!(EqualizePanes);

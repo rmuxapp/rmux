@@ -53,6 +53,7 @@ commands! {
     CancelQueuedPaste => "Cancel Queued Paste",
     CancelSplit => "Cancel Split Terminal",
     NewWindow => "New Window",
+    ToggleFullScreen => "Toggle Full Screen",
     SplitLeft => "Split Left",
     SplitAbove => "Split Above",
     EqualizePanes => "Equalize Pane Sizes",
